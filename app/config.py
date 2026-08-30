@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -48,6 +49,9 @@ class Settings(BaseSettings):
     ffmpeg_binary: str = Field(default="ffmpeg", alias="FFMPEG_BINARY")
     ffprobe_binary: str = Field(default="ffprobe", alias="FFPROBE_BINARY")
     video_processing_timeout_seconds: int = Field(default=180, ge=1, alias="VIDEO_PROCESSING_TIMEOUT_SECONDS")
+    video_max_resolution: int = Field(default=1080, ge=480, le=1080, alias="VIDEO_MAX_RESOLUTION")
+    video_crf: int = Field(default=18, ge=14, le=28, alias="VIDEO_CRF")
+    video_preset: Literal["veryfast", "faster", "fast", "medium"] = Field(default="fast", alias="VIDEO_PRESET")
 
     # Optional Netscape-format cookies from a dedicated Instagram account.
     # This is only needed for posts that Instagram lets a logged-in account

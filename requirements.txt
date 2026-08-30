@@ -1,3 +1,5 @@
+# System dependencies (not installed by pip): FFmpeg 5.1+ and ffprobe,
+# with libx264/AAC support. See DEPLOY_ALWAYSDATA.md section 3.1.
 aiogram>=3.7,<4
 aiofiles>=24.1,<25
 asyncpg>=0.30,<0.31

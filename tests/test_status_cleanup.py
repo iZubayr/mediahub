@@ -1,0 +1,98 @@
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
+from aiogram.methods import DeleteMessage
+import pytest
+
+from app import worker
+from app.config import Settings
+from app.downloader import MediaItem, ResolveResult
+from app.errors import UnsupportedMedia
+from app.models import DownloadJob
+
+
+@pytest.fixture
+def delivery(monkeypatch):
+    job = DownloadJob.create(user_id=1, chat_id=2, status_message_id=42, source_url="https://instagram.com/p/x/")
+    bot = MagicMock(delete_message=AsyncMock(), edit_message_text=AsyncMock())
+    result = ResolveResult(items=[MediaItem("x", "x.mp4", "video")] * 2)
+    downloader = MagicMock(resolve=AsyncMock(return_value=result), cleanup=AsyncMock())
+    queue = MagicMock(acknowledge=AsyncMock(), touch=AsyncMock())
+    limiter = MagicMock(release_job_slot=AsyncMock())
+    history = AsyncMock()
+    monkeypatch.setattr(worker, "record_download_if_watched", history)
+    monkeypatch.setattr(worker, "get_text", AsyncMock(side_effect=lambda pool, key, **kwargs: key))
+    monkeypatch.setattr(worker, "build_caption", AsyncMock(return_value="caption"))
+    return bot, MagicMock(), queue, limiter, downloader, Settings(), job, history
+
+
+@pytest.mark.asyncio
+async def test_status_deleted_only_after_every_upload_and_pending_progress_stops(delivery, monkeypatch):
+    bot, _, queue, limiter, downloader, _, job, history = delivery
+    uploaded = []
+    pending_progress = asyncio.Event()
+    active_edits = 0
+
+    async def blocked_edit(**kwargs):
+        nonlocal active_edits
+        active_edits += 1
+        pending_progress.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            active_edits -= 1
+
+    async def send(*args):
+        await pending_progress.wait()
+        bot.delete_message.assert_not_awaited()
+        uploaded.append(args[5])
+
+    async def delete(**kwargs):
+        assert sorted(uploaded) == [1, 2]
+        assert str(job.job_id) not in worker._status_tasks
+        assert active_edits == 0
+
+    bot.edit_message_text.side_effect = blocked_edit
+    bot.delete_message.side_effect = delete
+    monkeypatch.setattr(worker, "send_item", send)
+    await asyncio.wait_for(worker.process_job(*delivery[:-1]), timeout=2)
+
+    bot.delete_message.assert_awaited_once_with(chat_id=2, message_id=42)
+    queue.acknowledge.assert_awaited_once_with(job)
+    limiter.release_job_slot.assert_awaited_once_with(job.user_id, job.job_id)
+    downloader.cleanup.assert_awaited_once_with(str(job.job_id))
+    assert history.await_args.args[-1] == "completed"
+
+
+@pytest.mark.parametrize("outcome", ["partial", "failed"])
+@pytest.mark.asyncio
+async def test_warning_or_error_is_preserved(delivery, monkeypatch, outcome):
+    bot, _, _, _, downloader, _, job, history = delivery
+    downloader.resolve.return_value.partial = outcome == "partial"
+    monkeypatch.setattr(worker, "send_item", AsyncMock(side_effect=UnsupportedMedia("bad video") if outcome == "failed" else None))
+    await worker.process_job(*delivery[:-1])
+    bot.delete_message.assert_not_awaited()
+    last = bot.edit_message_text.await_args.kwargs
+    assert last["message_id"] == job.status_message_id
+    assert last["text"] == ("partial_carousel" if outcome == "partial" else "❌ bad video")
+    assert history.await_args.args[-1] == outcome
+
+
+@pytest.mark.parametrize("error_type,message,expect_fallback", [
+    (TelegramBadRequest, "Bad Request: message to delete not found", False),
+    (TelegramBadRequest, "Bad Request: message can't be deleted", True),
+    (TelegramForbiddenError, "Forbidden", True),
+    (TelegramNetworkError, "Request timeout", True),
+])
+@pytest.mark.asyncio
+async def test_deletion_failure_never_marks_delivered_media_failed(delivery, monkeypatch, error_type, message, expect_fallback):
+    bot, _, queue, _, _, _, job, history = delivery
+    bot.delete_message.side_effect = error_type(method=DeleteMessage(chat_id=2, message_id=42), message=message)
+    monkeypatch.setattr(worker, "send_item", AsyncMock())
+    await worker.process_job(*delivery[:-1])
+    assert history.await_args.args[-1] == "completed"
+    queue.acknowledge.assert_awaited_once_with(job)
+    texts = [call.kwargs["text"] for call in bot.edit_message_text.await_args_list]
+    assert ("done" in texts) == expect_fallback
+    assert not any(text.startswith("❌") for text in texts)

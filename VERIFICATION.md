@@ -1,6 +1,6 @@
 # Tekshiruv — 2026-08-31
 
-- `python -m pytest -q`: **185 passed**. Testlar mahalliy `.env` va haqiqiy
+- `python -m pytest -q`: **213 passed**. Testlar mahalliy `.env` va haqiqiy
   cookie/tokenlarni o‘qimaydi.
 - `python -m pip check`: bog‘liqlik xatolari yo‘q.
 - `python -m compileall -q app`, `git diff --check`, `bash -n deploy.sh`: o‘tdi.
@@ -20,6 +20,18 @@
 - Story rasm/video, aniq ID bo‘yicha tanlash, barcha faol storylar, admin
   ruxsati, navbatdagi ruxsatni qayta tekshirish, cookie xatolari va ikkala
   extractor mahalliy testlarda tekshirildi.
+- `python -m app.check_video_tools`: mahalliy Windows muhitida **OK**.
+  Haqiqiy FFmpeg/ffprobe, vaqtinchalik katalog, H.264 Baseline/AAC-LC
+  konvertatsiya va to‘liq dekodlash tekshirildi. Bu server holatini tasdiqlamaydi.
+- Holat xabari faqat barcha fayllar yuborilgach o‘chishi, kechikkan progress
+  yangilanishlari bekor qilinishi, qisman yuklash/xato xabarlari saqlanishi
+  va Telegram o‘chirishni rad etsa yuborilgan media muvaffaqiyatli hisoblanishi
+  API mocklari bilan tekshirildi. Jonli Telegram xabarlari o‘chirilmadi.
+- Yo‘q/bajarilmaydigan/noto‘g‘ri arxitekturadagi dastur va noto‘g‘ri `TEMP_DIR`
+  holatlari test qilindi. Diagnostika maxfiy xato tafsilotlarini chiqarmaydi.
+- AlwaysData va FFmpeg/BtbN rasmiy manbalari ko‘rildi. Deploy yo‘riqnomasidagi
+  barcha 8 Bash blokining sintaksisi tekshirildi. Linux o‘rnatish buyruqlari
+  serverda bajarilmadi; ular foydalanuvchi o‘rnatishi uchun tayyorlandi.
 
 ## Cheklovlar
 
@@ -32,7 +44,7 @@ cookie faylidagi kelajakdagi muddat sessiya bekor qilinmaganini kafolatlamaydi.
 Serverga deploy yoki ishlab turgan botni restart qilish bajarilmadi.
 Serverda FFmpeg/ffprobe va serverga mos cookie yo‘li kerak.
 
-## Telefonda qotadigan Reel — Da7QuGHMIRa
+## Telefonda qotadigan Reel — Da7QuGHMIRa (avvalgi 720p/CRF 22 sozlamasi)
 
 Foydalanuvchi bergan [Reel](https://www.instagram.com/reel/Da7QuGHMIRa/)
 aynan yuklab tekshirildi. Instagram bu tekshiruvda H.264 High Level 3.1,
@@ -62,3 +74,32 @@ Tayyor video to‘liq dasturiy dekodlandi, ammo foydalanuvchining aniq
 telefonida hali sinov o‘tkazilmadi. Yakuniy tasdiq — tayyor faylni o‘sha
 telefonda ochish. Diagnostika media fayllari `artifacts/` ichida, Git’dan
 chiqarilgan.
+
+## Sifatni saqlash — 1080p/CRF 18 yangilanishi
+
+- Standart sozlama: `VIDEO_MAX_RESOLUTION=1080`, `VIDEO_CRF=18`,
+  `VIDEO_PRESET=fast`. Manba kattalashtirilmaydi, ko‘pi bilan 30 fps.
+- Full HD qayta kodlanishi 1080p’ni saqlashi, `VIDEO_MAX_RESOLUTION=720`
+  bilan avvalgi chegaraga qaytishi haqiqiy FFmpeg testidan o‘tdi.
+  H.264 Constrained Baseline, B-kadrsiz, Level 3.1 yoki 4.0 ishlatiladi.
+- Mobil talablarga mos Full HD video qayta siqilmasligi video oqimining
+  SHA256 qiymatini solishtirib tasdiqlandi.
+- 1 MiB hajm chegarasidagi sinov videosi ovozi va to‘liq davomiyligi bilan
+  sig‘di. Bitrate uchun audio, konteyner va boshlang‘ich bufer zaxirasi bor;
+  oxirgi hajm va to‘liq dekodlash tekshiruvi ham saqlangan.
+- Foydalanuvchining avval yuklangan 43.95 soniyalik Reel’i yangi sozlamada
+  qayta tayyorlandi. Mahalliy tayyorlash va tekshirish 22.62 soniya oldi;
+  serverdagi tezlik boshqacha bo‘lishi mumkin.
+
+| Ko‘rsatkich | Avvalgi sozlama | Yangi sozlama |
+| --- | --- | --- |
+| Asl manbaga nisbatan SSIM (1 ga yaqinroq — o‘xshashroq) | 0.987921 | 0.992556 |
+| Fayl hajmi | 14.23 MiB | 24.39 MiB |
+| O‘lcham / tezlik | 720×1280 / 30 fps | 720×1280 / 30 fps |
+| Video profil / ovoz | Baseline 3.1 / AAC-LC | Baseline 3.1 / AAC-LC |
+
+Yangi fayl: `artifacts/Da7QuGHMIRa-quality.mp4`. Manbaning o‘zi 720p;
+1080p ga sun’iy kattalashtirilmadi. SSIM asl manbadan kamroq yo‘qotish
+borligini ko‘rsatadi, manbada bo‘lmagan tafsilotlar tiklanganini bildirmaydi.
+Taqqoslash skripti va natija: `artifacts/quality-check/verify_quality.py`,
+`artifacts/quality-check/report.json`. Telefonning o‘zida tekshirilmagan.

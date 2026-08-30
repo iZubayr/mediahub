@@ -134,7 +134,7 @@ TEXT_DEFS: list[TextDef] = [
         key="done",
         label="Tayyor",
         default="✅ Tayyor. Media fayl(lar) yuborildi.",
-        help="Barcha media muvaffaqiyatli yuborilganda.",
+        help="Barcha media yuborilib, holat xabarini Telegram o‘chirishga ruxsat bermaganda ko‘rsatiladigan zaxira matn.",
     ),
     TextDef(
         key="partial_carousel",

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from fractions import Fraction
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ import subprocess
 
 from .config import Settings
 from .errors import MediaTooLarge, UnsupportedMedia
+
+
+logger = logging.getLogger(__name__)
 
 
 def _ratio(value: object, default: Fraction = Fraction(0)) -> Fraction:
@@ -27,15 +31,15 @@ def _rotation(video: dict) -> int:
     return int(video.get("tags", {}).get("rotate", 0)) % 360
 
 
-def _mobile_geometry(video: dict) -> tuple[int, int]:
-    """Fit the displayed image into landscape/portrait 720p without stretching."""
+def _mobile_geometry(video: dict, max_resolution: int = 1080) -> tuple[int, int]:
+    """Fit within landscape/portrait Full HD, without upscaling or stretching."""
     sar = _ratio(video.get("sample_aspect_ratio"), Fraction(1))
     if sar <= 0:
         sar = Fraction(1)
     width, height = float(video["width"] * sar), float(video["height"])
     if _rotation(video) in {90, 270}:
         width, height = height, width
-    scale = min(1.0, 1280 / max(width, height), 720 / min(width, height))
+    scale = min(1.0, (max_resolution * 16 / 9) / max(width, height), max_resolution / min(width, height))
     return max(2, int(width * scale) // 2 * 2), max(2, int(height * scale) // 2 * 2)
 
 
@@ -44,27 +48,43 @@ def _mobile_frame_rate(video: dict) -> Fraction:
     return min(fps, Fraction(30)) if fps > 0 else Fraction(30)
 
 
-def _can_copy_video(video: dict) -> bool:
+def _mobile_level(width: int, height: int) -> int:
+    # Level 3.1 covers 3600 macroblocks/frame at <=30 fps; Full HD needs 4.0.
+    return 31 if math.ceil(width / 16) * math.ceil(height / 16) <= 3600 else 40
+
+
+def _can_copy_video(video: dict, max_resolution: int = 1080) -> bool:
     # A desktop software decoder accepting H.264 says little about a
     # phone's hardware decoder. Only keep a conservative mobile profile;
     # High/Main, B-frames and excessive levels need real re-encoding.
     fps = _ratio(video.get("avg_frame_rate"))
+    width, height = _mobile_geometry(video, max_resolution)
     return (
         video.get("codec_name") == "h264"
         and video.get("codec_tag_string") == "avc1"
         and video.get("profile") in {"Baseline", "Constrained Baseline"}
         and video.get("pix_fmt") == "yuv420p"
-        and 0 < video.get("level", 0) <= 31
+        and 0 < video.get("level", 0) <= _mobile_level(width, height)
         and video.get("has_b_frames") == 0
         and video.get("field_order") == "progressive"
         and _rotation(video) == 0
         and _ratio(video.get("sample_aspect_ratio"), Fraction(1)) == 1
-        and _mobile_geometry(video) == (video["width"], video["height"])
+        and (width, height) == (video["width"], video["height"])
         and 0 < fps <= 30
         and fps == _ratio(video.get("r_frame_rate"))
         and _ratio(video.get("start_time"), Fraction(-1)) == 0
-        and 0 < _ratio(video.get("bit_rate")) <= 8_000_000
+        and 0 < _ratio(video.get("bit_rate")) <= 12_000_000
     )
+
+
+def _video_maxrate(max_bytes: int, duration: float, audio_bitrate: int, level: int) -> int:
+    # Reserve space for audio, the MP4 index and an initial VBV burst. CRF
+    # retains detail where possible, but a longer video must still fit in
+    # Telegram's configured file limit. -fs and duration checks stay as guards.
+    budget = int(max_bytes * 8 * 0.95 / (duration + 2) - audio_bitrate)
+    if budget < 64_000:
+        raise MediaTooLarge("Video juda uzun: sifatli tayyorlash uchun fayl hajmi limiti yetarli emas.")
+    return min(8_000_000 if level == 31 else 12_000_000, budget)
 
 
 @dataclass(slots=True)
@@ -90,10 +110,16 @@ class VideoProcessor:
                 stderr=asyncio.subprocess.DEVNULL,
                 **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
             )
-        except OSError:
-            raise UnsupportedMedia(
-                "Video tekshiruvi ishga tushmadi. Serverda FFmpeg va ffprobe o‘rnatilganini tekshiring."
-            ) from None
+        except OSError as error:
+            tool = "ffprobe" if args[0] == self.settings.ffprobe_binary else "ffmpeg"
+            logger.error("video_tool_start_failed tool=%s error=%s errno=%s", tool, type(error).__name__, error.errno)
+            if isinstance(error, FileNotFoundError):
+                detail = f"Serverda {tool} topilmadi. {tool.upper()}_BINARY yo‘lini tekshiring yoki FFmpeg paketini o‘rnating."
+            elif isinstance(error, PermissionError):
+                detail = f"Serverda {tool} dasturini ishga tushirishga ruxsat yo‘q. Faylning bajarish ruxsatini tekshiring."
+            else:
+                detail = f"Serverda {tool} ishga tushmadi. Server tizimi/arxitekturasiga mos FFmpeg o‘rnating."
+            raise UnsupportedMedia(detail) from None
         try:
             output, _ = await process.communicate()
         except BaseException:
@@ -129,9 +155,19 @@ class VideoProcessor:
             try:
                 async with asyncio.timeout(self.settings.video_processing_timeout_seconds):
                     video, audio, source_duration = await self._probe(source)
-                    copy_video = _can_copy_video(video)
-                    width, height = _mobile_geometry(video)
+                    copy_video = _can_copy_video(video, self.settings.video_max_resolution)
+                    width, height = _mobile_geometry(video, self.settings.video_max_resolution)
                     frame_rate = _mobile_frame_rate(video)
+                    level = _mobile_level(width, height)
+                    copy_audio = (
+                        audio and audio.get("codec_name") == "aac" and audio.get("profile") == "LC"
+                        and audio.get("channels", 0) in {1, 2}
+                        and audio.get("sample_rate") in {"44100", "48000"}
+                    )
+                    audio_bitrate = (
+                        max(256_000, int(_ratio(audio.get("bit_rate"))))
+                        if copy_audio else 192_000 if audio else 0
+                    )
                     args = [
                         self.settings.ffmpeg_binary, "-nostdin", "-hide_banner", "-v", "error",
                         "-xerror", "-y", "-fflags", "+genpts", "-protocol_whitelist", "file",
@@ -141,21 +177,17 @@ class VideoProcessor:
                     if copy_video:
                         args += ["-c:v", "copy"]
                     else:
+                        maxrate = _video_maxrate(self.settings.max_media_size_bytes, source_duration, audio_bitrate, level)
                         args += [
-                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                            "-profile:v", "baseline", "-level:v", "3.1", "-pix_fmt", "yuv420p",
+                            "-c:v", "libx264", "-preset", self.settings.video_preset, "-crf", str(self.settings.video_crf),
+                            "-profile:v", "baseline", "-level:v", f"{level / 10:.1f}", "-pix_fmt", "yuv420p",
                             "-bf", "0", "-refs", "1", "-g", str(max(1, round(frame_rate * 2))),
-                            "-maxrate", "8M", "-bufsize", "8M", "-tag:v", "avc1",
+                            "-maxrate", str(maxrate), "-bufsize", str(maxrate), "-tag:v", "avc1",
                             "-vf", f"scale={width}:{height}:flags=lanczos,setsar=1,fps={frame_rate}",
                             "-fps_mode", "cfr", "-threads", "2", "-filter_threads", "1",
                         ]
-                    copy_audio = (
-                        audio and audio.get("codec_name") == "aac" and audio.get("profile") == "LC"
-                        and audio.get("channels", 0) in {1, 2}
-                        and audio.get("sample_rate") in {"44100", "48000"}
-                    )
                     args += ["-c:a", "copy"] if copy_audio else [
-                        "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "128k", "-ac", "2", "-ar", "48000",
+                        "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ac", "2", "-ar", "48000",
                     ]
                     args += [
                         "-avoid_negative_ts", "make_zero", "-video_track_timescale", "90000",

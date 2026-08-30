@@ -57,7 +57,7 @@ def test_desktop_h264_profiles_are_not_passed_through_to_phones(profile):
 
 
 @pytest.mark.parametrize("overrides", [
-    {"level": 51}, {"width": 1080, "height": 1920}, {"has_b_frames": 2},
+    {"level": 51}, {"width": 2160, "height": 3840}, {"has_b_frames": 2},
     {"avg_frame_rate": "60/1", "r_frame_rate": "60/1"}, {"avg_frame_rate": "29/1"},
     {"pix_fmt": "yuv420p10le"}, {"field_order": "tt"}, {"bit_rate": "20000000"},
     {"sample_aspect_ratio": "4:3"}, {"start_time": "10.0"}, {"start_time": "N/A"},
@@ -77,8 +77,10 @@ def test_unsafe_mobile_parameters_require_encoding(overrides):
 
 
 @pytest.mark.parametrize("width,height,sar,rotation,expected", [
-    (1080, 1920, "1:1", 0, (720, 1280)),
-    (1920, 1080, "1:1", -90, (720, 1280)),
+    (1080, 1920, "1:1", 0, (1080, 1920)),
+    (1920, 1080, "1:1", -90, (1080, 1920)),
+    (3840, 2160, "1:1", 0, (1920, 1080)),
+    (720, 1280, "1:1", 0, (720, 1280)),
     (720, 576, "16:15", 0, (768, 576)),
     (160, 96, "1:1", 0, (160, 96)),
 ])
@@ -89,7 +91,8 @@ def test_mobile_geometry_preserves_portrait_rotation_and_display_aspect(width, h
 
 
 @pytest.mark.asyncio
-async def test_real_1080p_60fps_source_becomes_720p_30fps_baseline(tmp_path):
+@pytest.mark.parametrize("resolution,dimensions,level", [(1080, (1920, 1080), 40), (720, (1280, 720), 31)])
+async def test_real_full_hd_source_keeps_detail_with_mobile_profile(tmp_path, resolution, dimensions, level):
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         pytest.skip("FFmpeg required")
     source = tmp_path / "large.mp4"
@@ -97,11 +100,11 @@ async def test_real_1080p_60fps_source_becomes_720p_30fps_baseline(tmp_path):
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=60",
         "-t", "0.5", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", str(source),
     ], check=True, timeout=30, capture_output=True, **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
-    processor = VideoProcessor(Settings())
+    processor = VideoProcessor(Settings(VIDEO_MAX_RESOLUTION=resolution))
     ready = await processor.prepare(source)
     video, audio, duration = await processor._probe(ready.path)
-    assert (video["width"], video["height"]) == (1280, 720)
-    assert video["profile"] == "Constrained Baseline" and video["level"] == 31
+    assert (video["width"], video["height"]) == dimensions
+    assert video["profile"] == "Constrained Baseline" and video["level"] == level
     assert video["has_b_frames"] == 0 and video["avg_frame_rate"] == "30/1"
     assert audio is None and 0.45 <= duration <= 0.55
 

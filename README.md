@@ -19,6 +19,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   butunlay yoqib/o‘chirib qo‘yish ham mumkin) + pastda oddiy caption matni;
 - videolar yuborilishidan oldin to‘liq yuklanadi, FFmpeg bilan tekshiriladi va
   telefonlar uchun H.264 Baseline/AAC-LC MP4 (`faststart`) formatida tayyorlanadi;
+  1080p manba 720p’ga tushirilmaydi, qayta kodlash CRF 18 bilan bajariladi;
 - rasmlar uchun stream-first Telegram upload (`URLInputFile`), stream ishlamasa
   hajmi cheklangan vaqtinchalik fayl orqali fallback;
 - **adminlar uchun story yuklash** — rasm va video, bitta story havolasi yoki
@@ -27,6 +28,10 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - 100+ parallel so‘rovda queue limit, rate limit va backpressure;
 - foydalanuvchi uchun faol job limiti va kunlik limit;
 - retry/fallback, timeout, cleanup va xatolik xabarlari;
+- barcha media muvaffaqiyatli yuborilgach yuklash holati (`Tayyor`) xabari
+  avtomatik o‘chadi; video va foydalanuvchi havolasi saqlanadi. Xato yoki
+  qisman yuklash ogohlantirishi qoladi. Telegram o‘chirishga ruxsat bermasa,
+  muvaffaqiyat xabari zaxira sifatida qoldiriladi;
 - majburiy obuna (force-subscribe) — kanal(lar)ga qo‘shilmagan foydalanuvchi botdan foydalana olmaydi;
 - **reply-keyboard admin panel tugmasi** — `/admin` yozish shart emas,
   `/start`dan keyin matn maydoni tepasida doim ko‘rinib turadigan "🛠 Admin
@@ -68,15 +73,39 @@ hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shman
 ### Story va video sozlamalari
 
 Serverda `ffmpeg` va `ffprobe` mavjud bo‘lishi shart (Docker image ichiga
-avtomatik o‘rnatiladi). Mahalliy ishga tushirishdan oldin `ffmpeg -version`
-va `ffprobe -version` bilan tekshiring.
+avtomatik o‘rnatiladi). `pip install -r requirements.txt` bu tizim dasturlarini
+o‘rnatmaydi. Ishga tushirishdan oldin botning Python muhiti va katalogida:
+
+```bash
+python -m app.check_video_tools
+```
+
+Bu offline tekshiruv dastur yo‘llari, ishga tushishi, vaqtinchalik katalogga
+yozish va haqiqiy video aylantirishni tekshiradi. AlwaysData’da o‘rnatish va
+Service sozlash buyruqlari: [deploy yo‘riqnomasining 3.1-bo‘limi](DEPLOY_ALWAYSDATA.md#31-ffmpegffprobe-video-tekshiruvi-xatosi).
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
 FFMPEG_BINARY=ffmpeg
 FFPROBE_BINARY=ffprobe
 VIDEO_PROCESSING_TIMEOUT_SECONDS=180
+VIDEO_MAX_RESOLUTION=1080
+VIDEO_CRF=18
+VIDEO_PRESET=fast
 ```
+
+Standart sozlama manbadagi tafsilotlarni saqlashga qaratilgan: 1080p gacha,
+ko‘pi bilan 30 fps, CRF 18 va `fast` preset. Past o‘lchamli video sun’iy
+kattalashtirilmaydi; Instagram bermagan tafsilotlarni tiklash kafolatlanmaydi.
+Mobil profilga mos video qayta siqilmaydi. Qayta kodlanadigan videoda
+bitrate davomiylik va fayl hajmi limitiga moslanadi; uzun video shu sabab
+ko‘proq siqilishi mumkin. Full HD uchun Level 4.0, kichik o‘lchamlarda
+Level 3.1 ishlatiladi. Eski telefonda moslik muammosi bo‘lsa
+`VIDEO_MAX_RESOLUTION=720` orqali avvalgi o‘lcham chegarasini qaytaring.
+CRF 14–28 oralig‘ida: kichik qiymat ko‘proq sifat/hajm talab qiladi;
+`VIDEO_PRESET` uchun `veryfast`, `faster`, `fast`, `medium` ruxsat etilgan.
+Yuqori sifat tayyorlash vaqtini oshirishi mumkin; serverda timeout bo‘lsa
+`VIDEO_PROCESSING_TIMEOUT_SECONDS`ni resurs imkoniyatiga qarab oshiring.
 
 Cookie fayli Netscape formatida, amaldagi `sessionid` bilan bo‘lishi kerak.
 Bot cookie faylini faqat o‘qiydi; parallel workerlar uni o‘zgartirmaydi.
@@ -244,8 +273,10 @@ buffer bilan vaqtinchalik faylga olinadi: bo‘sh, noto‘liq va HTML/JSON javob
 rad etiladi. Faqat mobil talablarga mos H.264 Baseline oqimi o‘zgarmasdan
 qayta joylanadi. High/Main profil, B-kadrlar, yuqori level, nostandart kadr
 tezligi yoki katta o‘lcham qayta kodlanadi: H.264 Constrained Baseline Level
-3.1, B-kadrsiz, ko‘pi bilan 720p/30 fps. Portret yo‘nalishi va tasvir nisbati
-saqlanadi. HE-AAC va boshqa ovoz formatlari AAC-LC ga o‘tkaziladi.
+3.1/4.0, B-kadrsiz, ko‘pi bilan 1080p/30 fps. CRF 18 va `fast` preset
+mayda tafsilotlarni saqlash uchun tanlangan. Portret yo‘nalishi va tasvir
+nisbati saqlanadi, video sun’iy kattalashtirilmaydi. HE-AAC va boshqa ovoz
+formatlari AAC-LC 192 kbit/s ga o‘tkaziladi; mos AAC-LC oqimi nusxalanadi.
 Qayta kodlash vaqt talab qiladi va fayl hajmini oshirishi mumkin; tayyor
 fayl uchun ham hajm limiti tekshiriladi. Tayyor fayl to‘liq dekodlab tekshiriladi,
 so‘ng Telegram’ga belgilangan upload timeout bilan yuboriladi va o‘chiriladi.
@@ -256,6 +287,7 @@ tozalanadi; kechikkan progress xabari yakuniy holatni almashtirmaydi.
 
 Format bo‘yicha manbalar: [Telegram sendVideo](https://core.telegram.org/bots/api#sendvideo),
 [FFmpeg faststart](https://ffmpeg.org/ffmpeg-formats.html#mov_002c-mp4_002c-ismv).
+Sifat sozlamalari: [FFmpeg libx264 CRF va preset](https://ffmpeg.org/ffmpeg-codecs.html#libx264_002c-libx264rgb).
 Mobil moslik uchun [Android media formatlari](https://developer.android.com/media/platform/supported-formats)
 dagi Baseline profil tavsiyalari hisobga olindi. Kompyuterda dekodlanish
 telefonning aniq apparat dekoderida ishlashini kafolatlamaydi.

@@ -7,7 +7,7 @@ import asyncpg
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import FSInputFile, URLInputFile
 
 from .config import Settings
@@ -38,6 +38,22 @@ async def update_status(bot: Bot, job: DownloadJob, text: str) -> None:
         )
     except TelegramAPIError:
         logger.warning("status_update_failed job_id=%s", job.job_id, exc_info=True)
+
+
+async def delete_status(bot: Bot, job: DownloadJob) -> bool:
+    """Delete only our progress message, never the delivered media or source link."""
+    try:
+        await bot.delete_message(chat_id=job.chat_id, message_id=job.status_message_id)
+        return True
+    except TelegramBadRequest as error:
+        if "message to delete not found" in error.message.lower():
+            return True
+        logger.warning("status_delete_failed job_id=%s", job.job_id)
+    except TelegramAPIError:
+        # Failure to tidy the chat must not turn a delivered video into a
+        # failed job. Leave a completed status if deletion is unavailable.
+        logger.warning("status_delete_failed job_id=%s", job.job_id)
+    return False
 
 
 def notify_status_text(bot: Bot, job: DownloadJob, pool: asyncpg.Pool, key: str, **format_args) -> None:
@@ -321,7 +337,7 @@ async def process_job(
         if result.partial:
             await update_status(bot, job, await get_text(pool, "partial_carousel"))
             status = "partial"
-        else:
+        elif not await delete_status(bot, job):
             await update_status(bot, job, await get_text(pool, "done"))
         logger.info("job_completed job_id=%s items=%s partial=%s", job.job_id, total, result.partial)
     except Exception as error:

@@ -46,17 +46,8 @@ fi
 echo "Dependencies installed OK"
 
 echo "== Checking video tools =="
-if ! .venv/bin/python - <<'PY'
-import subprocess
-from app.config import Settings
-s = Settings()
-for binary in (s.ffmpeg_binary, s.ffprobe_binary):
-    try:
-        subprocess.run([binary, '-version'], check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        raise SystemExit('FATAL: FFmpeg/ffprobe unavailable. Install them or configure FFMPEG_BINARY and FFPROBE_BINARY.')
-PY
-then
+if ! .venv/bin/python -m app.check_video_tools; then
+    echo "FATAL: video tools check failed. See DEPLOY_ALWAYSDATA.md section 3.1."
     exit 1
 fi
 

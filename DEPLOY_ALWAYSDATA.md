@@ -59,6 +59,104 @@ Instagram extractor tez-tez o'zgaradigan tashqi API'ga bog'liq bo'lgani uchun
 bot `yt-dlp`ning **nightly** relizidan foydalanadi. Bu upstream tavsiya qilgan
 kanal bo'lib, Instagram'ga oid tuzatishlar stable relizni kutmasdan keladi.
 
+### 3.1. FFmpeg/ffprobe: video tekshiruvi xatosi
+
+`Video tekshiruvi ishga tushmadi` xabari Python paketlarini emas, tashqi
+`ffmpeg` yoki `ffprobe` dasturini ishga tushirishni bildiradi: dastur yo‘q,
+yo‘li noto‘g‘ri, bajarish ruxsati yo‘q yoki serverga mos bo‘lmagan build.
+**`pip install -r requirements.txt` bu dasturlarni o‘rnatmaydi.**
+`ffmpeg-python` kabi Python paketlarini o‘rnatish ham buning o‘rnini bosmaydi.
+AlwaysData Public Cloud’da FFmpeg odatda oldindan o‘rnatilmaydi
+([rasmiy yo‘riqnoma](https://help.alwaysdata.com/en/development/guides/ffmpeg/)).
+
+Yangi kodni serverga ko‘chirgach, bot ishlaydigan katalog va virtual muhitda:
+
+```bash
+cd /home/zubayr/mediahub
+.venv/bin/python -m app.check_video_tools
+```
+
+Buyruq `.env`dagi `FFMPEG_BINARY`/`FFPROBE_BINARY` va PATH’ni ko‘rsatadi,
+ikkala dasturni ishga tushiradi, `TEMP_DIR` ichida qisqa sinov videosini
+yaratib, botning haqiqiy H.264 Baseline/AAC-LC aylantirish va to‘liq dekodlash
+oqimidan o‘tkazadi. Token/cookie chiqarmaydi, tarmoqqa yoki bazaga ulanmaydi.
+Vaqtinchalik sinov fayllarini o‘zi tozalaydi. Oxirida `OK: ffmpeg + ffprobe...`
+va exit code `0` chiqsa, qayta o‘rnatish kerak emas.
+
+`NOT FOUND` chiqsa, avval mavjud dastur yo‘lini tekshiring:
+
+```bash
+command -v ffmpeg
+command -v ffprobe
+```
+
+Ikkalasi topilsa, quyidagi `.env` misoliga o‘sha **to‘liq yo‘llarni** yozing.
+Topilmasa, AlwaysData’da `sudo` talab qilmaydigan o‘rnatish kerak. Quyidagi
+buyruqlar **Linux x86_64** uchun FFmpeg 9.0 release branch’ining GPL buildini
+foydalanuvchi katalogiga o‘rnatadi. Build manbasi
+[FFmpeg yuklash sahifasi](https://ffmpeg.org/download.html) ko‘rsatgan
+[BtbN](https://github.com/BtbN/FFmpeg-Builds). Unga glibc 2.28+ va Linux 4.18+
+kerak. `lgpl` varianti mos emas: unda kerakli `libx264` yo‘q.
+
+```bash
+# Faqat mavjud FFmpeg yo‘q bo‘lsa bajaring.
+(
+set -eu
+test "$(uname -m)" = x86_64 || { echo 'Bu build faqat x86_64 uchun'; exit 1; }
+mkdir -p "$HOME/ffmpeg"
+cd "$HOME/ffmpeg"
+archive=ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
+base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
+curl -fL --retry 3 --connect-timeout 15 --max-time 600 "$base/$archive" -o "$archive"
+curl -fL --retry 3 --connect-timeout 15 --max-time 60 "$base/checksums.sha256" -o checksums.sha256
+grep -F "  $archive" checksums.sha256 > selected.sha256
+sha256sum -c selected.sha256
+tar -xJf "$archive" --strip-components=1
+chmod +x bin/ffmpeg bin/ffprobe
+bin/ffmpeg -version
+bin/ffprobe -version
+rm -- "$archive" checksums.sha256 selected.sha256
+)
+```
+
+SHA256 tekshiruvi o‘tmasa, arxivni ochmang; yuklash vaqtida yangi build
+chiqqan bo‘lishi mumkin, qayta yuklab tekshiring. Disk kvotasida arxiv va
+ochilgan dasturlar uchun yetarli bo‘sh joy bo‘lishi kerak. Bu buyruqlar
+`.env`ni o‘zgartirmaydi va botni qayta ishga tushirmaydi.
+
+`/home/zubayr/mediahub/.env`da quyidagi kalitlarni **yangilang** (ikkinchi
+nusxasini qo‘shmang; account nomingiz boshqa bo‘lsa yo‘lni moslang):
+
+```env
+FFMPEG_BINARY=/home/zubayr/ffmpeg/bin/ffmpeg
+FFPROBE_BINARY=/home/zubayr/ffmpeg/bin/ffprobe
+VIDEO_PROCESSING_TIMEOUT_SECONDS=180
+TEMP_DIR=/home/zubayr/mediahub/tmp
+VIDEO_MAX_RESOLUTION=1080
+VIDEO_CRF=18
+VIDEO_PRESET=fast
+```
+
+Bu sifat sozlamalari koddagi standart qiymatlar hamdir: `.env`ga kiritilmasa
+ham qo‘llanadi. 1080p manba o‘lchami saqlanadi, past o‘lchamli video sun’iy
+kattalashtirilmaydi. Eski telefonda Full HD ishlamasa
+`VIDEO_MAX_RESOLUTION=720` qiling. Qayta kodlash ko‘proq vaqt olishi mumkin;
+server CPU limiti va `VIDEO_PROCESSING_TIMEOUT_SECONDS`ni hisobga oling.
+
+Yana `.venv/bin/python -m app.check_video_tools` ni bajaring. Tekshiruvdan
+o‘tgach, **Advanced > Services** orqali `mediahub` standalone service’ni
+(webhook rejimida worker service’ni) restart qiling. SSH va Service muhiti
+farq qilishi mumkin; shu sabab `.bashrc`dagi PATH o‘rniga `.env`da to‘liq
+yo‘llar ishlatiladi. Service working directory’si ham
+`/home/zubayr/mediahub` bo‘lsin. SSH tekshiruvi Service’dagi natijani
+kafolatlamaydi; restartdan keyin bitta video havolasi bilan tekshiring.
+
+`deploy.sh` ham endi restartdan oldin shu to‘liq tekshiruvni bajaradi.
+Python uchun `ModuleNotFoundError` chiqsa yoki Python bog‘liqliklari
+yetishmasa, o‘shandagina mavjud `.venv` ichida
+`.venv/bin/python -m pip install --pre -r requirements.txt` kerak bo‘ladi;
+virtual muhitni o‘chirib qayta yaratish shart emas.
+
 ## 4. `.env` sozlamalari
 
 ```env
@@ -85,25 +183,25 @@ DOWNLOAD_TIMEOUT_SECONDS=120
 UPLOAD_TIMEOUT_SECONDS=180
 RETRY_ATTEMPTS=2
 TEMP_DIR=/home/zubayr/mediahub/tmp
+FFMPEG_BINARY=/home/zubayr/ffmpeg/bin/ffmpeg
+FFPROBE_BINARY=/home/zubayr/ffmpeg/bin/ffprobe
+VIDEO_PROCESSING_TIMEOUT_SECONDS=180
 
-# Ixtiyoriy: public link browserda faqat login bilan ochilsa.
+# Admin story yuklashi uchun kerak; ayrim public havolalarda ham ishlatiladi.
 # Netscape formatidagi cookie faylini git project ichida EMAS, private joyda saqlang.
 INSTAGRAM_COOKIES_FILE=/home/zubayr/.secrets/mediahub-instagram-cookies.txt
 
 ADMIN_IDS=your_numeric_telegram_id
 ```
 
-**Story va private kontent qasddan qo'llab-quvvatlanmaydi.** Bot Instagram
-login cookie orqali ishlashni butunlay ishlatmaydi — bunday sessiya botning
-har bir foydalanuvchisi nomidan sizning shaxsiy Instagram hisobingizni
-ishlatgan bo'lardi, va bu hisobingiz bloklanish xavfini oshiradi. Bot faqat
-public post, Reel va carouselni qo'llab-quvvatlaydi; story havolasi yuborilsa,
-foydalanuvchiga aniq xabar bilan rad etiladi.
+**Story yuklash faqat `ADMIN_IDS`dagi foydalanuvchilar uchun.** Admin paneldagi
+**📷 Story yuklash** yoki `/story` cookie holati va havola yo‘riqnomasini
+ko‘rsatadi. Amaldagi Instagram cookie sessiyasi kerak; cookie hisobiga
+ko‘rinmaydigan, o‘chirilgan yoki muddati tugagan story yuklanmaydi. Oddiy
+foydalanuvchilarning story so‘rovlari rad etiladi.
 
-Yuqoridagi cookie bo'yicha eski cheklov endi faqat default holatga tegishli:
-cookie sozlanmasa bot anonim ishlaydi. Ba'zi public Reel/postlar Instagram
-tomonidan anonim data-markaz IP'lariga media o'rniga 200-statusli xato sahifasi
-bilan qaytariladi. Shunday postlar uchun `INSTAGRAM_COOKIES_FILE`ni faqat
+Cookie sozlanmasa public post/Reel/carousel anonim yuklanadi. Ayrim public
+havolalarda Instagram login talab qilishi mumkin. `INSTAGRAM_COOKIES_FILE`ni
 **alohida bot akkaunti**ning Netscape-format cookie fayliga sozlang (shaxsiy
 asosiy akkauntingiz emas):
 
@@ -256,9 +354,9 @@ Keyin:
 ## 8. Ehtimoliy xatolar
 
 - Video yuborish uchun `ffmpeg` va `ffprobe` serverda o‘rnatilgan bo‘lishi
-  kerak. `ffmpeg -version` va `ffprobe -version` bilan tekshiring; PATH’da
+  kerak. `.venv/bin/python -m app.check_video_tools` bilan tekshiring; PATH’da
   bo‘lmasa `.env` da `FFMPEG_BINARY` va `FFPROBE_BINARY` ni to‘liq yo‘lga
-  sozlang. `VIDEO_PROCESSING_TIMEOUT_SECONDS=180` — tayyorlash vaqt limiti.
+  sozlang. O‘rnatish: yuqoridagi **3.1-bo‘lim**.
 - Story uchun Netscape cookie faylini serverning maxfiy katalogiga joylang,
   `.env` da `INSTAGRAM_COOKIES_FILE` ni o‘sha serverdagi yo‘lga sozlang.
   Mahalliy Windows yo‘li serverda ishlamaydi. Cookie faylini Git’ga qo‘shmang.
