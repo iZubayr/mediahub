@@ -1,0 +1,52 @@
+import asyncio
+import subprocess
+import sys
+from unittest.mock import Mock
+
+import pytest
+
+from app.check_runtime import check_runtime
+from app.config import Settings
+
+
+def test_missing_ffmpeg_and_unwritable_temp_do_not_block_stream_check(tmp_path, monkeypatch, capsys):
+    forbidden = Mock(side_effect=AssertionError("Stream check must not run processes"))
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", forbidden)
+    target = tmp_path / "file-not-directory"
+    target.write_text("keep")
+    settings = Settings(TELEGRAM_BOT_TOKEN="private-token", DATABASE_URL="private-database",
+                        FFMPEG_BINARY="nonexistent", FFPROBE_BINARY="nonexistent", TEMP_DIR=str(target))
+    assert check_runtime(settings)
+    output = capsys.readouterr().out
+    assert "not required" in output and "disabled" in output
+    assert "private-token" not in output and "private-database" not in output
+    assert target.read_text() == "keep"
+    forbidden.assert_not_called()
+
+
+def test_legacy_command_defaults_to_stream_check(monkeypatch):
+    from app import check_video_tools
+
+    monkeypatch.setattr(sys, "argv", ["check_video_tools"])
+    stream_main = Mock(side_effect=SystemExit(0))
+    monkeypatch.setattr("app.check_runtime.main", stream_main)
+    forbidden = Mock(side_effect=AssertionError("No conversion"))
+    monkeypatch.setattr(check_video_tools, "check_video_tools", forbidden)
+    with pytest.raises(SystemExit) as caught:
+        check_video_tools.main()
+    assert caught.value.code == 0
+    stream_main.assert_called_once()
+    forbidden.assert_not_called()
+
+
+def test_runtime_check_warns_about_old_server_settings(capsys):
+    assert check_runtime(Settings(TELEGRAM_BOT_TOKEN="x", DATABASE_URL="x", WORKER_CONCURRENCY=4, STUCK_JOB_TIMEOUT_SECONDS=600))
+    output = capsys.readouterr().out
+    assert "WORKER_CONCURRENCY=1" in output and "STUCK_JOB_TIMEOUT_SECONDS=120" in output
+
+
+def test_runtime_check_rejects_missing_required_config(capsys):
+    assert not check_runtime(Settings())
+    output = capsys.readouterr().out
+    assert "TELEGRAM_BOT_TOKEN is not configured" in output and "DATABASE_URL is not configured" in output

@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 import sys
 
+from .config import STREAM_CHUNK_SIZE
 
 def current_rss_mb() -> float | None:
     """Linux resident memory of this Python process, not the hosting quota."""
@@ -16,10 +17,12 @@ def current_rss_mb() -> float | None:
 
 def log_runtime_settings(settings) -> None:
     logging.getLogger(__name__).info(
-        "runtime_settings workers=%s video_threads=%s low_memory=%s max_resolution=%s crf=%s recovery_seconds=%s python_rss_mb=%s",
-        settings.worker_concurrency, settings.video_threads, settings.video_low_memory,
-        settings.video_max_resolution, settings.video_crf, settings.stuck_job_timeout_seconds, current_rss_mb(),
+        "runtime_settings delivery=stream disk_cache=False transcode=False workers=%s chunk_kib=%s recovery_seconds=%s python_rss_mb=%s",
+        settings.worker_concurrency, STREAM_CHUNK_SIZE // 1024,
+        settings.stuck_job_timeout_seconds, current_rss_mb(),
     )
+    if settings.worker_concurrency > 1:
+        logging.getLogger(__name__).warning("multiple_workers_configured workers=%s; use WORKER_CONCURRENCY=1 on AlwaysData Free", settings.worker_concurrency)
 
 
 def configure_logging() -> None:

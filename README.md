@@ -17,11 +17,11 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - har bir yuborilgan media’ning tagyozuvi (caption) ikki qismli: original
   postga yashiringan havola (matni tahrirlanadi, admin panel orqali
   butunlay yoqib/o‘chirib qo‘yish ham mumkin) + pastda oddiy caption matni;
-- videolar yuborilishidan oldin to‘liq yuklanadi, FFmpeg bilan tekshiriladi va
-  telefonlar uchun H.264 Baseline/AAC-LC MP4 (`faststart`) formatida tayyorlanadi;
-  1080p manba 720p’ga tushirilmaydi, qayta kodlash CRF 18 bilan bajariladi;
-- rasmlar uchun stream-first Telegram upload (`URLInputFile`), stream ishlamasa
-  hajmi cheklangan vaqtinchalik fayl orqali fallback;
+- video, rasm va hujjatlar **faqat oqim orqali** Instagram’dan Telegram’ga
+  uzatiladi: diskka media yozilmaydi, to‘liq fayl RAM’da yig‘ilmaydi,
+  FFmpeg/ffprobe va qayta kodlash ishlatilmaydi;
+- video manbadagi baytlar bilan yuboriladi: bot sifatni pasaytirmaydi,
+  sun’iy ravishda oshirmaydi va mos kelmaydigan kodekni tuzatmaydi;
 - **adminlar uchun story yuklash** — rasm va video, bitta story havolasi yoki
   foydalanuvchining barcha faol storylari; Instagram cookie sessiyasi kerak;
 - Postgres (Supabase) asosidagi queue va cheklangan worker pool — Redis kerak emas;
@@ -71,54 +71,44 @@ hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shman
 
 ### Story va video sozlamalari
 
-Serverda `ffmpeg` va `ffprobe` mavjud bo‘lishi shart (Docker image ichiga
-avtomatik o‘rnatiladi). `pip install -r requirements.txt` bu tizim dasturlarini
-o‘rnatmaydi. Ishga tushirishdan oldin botning Python muhiti va katalogida:
-
-```bash
-python -m app.check_video_tools
-```
-
-Bu offline tekshiruv dastur yo‘llari, ishga tushishi, vaqtinchalik katalogga
-yozish va haqiqiy video aylantirishni tekshiradi. AlwaysData’da o‘rnatish va
-Service sozlash buyruqlari: [deploy yo‘riqnomasining 3.1-bo‘limi](DEPLOY_ALWAYSDATA.md#31-ffmpegffprobe-video-tekshiruvi-xatosi).
+**FFmpeg va ffprobe kerak emas.** Bot doim stream rejimida ishlaydi.
+Oldingi `.env`dagi `FFMPEG_BINARY`, `FFPROBE_BINARY`, `VIDEO_*` qiymatlari
+video yuborishni o‘zgartirmaydi; ular faqat eski offline konvertatsiya
+utilitasi uchun saqlangan. Hozirgi o‘zgarish uchun Python paketlarini
+qayta o‘rnatish shart emas — yangi kod va Service restart kerak.
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
-FFMPEG_BINARY=ffmpeg
-FFPROBE_BINARY=ffprobe
-VIDEO_PROCESSING_TIMEOUT_SECONDS=180
-VIDEO_MAX_RESOLUTION=1080
-VIDEO_CRF=18
-VIDEO_PRESET=fast
-VIDEO_THREADS=1
-VIDEO_LOW_MEMORY=true
 WORKER_CONCURRENCY=1
 STUCK_JOB_TIMEOUT_SECONDS=120
+MAX_MEDIA_SIZE_MB=50
+DOWNLOAD_TIMEOUT_SECONDS=120
+UPLOAD_TIMEOUT_SECONDS=180
 ```
 
-Standart sozlama manbadagi tafsilotlarni saqlashga qaratilgan: 1080p gacha,
-ko‘pi bilan 30 fps, CRF 18 va `fast` preset. Past o‘lchamli video sun’iy
-kattalashtirilmaydi; Instagram bermagan tafsilotlarni tiklash kafolatlanmaydi.
-Mobil profilga mos video qayta siqilmaydi. Qayta kodlanadigan videoda
-bitrate davomiylik va fayl hajmi limitiga moslanadi; uzun video shu sabab
-ko‘proq siqilishi mumkin. Full HD uchun Level 4.0, kichik o‘lchamlarda
-Level 3.1 ishlatiladi. Eski telefonda moslik muammosi bo‘lsa
-`VIDEO_MAX_RESOLUTION=720` orqali avvalgi o‘lcham chegarasini qaytaring.
-CRF 14–28 oralig‘ida: kichik qiymat ko‘proq sifat/hajm talab qiladi;
-`VIDEO_PRESET` uchun `veryfast`, `faster`, `fast`, `medium` ruxsat etilgan.
-Yuqori sifat tayyorlash vaqtini oshirishi mumkin; serverda timeout bo‘lsa
-`VIDEO_PROCESSING_TIMEOUT_SECONDS`ni resurs imkoniyatiga qarab oshiring.
+```bash
+python -m app.check_runtime
+```
 
-Shared hosting uchun standart rejim xotirani tejaydi: bitta worker, bitta
-FFmpeg oqimi, x264 lookahead buferisiz kodlash. 1080p/CRF 18 saqlanadi,
-ammo fayl hajmi va tayyorlash vaqti ortishi mumkin. Ko‘proq RAM bo‘lsa
-`VIDEO_LOW_MEMORY=false` avvalgi lookahead’ni qaytaradi. Bu hisob RAM
-limitiga sig‘ishni kafolatlamaydi: Python, FFmpeg va boshqa xizmatlar ham
-xotira ishlatadi. Server logidagi `runtime_settings` haqiqiy faol sozlamalarni,
-`video_download_*`, `video_prepare_started`, `video_tool_*`, `video_upload_*`
-esa to‘xtash bosqichini ko‘rsatadi; HTTPX INFO logiga imzolangan CDN URL’lari
-chiqarilmaydi.
+Bu tekshiruv maxfiy qiymatlarni chiqarmaydi, tarmoqqa ulanmaydi, video
+fayli yaratmaydi va tashqi dastur ishga tushirmaydi. Eski
+`python -m app.check_video_tools` buyrug‘i ham odatiy chaqiruvda shu yengil
+tekshiruvni bajaradi. AlwaysData yo‘riqnomasi: [deploy](DEPLOY_ALWAYSDATA.md).
+
+Har bir uzatish 64 KiB bo‘laklarda ishlaydi. Bu butun botning RAM sarfi
+emas: Python, extractor, TLS va tarmoq buferlari ham xotira ishlatadi.
+Bitta worker bir vaqtda ko‘pi bilan ikkita media uzatadi. `UPLOAD_TIMEOUT_SECONDS`
+bitta media uchun oqim, Telegram so‘rovi va qayta urinish kutishlarini
+birga chegaralaydi. Faqat Telegram aniq flood-limit bilan rad etganda
+qayta uriniladi; natijasi noma’lum uzilishda avtomatik qayta yuborilmaydi.
+Diskka yozish zaxira yo‘li yo‘q.
+
+Video o‘lchami, fps va kodek manbadagidek qoladi; `supports_streaming=True`
+faylni konvertatsiya qilmaydi. Telefonga mos kelmaydigan manbani ushbu
+rejim tuzata olmaydi. Yuqori sifatli alohida DASH video/ovoz oqimlari
+serverda birlashtirilmaydi; tayyor, to‘liq MP4 afzal ko‘riladi.
+Server logida `delivery=stream disk_cache=False transcode=False workers=1`
+va media uchun `stream_upload_started` / `stream_upload_completed` chiqadi.
 
 Worker har 20 soniyada ish tirikligini bazaga yozadi. Heartbeat 120 soniya
 kelmasa (sozlanadi), har 30 soniyalik tekshiruv uni `interrupted` deb belgilaydi.
@@ -289,29 +279,18 @@ qo‘shadi (`SELECT ... FOR UPDATE SKIP LOCKED` orqali). Og‘ir downloader va
 Telegram upload ishlari worker process’ida bajariladi. Bu 100 ta foydalanuvchi
 birdan link yuborganda bot update loop’ining qotib qolishining oldini oladi.
 
-Rasmlar avval `URLInputFile` orqali yuboriladi. Videolar esa cheklangan
-buffer bilan vaqtinchalik faylga olinadi: bo‘sh, noto‘liq va HTML/JSON javoblar
-rad etiladi. Faqat mobil talablarga mos H.264 Baseline oqimi o‘zgarmasdan
-qayta joylanadi. High/Main profil, B-kadrlar, yuqori level, nostandart kadr
-tezligi yoki katta o‘lcham qayta kodlanadi: H.264 Constrained Baseline Level
-3.1/4.0, B-kadrsiz, ko‘pi bilan 1080p/30 fps. CRF 18 va `fast` preset
-mayda tafsilotlarni saqlash uchun tanlangan. Portret yo‘nalishi va tasvir
-nisbati saqlanadi, video sun’iy kattalashtirilmaydi. HE-AAC va boshqa ovoz
-formatlari AAC-LC 192 kbit/s ga o‘tkaziladi; mos AAC-LC oqimi nusxalanadi.
-Qayta kodlash vaqt talab qiladi va fayl hajmini oshirishi mumkin; tayyor
-fayl uchun ham hajm limiti tekshiriladi. Tayyor fayl to‘liq dekodlab tekshiriladi,
-so‘ng Telegram’ga belgilangan upload timeout bilan yuboriladi va o‘chiriladi.
-Video tayyorlash bir processda bittadan bajariladi, bu CPU/RAM yukini cheklaydi.
-Uzoq joblar heartbeat bilan yangilanadi, shu sabab ular tasodifan qayta
-navbatga olinmaydi. Carousel xatosida boshqa uploadlar to‘xtatilgach fayllar
-tozalanadi; kechikkan progress xabari yakuniy holatni almashtirmaydi.
+`StreamingInputFile` Instagram javobini HTTP oqimi sifatida ochadi va
+Telegram multipart so‘roviga kichik bo‘laklarda beradi. Telegram keyingi
+bo‘lakni olmaguncha to‘liq faylni yig‘ish davom etmaydi. Hajm limiti avval
+metadata/HTTP sarlavhasi orqali, keyin o‘qilgan baytlar bo‘yicha tekshiriladi.
+HTML/JSON, bo‘sh, qisman va noto‘liq HTTP javoblar uzatishni xato bilan
+bekor qiladi. Bu konteyner/kodek yoki barcha kadrlar tekshiruvi emas;
+bitstream buzilishini FFmpeg bilan tekshirish olib tashlangan.
 
-Format bo‘yicha manbalar: [Telegram sendVideo](https://core.telegram.org/bots/api#sendvideo),
-[FFmpeg faststart](https://ffmpeg.org/ffmpeg-formats.html#mov_002c-mp4_002c-ismv).
-Sifat sozlamalari: [FFmpeg libx264 CRF va preset](https://ffmpeg.org/ffmpeg-codecs.html#libx264_002c-libx264rgb).
-Mobil moslik uchun [Android media formatlari](https://developer.android.com/media/platform/supported-formats)
-dagi Baseline profil tavsiyalari hisobga olindi. Kompyuterda dekodlanish
-telefonning aniq apparat dekoderida ishlashini kafolatlamaydi.
+Muvaffaqiyatsiz uzatishda media diskka saqlanmaydi va konvertatsiya qilinmaydi.
+Carousel xatosida boshqa uploadlar bekor qilinib, ulanishlar yopiladi;
+kechikkan progress xabari yakuniy holatni almashtirmaydi. Navbatda faqat
+ish metadata’si saqlanadi, video baytlari bazaga ham yozilmaydi.
 
 **Worker chidamliligi:** har bir worker tsikli (`queue.claim()` va
 `process_job()`) o‘zining try/except bilan o‘ralgan — vaqtinchalik baza yoki

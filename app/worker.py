@@ -1,14 +1,14 @@
 import asyncio
 import logging
 from html import escape
-from pathlib import Path
 
 import asyncpg
+import httpx
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import FSInputFile, URLInputFile
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
+from aiogram.types import InputFile
 
 from .config import Settings
 from .db import create_pool
@@ -19,6 +19,7 @@ from .logging_config import configure_logging, log_runtime_settings
 from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
+from .streaming import StreamingInputFile
 from .texts import get_text
 from .watchlist import record_download_if_watched
 from .worker_state import WorkerActivityTracker
@@ -130,8 +131,8 @@ async def send_items(
     try:
         await asyncio.gather(*tasks)
     except BaseException:
-        # gather does not cancel sibling uploads on failure. Wait for them
-        # to stop before process_job removes their shared temporary files.
+        # gather does not cancel siblings on failure. Close their source
+        # connections before the job releases its worker/queue slot.
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -211,78 +212,41 @@ async def send_item(
     caption_base: str,
 ) -> None:
     caption = f"{caption_base} • {index}/{total}" if total > 1 else caption_base
-    if item.media_type == "video":
-        # supports_streaming is only a Telegram hint; it does not repair or
-        # convert a file. Validate locally, then send the prepared MP4.
-        logger.info("video_download_started job_id=%s index=%s", job.job_id, index)
-        temp_path = await downloader.download_to_temp(item, str(job.job_id), index)
-        logger.info("video_download_finished job_id=%s index=%s bytes=%s", job.job_id, index, temp_path.stat().st_size)
-        prepared = None
-        try:
-            prepared = await downloader.video_processor.prepare(temp_path)
-            item.width, item.height, item.duration = prepared.width, prepared.height, prepared.duration
-            logger.info("video_upload_started job_id=%s index=%s bytes=%s", job.job_id, index, prepared.path.stat().st_size)
-            for attempt in range(settings.retry_attempts + 1):
-                try:
-                    await _send_file(bot, job.chat_id, item, FSInputFile(prepared.path), caption, settings.upload_timeout_seconds)
-                    logger.info("video_upload_finished job_id=%s index=%s", job.job_id, index)
-                    return
-                except TelegramRetryAfter as error:
-                    if attempt >= settings.retry_attempts:
-                        raise
-                    await asyncio.sleep(error.retry_after)
-        finally:
-            if prepared is not None:
-                prepared.path.unlink(missing_ok=True)
-            Path(temp_path).unlink(missing_ok=True)
-        return
-
-    for attempt in range(settings.retry_attempts + 1):
-        direct_file = URLInputFile(
-            item.url,
-            filename=item.filename,
-            headers=item.headers,
-            timeout=settings.upload_timeout_seconds,
-            bot=bot,
-        )
-        try:
-            await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
-            logger.info("stream_upload_completed job_id=%s index=%s", job.job_id, index)
-            return
-        except TelegramForbiddenError:
-            raise
-        except TelegramRetryAfter as error:
-            if attempt >= settings.retry_attempts:
-                raise
-            await asyncio.sleep(error.retry_after)
-        except TelegramAPIError:
-            logger.warning(
-                "stream_upload_failed attempt=%s job_id=%s index=%s",
-                attempt + 1,
-                job.job_id,
-                index,
-                exc_info=True,
-            )
-            if attempt < settings.retry_attempts:
-                await asyncio.sleep(2**attempt)
-
-    logger.warning("stream_upload_failed_fallback job_id=%s index=%s", job.job_id, index)
-
-    # Fallback only runs when URLInputFile/Telegram cannot consume the source
-    # stream. The file is downloaded in chunks and removed after upload.
-    temp_path = await downloader.download_to_temp(item, str(job.job_id), index)
+    # No download-to-disk or conversion fallback, including on upload errors.
+    # A request-wide deadline bounds source reads, Telegram upload and flood
+    # waits together. Never replay an upload with an uncertain outcome.
+    timeout = httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15)
     try:
-        await _send_file(bot, job.chat_id, item, FSInputFile(temp_path), caption, settings.upload_timeout_seconds)
-        logger.info("fallback_upload_completed job_id=%s index=%s", job.job_id, index)
-    finally:
-        Path(temp_path).unlink(missing_ok=True)
+        async with asyncio.timeout(settings.upload_timeout_seconds):
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                for attempt in range(settings.retry_attempts + 1):
+                    direct_file = StreamingInputFile(item, settings, client)
+                    logger.info("stream_upload_started job_id=%s index=%s type=%s attempt=%s", job.job_id, index, item.media_type, attempt + 1)
+                    try:
+                        await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
+                        logger.info("stream_upload_completed job_id=%s index=%s bytes=%s", job.job_id, index, direct_file.bytes_sent)
+                        return
+                    except TelegramRetryAfter as error:
+                        if attempt >= settings.retry_attempts:
+                            raise
+                        # Telegram explicitly rejected this request: safe to retry.
+                        await asyncio.sleep(error.retry_after)
+                    except TelegramAPIError:
+                        if direct_file.source_error is not None:
+                            raise direct_file.source_error from None
+                        raise
+    except (TimeoutError, TelegramNetworkError):
+        raise UnsupportedMedia(
+            "Telegram’ga yuklash uzildi yoki vaqt tugadi. Yuborish tasdiqlanmadi; "
+            "chatda media borligini tekshiring, kelmagan bo‘lsa havolani qayta yuboring."
+        ) from None
 
 
 async def _send_file(
     bot: Bot,
     chat_id: int,
     item: MediaItem,
-    input_file: URLInputFile | FSInputFile,
+    input_file: InputFile,
     caption: str,
     request_timeout: int = 180,
 ) -> None:

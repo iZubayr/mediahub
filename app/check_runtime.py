@@ -1,0 +1,37 @@
+"""Offline stream configuration check; no media, subprocesses or network."""
+
+from .config import STREAM_CHUNK_SIZE, Settings
+
+
+def check_runtime(settings: Settings) -> bool:
+    print("Delivery: stream (Instagram -> Telegram)")
+    print("Disk media cache: disabled; transcoding: disabled; FFmpeg/ffprobe: not required")
+    print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
+    print(f"Workers: {settings.worker_concurrency}; at most 2 concurrent media uploads per worker")
+    print(f"Upload deadline including retries: {settings.upload_timeout_seconds}s per media")
+    print(f"Interrupted-job detection: {settings.stuck_job_timeout_seconds}s without heartbeat; checks every 30s")
+    if settings.worker_concurrency > 1:
+        print("WARNING: set WORKER_CONCURRENCY=1 in .env for AlwaysData Free.")
+    if settings.stuck_job_timeout_seconds > 120:
+        print("WARNING: set STUCK_JOB_TIMEOUT_SECONDS=120 to report interrupted jobs sooner.")
+    available = True
+    for name, value in (("TELEGRAM_BOT_TOKEN", settings.telegram_bot_token), ("DATABASE_URL", settings.database_url)):
+        if not value.strip():
+            print(f"FAIL: {name} is not configured in .env.")
+            available = False
+    if available:
+        print("OK: stream configuration. Network, credentials and phone playback were not tested.")
+    return available
+
+
+def main() -> None:
+    try:
+        settings = Settings()
+    except ValueError:
+        print("FAIL: settings could not be loaded. Check .env; no credentials were printed.")
+        raise SystemExit(1)
+    raise SystemExit(0 if check_runtime(settings) else 1)
+
+
+if __name__ == "__main__":
+    main()

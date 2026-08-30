@@ -1,4 +1,4 @@
-"""Validate and prepare local videos before Telegram sees any bytes."""
+"""Legacy offline conversion utility. Never used by the streaming bot."""
 
 import asyncio
 from dataclasses import dataclass

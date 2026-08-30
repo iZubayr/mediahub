@@ -45,9 +45,9 @@ if ! .venv/bin/python -m pip install -q --pre -r requirements.txt; then
 fi
 echo "Dependencies installed OK"
 
-echo "== Checking video tools =="
-if ! .venv/bin/python -m app.check_video_tools; then
-    echo "FATAL: video tools check failed. See DEPLOY_ALWAYSDATA.md section 3.1."
+echo "== Checking stream configuration (no FFmpeg needed) =="
+if ! .venv/bin/python -m app.check_runtime; then
+    echo "FATAL: stream configuration check failed. See DEPLOY_ALWAYSDATA.md section 3.1."
     exit 1
 fi
 

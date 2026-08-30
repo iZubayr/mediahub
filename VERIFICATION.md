@@ -1,3 +1,35 @@
+# Stream rejimi tekshiruvi — 2026-08-31
+
+- `python -m pytest -q`: **257 passed**. Jonli Telegram/Instagram so‘rovlari
+  va bazaga yozishlar bajarilmadi; testlarda mahalliy `.env` o‘qilmaydi.
+- Ikki loopback HTTP endpoint bilan haqiqiy aiogram multipart sinovi o‘tdi:
+  2 MiB media to‘liq kelmasidan uzatish boshlandi; yuborilgan baytlarning
+  SHA-256’i manba bilan bir xil. Diskka media yozilmadi. Bu telefon ijrosi
+  yoki AlwaysData tezligi/RAM o‘lchovi emas.
+- Bo‘laklar 64 KiB’dan oshmasligi, iste’molchi kutganda manba oxirigacha
+  oldindan o‘qilmasligi, bekor qilishda ulanish yopilishi tekshirildi.
+- HTML/JSON, bo‘sh, qisman, noto‘liq, siqilgan va limitdan katta HTTP
+  javoblar rad etiladi. Manifest o‘rniga mavjud to‘liq media tanlanadi.
+  Video kadrlarini/kodekni tekshirish va konvertatsiya runtime’dan olib tashlangan.
+- Video, foto va hujjat xatosidan keyin disk fallback yoki konvertatsiya
+  yo‘q. Noma’lum natijali Telegram xatosi avtomatik qayta yuborilmaydi;
+  aniq flood-limit rad javobiga qayta urinish umumiy deadline bilan cheklangan.
+- Admin story ruxsatlari, status o‘chishi, durable navbat, heartbeat va
+  restart tiklanishi mavjud regressiya testlarida saqlangan.
+- `check_runtime` va eski `check_video_tools`ning standart chaqiruvi
+  **OK**: stream, workers=1, recovery=120; FFmpeg talab qilinmaydi.
+  Token/baza mavjudligi tekshirildi, ularning amal qilishi tarmoqda tekshirilmadi.
+- `pip check`, `compileall`, `git diff --check` va `bash -n deploy.sh` o‘tdi.
+- Multipart sinovida o‘rnatilgan aiohttp kutubxonasidan 14 ta
+  `unread_data()` deprecation ogohlantirishi chiqdi; testlar muvaffaqiyatli.
+- Serverga deploy, jonli Telegram yuborish va telefonda ijro tekshiruvi
+  bajarilmadi. Manbaning mobil moslik muammosi stream rejimida tuzatilmaydi.
+
+## Avvalgi konvertatsiya rejimi tekshiruvlari (tarixiy)
+
+Quyidagi eski FFmpeg natijalari yangi botning ishlash yo‘li emas.
+`app.video` faqat offline utilita sifatida qolgan; bot uni import qilmaydi.
+
 # Tekshiruv — 2026-08-31
 
 - `python -m pytest -q`: **222 passed**. Testlar mahalliy `.env` va haqiqiy

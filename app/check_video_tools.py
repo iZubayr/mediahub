@@ -1,8 +1,10 @@
-"""Offline video dependency check: python -m app.check_video_tools.
+"""Compatibility command: defaults to the lightweight streaming check.
 
-No Telegram/Instagram requests, database writes, or credentials in output.
+The old conversion smoke test is explicitly opt-in via --offline-conversion.
+It is never part of bot startup or deployment.
 """
 
+import argparse
 import asyncio
 import os
 from pathlib import Path
@@ -86,6 +88,12 @@ async def check_video_tools(settings: Settings) -> bool:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--offline-conversion", action="store_true", help="Run the legacy FFmpeg smoke test; not needed by the bot")
+    if not parser.parse_args().offline_conversion:
+        from .check_runtime import main as check_stream
+        check_stream()
+        return
     try:
         settings = Settings()
     except ValueError:

@@ -1,19 +1,14 @@
 # MediaHub'ni AlwaysData'ga joylashtirish (Supabase Postgres bilan, Redis'siz)
 
-AlwaysData Free/Shared tarifida Redis'ni SSH orqali compile qilish RAM
-yetishmasligi tufayli barqaror ishlamaydi (`ld terminated with signal 9`
-xatosi shundan). Shu sababli bu versiyada Redis butunlay olib tashlangan va
-o'rniga siz allaqachon ishlatayotgan **Supabase Postgres** ishlatiladi:
+Bu versiya AlwaysData Free uchun yengil uzatishni ishlatadi:
+**Instagram → kichik tarmoq buferlari → Telegram**. Video diskka
+saqlanmaydi, to‘liq fayl RAM’da yig‘ilmaydi va FFmpeg ishga tushmaydi.
+Bot va worker uchun bitta `app.standalone` Service tavsiya etiladi.
 
-- Navbat (queue) — `mediahub_jobs` jadvali, `SELECT ... FOR UPDATE SKIP LOCKED`
-  orqali (Postgres'dagi standart, ishonchli job-queue patterni).
-- Rate limit va foydalanuvchi limitlari — `mediahub_rate_minute`,
-  `mediahub_rate_daily`, `mediahub_active_jobs` jadvallari.
-- Jadvallar birinchi ishga tushishda avtomatik yaratiladi (`app/db.py`).
-
-Hech qanday qo'shimcha compile, Service yoki Redis kerak emas — faqat ikkita
-narsa kerak: **Webhook (Site)** va **Worker (Service)**, ikkalasi ham bitta
-Supabase bazasiga ulanadi.
+Navbat va limitlar Supabase Postgres’da saqlanadi; Redis kerak emas.
+Jadvallar birinchi ishga tushishda avtomatik yaratiladi (`app/db.py`).
+Python, extractor va boshqa xizmatlar baribir RAM ishlatadi; bu rejim
+hosting limitlariga sig‘ishni kafolatlamaydi.
 
 ## 1. Supabase tayyorlash
 
@@ -45,8 +40,6 @@ python -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install --pre -r requirements.txt
-mkdir -p tmp
-chmod 700 tmp
 ```
 
 `requirements.txt` yt-dlp bilan birga `curl_cffi`ni ham o'rnatadi. Bu
@@ -59,202 +52,88 @@ Instagram extractor tez-tez o'zgaradigan tashqi API'ga bog'liq bo'lgani uchun
 bot `yt-dlp`ning **nightly** relizidan foydalanadi. Bu upstream tavsiya qilgan
 kanal bo'lib, Instagram'ga oid tuzatishlar stable relizni kutmasdan keladi.
 
-### 3.1. FFmpeg/ffprobe: video tekshiruvi xatosi
+### 3.1. Mavjud serverni stream rejimiga yangilash
 
-`Video tekshiruvi ishga tushmadi` xabari Python paketlarini emas, tashqi
-`ffmpeg` yoki `ffprobe` dasturini ishga tushirishni bildiradi: dastur yo‘q,
-yo‘li noto‘g‘ri, bajarish ruxsati yo‘q yoki serverga mos bo‘lmagan build.
-**`pip install -r requirements.txt` bu dasturlarni o‘rnatmaydi.**
-`ffmpeg-python` kabi Python paketlarini o‘rnatish ham buning o‘rnini bosmaydi.
-AlwaysData Public Cloud’da FFmpeg odatda oldindan o‘rnatilmaydi
-([rasmiy yo‘riqnoma](https://help.alwaysdata.com/en/development/guides/ffmpeg/)).
+Yangi kodni serverga joylashtiring. Aynan shu o‘zgarish yangi Python
+paketini talab qilmaydi: `.venv` yoki `requirements.txt`ni qayta o‘rnatish
+shart emas. FFmpeg/ffprobe o‘rnatish va arxivini qayta yuklash ham kerak emas.
+`deploy.sh` endi FFmpeg tekshiruvini bajarmaydi.
 
-Yangi kodni serverga ko‘chirgach, bot ishlaydigan katalog va virtual muhitda:
-
-```bash
-cd /home/zubayr/mediahub
-.venv/bin/python -m app.check_video_tools
-```
-
-Buyruq `.env`dagi `FFMPEG_BINARY`/`FFPROBE_BINARY` va PATH’ni ko‘rsatadi,
-ikkala dasturni ishga tushiradi, `TEMP_DIR` ichida qisqa sinov videosini
-yaratib, botning haqiqiy H.264 Baseline/AAC-LC aylantirish va to‘liq dekodlash
-oqimidan o‘tkazadi. Token/cookie chiqarmaydi, tarmoqqa yoki bazaga ulanmaydi.
-Vaqtinchalik sinov fayllarini o‘zi tozalaydi. Oxirida `OK: ffmpeg + ffprobe...`
-va exit code `0` chiqsa, qayta o‘rnatish kerak emas.
-
-`NOT FOUND` chiqsa, avval mavjud dastur yo‘lini tekshiring:
-
-```bash
-command -v ffmpeg
-command -v ffprobe
-```
-
-Ikkalasi topilsa, quyidagi `.env` misoliga o‘sha **to‘liq yo‘llarni** yozing.
-Topilmasa, AlwaysData’da `sudo` talab qilmaydigan o‘rnatish kerak. Quyidagi
-buyruqlar **Linux x86_64** uchun FFmpeg 9.0 release branch’ining GPL buildini
-foydalanuvchi katalogiga o‘rnatadi. Build manbasi
-[FFmpeg yuklash sahifasi](https://ffmpeg.org/download.html) ko‘rsatgan
-[BtbN](https://github.com/BtbN/FFmpeg-Builds). Unga glibc 2.28+ va Linux 4.18+
-kerak. `lgpl` varianti mos emas: unda kerakli `libx264` yo‘q.
-
-```bash
-# Faqat mavjud FFmpeg yo‘q bo‘lsa bajaring.
-(
-set -eu
-test "$(uname -m)" = x86_64 || { echo 'Bu build faqat x86_64 uchun'; exit 1; }
-mkdir -p "$HOME/ffmpeg"
-cd "$HOME/ffmpeg"
-archive=ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz
-base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest
-curl -fL --retry 3 --connect-timeout 15 --max-time 600 "$base/$archive" -o "$archive"
-curl -fL --retry 3 --connect-timeout 15 --max-time 60 "$base/checksums.sha256" -o checksums.sha256
-grep -F "  $archive" checksums.sha256 > selected.sha256
-sha256sum -c selected.sha256
-# Botga faqat shu ikki dastur kerak; ffplay va hujjatlar disk kvotasini sarflaydi.
-tar -xJf "$archive" --strip-components=1 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
-chmod +x bin/ffmpeg bin/ffprobe
-bin/ffmpeg -version
-bin/ffprobe -version
-rm -- "$archive" checksums.sha256 selected.sha256
-)
-```
-
-SHA256 tekshiruvi o‘tmasa, arxivni ochmang; yuklash vaqtida yangi build
-chiqqan bo‘lishi mumkin, qayta yuklab tekshiring. Disk kvotasida arxiv va
-ochilgan dasturlar uchun yetarli bo‘sh joy bo‘lishi kerak. Bu buyruqlar
-`.env`ni o‘zgartirmaydi va botni qayta ishga tushirmaydi.
-
-`.env`ni fayl tahrirlagichida oching:
+Serverdagi `.env` faylini oching:
 
 ```bash
 nano /home/zubayr/mediahub/.env
 ```
 
-`/home/zubayr/mediahub/.env`da quyidagi kalitlarni **yangilang** (ikkinchi
-nusxasini qo‘shmang; account nomingiz boshqa bo‘lsa yo‘lni moslang):
-
-```env
-FFMPEG_BINARY=/home/zubayr/ffmpeg/bin/ffmpeg
-FFPROBE_BINARY=/home/zubayr/ffmpeg/bin/ffprobe
-VIDEO_PROCESSING_TIMEOUT_SECONDS=180
-TEMP_DIR=/home/zubayr/mediahub/tmp
-VIDEO_MAX_RESOLUTION=1080
-VIDEO_CRF=18
-VIDEO_PRESET=fast
-```
-
-Nano’da **Ctrl+O**, **Enter**, keyin **Ctrl+X** bilan saqlang va chiqing.
-Yuqoridagi `KEY=value` qatorlarini oddiy terminalga yozish `.env` faylini
-o‘zgartirmaydi; `export` ham restart qilingan AlwaysData Service sozlamasini
-doimiy saqlamaydi. Shu sabab qiymatlar aynan faylga yozilishi kerak.
-
-Bu sifat sozlamalari koddagi standart qiymatlar hamdir: `.env`ga kiritilmasa
-ham qo‘llanadi. 1080p manba o‘lchami saqlanadi, past o‘lchamli video sun’iy
-kattalashtirilmaydi. Eski telefonda Full HD ishlamasa
-`VIDEO_MAX_RESOLUTION=720` qiling. Qayta kodlash ko‘proq vaqt olishi mumkin;
-server CPU limiti va `VIDEO_PROCESSING_TIMEOUT_SECONDS`ni hisobga oling.
-
-Yana `.venv/bin/python -m app.check_video_tools` ni bajaring. Tekshiruvdan
-o‘tgach, **Advanced > Services** orqali `mediahub` standalone service’ni
-(webhook rejimida worker service’ni) restart qiling. SSH va Service muhiti
-farq qilishi mumkin; shu sabab `.bashrc`dagi PATH o‘rniga `.env`da to‘liq
-yo‘llar ishlatiladi. Service working directory’si ham
-`/home/zubayr/mediahub` bo‘lsin. SSH tekshiruvi Service’dagi natijani
-kafolatlamaydi; restartdan keyin bitta video havolasi bilan tekshiring.
-
-`deploy.sh` ham endi restartdan oldin shu to‘liq tekshiruvni bajaradi.
-Python uchun `ModuleNotFoundError` chiqsa yoki Python bog‘liqliklari
-yetishmasa, o‘shandagina mavjud `.venv` ichida
-`.venv/bin/python -m pip install --pre -r requirements.txt` kerak bo‘ladi;
-virtual muhitni o‘chirib qayta yaratish shart emas.
-
-### 3.2. Arxiv ochishda `Disk quota exceeded` chiqsa
-
-Bu disk kvotasi to‘lganini bildiradi, Python paketlari xatosi emas. Agar
-avvalgi to‘liq arxiv ochish buyrug‘i `bin/ffplay` yoki hujjatlarda to‘xtagan
-bo‘lsa, `ffmpeg`/`ffprobe` allaqachon to‘liq ochilgan bo‘lishi mumkin.
-`set -e` sabab oldingi buyruqning yakuniy arxiv tozalashi bajarilmagan.
-Quyidagi tiklash buyrug‘i aynan yuqoridagi o‘rnatish katalogi uchun:
-
-```bash
-(
-set -eu
-cd /home/zubayr/ffmpeg
-# Faqat botga kerak bo‘lmagan, shu arxivdan ochilgan player olib tashlanadi.
-rm -f -- bin/ffplay
-if ! (bin/ffmpeg -version >/dev/null 2>&1 && bin/ffprobe -version >/dev/null 2>&1); then
-    # Zarur dastur ham chala qolgan bo‘lsa, mavjud arxivni tekshirib tiklaymiz.
-    sha256sum -c selected.sha256
-    tar -xJf ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz \
-        --strip-components=1 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
-fi
-chmod +x bin/ffmpeg bin/ffprobe
-bin/ffmpeg -version
-bin/ffprobe -version
-# Ikkala dastur ishlagandan keyingina yuklangan arxiv o‘chiriladi.
-rm -f -- ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz checksums.sha256 selected.sha256
-echo 'OK: FFmpeg va ffprobe ishladi; yuklangan arxiv tozalandi.'
-)
-```
-
-Bu `.env`, cookie, baza yoki bot kodini o‘chirmaydi. Disk xatosi takrorlansa,
-hisob kvotasida joy bo‘shating yoki kvotani oshiring; kerakli loyiha fayllarini
-tasodifiy o‘chirmang. Dasturlardan tashqari video yuklash va konvertatsiya
-uchun ham bo‘sh joy kerak — bir paytda manba va tayyor fayl saqlanadi.
-Keyin 3.1-bo‘limdagidek `.env`ni **fayl sifatida** tahrirlang,
-`python -m app.check_video_tools` bilan tekshiring va Service’ni restart qiling.
-
-### 3.3. `SIGKILL` va Telegram’da qolib ketgan yuklash xabari
-
-`uncaught signal SIGKILL` — jarayon tashqaridan majburan to‘xtatilgan.
-Bu `requirements` xatosi yoki oddiy FFmpeg timeout emas. RAM limiti ehtimoliy
-sabab, ammo shu logning o‘zi OOM’ni isbotlamaydi; AlwaysData panelidagi RAM
-limiti, foydalanish grafigi va processlarni tekshiring. Account’da boshqa
-xizmatlar ham xotira ishlatishi mumkin. Service to‘xtasa AlwaysData uni
-[avtomatik qayta ishga tushiradi](https://help.alwaysdata.com/en/docs/web-hosting/services/).
-
-Yangi kodni serverga ko‘chiring, keyin `.env` faylini ochib quyidagilarni
-yangilang (terminalga oddiy `KEY=value` yozish yetarli emas):
+Quyidagi mavjud kalitlarni **almashtiring**, takroriy qator qo‘shmang:
 
 ```env
 WORKER_CONCURRENCY=1
-VIDEO_THREADS=1
-VIDEO_LOW_MEMORY=true
 STUCK_JOB_TIMEOUT_SECONDS=120
-VIDEO_MAX_RESOLUTION=1080
-VIDEO_CRF=18
-VIDEO_PRESET=fast
+DOWNLOAD_TIMEOUT_SECONDS=120
+UPLOAD_TIMEOUT_SECONDS=180
 ```
 
-FFmpeg’ning dekoderi, filtrlari, encoderi va tekshirish bosqichlari cheklangan;
-x264 lookahead buferi o‘chirilgan. Bu sifat uchun tanlangan 1080p/CRF 18’ni
-saqlab, RAM sarfini kamaytiradi. Faqat FFmpeg’ning mahalliy Windows sinovida
-eng yuqori xotira 306.9 → 105.7 MiB bo‘ldi; bu Linux yoki butun account
-uchun o‘lchov emas. RAM baribir yetmasa `VIDEO_MAX_RESOLUTION=720` ni sinash
-yoki hisob RAM imkoniyatini oshirish kerak bo‘lishi mumkin.
+Nano’da Ctrl+O, Enter, Ctrl+X. Terminalga oddiy `KEY=value` yozish
+`.env`ni o‘zgartirmaydi. Token, DATABASE_URL va cookie sozlamalarini saqlang.
+Eski `VIDEO_*`, `FFMPEG_BINARY`, `FFPROBE_BINARY` qiymatlari bot yuborishiga
+ta’sir qilmaydi; ularni yangilash talab qilinmaydi.
 
 ```bash
 cd /home/zubayr/mediahub
-.venv/bin/python -m app.check_video_tools
+.venv/bin/python -m app.check_runtime
+.venv/bin/python -m pip check
 ```
 
-`OK` bo‘lgach **Advanced > Services** orqali restart qiling. Logda
-`runtime_settings workers=1 video_threads=1 low_memory=True` ko‘rinishi kerak.
-`video_download_finished`, `video_prepare_started`, `video_tool_started/finished`,
-`video_upload_started/finished` bosqichlari qayerda to‘xtaganini ko‘rsatadi.
+`check_runtime` tarmoqqa ulanmaydi va video yaratmaydi; faqat konfiguratsiyani
+tekshiradi. `OK` haqiqiy Telegram/Instagram ulanishini tasdiqlamaydi.
+Eski `python -m app.check_video_tools` ham standart holatda stream tekshiruvini
+bajaradi. Faqat ataylab `--offline-conversion` berilsa eski FFmpeg sinovi
+ishlaydi; AlwaysData’da bunga ehtiyoj yo‘q.
 
-Endi har bir ish avval Postgres’da saqlanadi. Worker 20 soniyada heartbeat
-yozadi. 120 soniya heartbeat bo‘lmasa, har 30 soniyalik tekshiruv uni uzilgan
-deb belgilaydi; keyingi bo‘sh worker eski statusni xato xabariga almashtiradi.
-Xabarni ko‘rsatish vaqti worker bandligi hamda Telegram/baza mavjudligiga ham
-bog‘liq. Uzilgan media avtomatik qayta yuklanmaydi: bu dublikat va takroriy
-OOM aylanishidan saqlaydi. Foydalanuvchi kerakli havolani qayta yuboradi.
+**Advanced > Services** orqali mavjud `mediahub` Service’ni restart qiling.
+Working directory `/home/zubayr/mediahub`, buyruq:
 
-**Eski versiya cheklovi:** navbatga yozilmagan fast-path ishida chat/status
-ID’si yo‘qolgan bo‘lsa, eski “Yuklanmoqda” xabarini avtomatik topib bo‘lmaydi.
-Yangi kod o‘sha ishlarning eskirgan limit slotlarini bo‘shatadi, lekin eski
-so‘rovni davom ettira olmaydi. Yangilashdan keyin havolani qayta yuboring.
+```text
+/home/zubayr/mediahub/.venv/bin/python -m app.standalone
+```
+
+SSH’da ikkinchi `app.standalone` nusxasini ishga tushirmang. Logda:
+
+```text
+runtime_settings delivery=stream disk_cache=False transcode=False workers=1 chunk_kib=64 recovery_seconds=120
+stream_upload_started ...
+stream_upload_completed ...
+job_completed ...
+```
+
+Logda yangi video uchun `video_prepare_started` yoki `video_tool_started`
+chiqsa, eski kod/process ishlayapti. `workers=4` chiqsa, `.env` yoki Service
+environment qiymati hali eski. Sozlamani to‘g‘rilab restart qiling.
+
+Botga bitta video havolasini yuboring. Video muvaffaqiyatli yuborilgach
+holat xabari avtomatik o‘chadi. Telefonda ijro alohida tekshiriladi:
+manba baytlari saqlanadi, kodek o‘zgartirilmaydi. Bu rejim manbaning mobil
+moslik muammosini tuzatmaydi.
+
+### 3.2. `SIGKILL` va qolib ketgan holat xabari
+
+`SIGKILL` jarayon tashqaridan to‘xtatilganini bildiradi; logning o‘zi
+RAM limiti yoki boshqa hosting cheklovi ekanini aniq ajratmaydi. Yangi
+rejim FFmpeg va video faylini yig‘ish yukini olib tashlaydi. Muammo qolsa,
+AlwaysData panelida RAM/CPU grafigi va boshqa processlarni tekshiring.
+64 KiB — faqat uzatiladigan bo‘lak hajmi, butun bot RAM’i emas.
+
+Har bir job avval bazaga yoziladi, worker 20 soniyada heartbeat yuboradi.
+Heartbeat 120 soniya kelmasa, har 30 soniyalik tekshiruv ishni `interrupted`
+deb belgilaydi; bo‘sh worker statusga uzilish xabarini yozadi. Aniq vaqt
+navbat, baza va Telegram mavjudligiga ham bog‘liq. Uzilgan media avtomatik
+qayta yuborilmaydi: oldingi yuborish yakunlangan-yakunlanmaganini bilmasdan
+nusxa yubormaslik kerak.
+
+Eski navbatsiz fast-path ishining chat/status ID’si saqlanmagan bo‘lsa,
+o‘sha eski xabarni avtomatik tiklab bo‘lmaydi. Yetishmayotgan media uchun
+havolani qayta yuboring. Keyingi so‘rovlar saqlanadigan navbatdan o‘tadi.
 
 ## 4. `.env` sozlamalari
 
@@ -281,10 +160,6 @@ MAX_MEDIA_SIZE_MB=50
 DOWNLOAD_TIMEOUT_SECONDS=120
 UPLOAD_TIMEOUT_SECONDS=180
 RETRY_ATTEMPTS=2
-TEMP_DIR=/home/zubayr/mediahub/tmp
-FFMPEG_BINARY=/home/zubayr/ffmpeg/bin/ffmpeg
-FFPROBE_BINARY=/home/zubayr/ffmpeg/bin/ffprobe
-VIDEO_PROCESSING_TIMEOUT_SECONDS=180
 
 # Admin story yuklashi uchun kerak; ayrim public havolalarda ham ishlatiladi.
 # Netscape formatidagi cookie faylini git project ichida EMAS, private joyda saqlang.
@@ -439,26 +314,23 @@ Keyin:
 - Ikkalasida ham: Telegram'da botga `/start`, so'ng public Instagram Reel
   havolasini yuboring.
 
-## 7. 100 kishilik yuklama haqida eslatma
+## 7. Yuklama va navbat
 
-- Navbat va limitlar endi Redis emas, Supabase orqali ishlaydi — bu biroz
-  sekinroq (har so'rov tarmoq orqali Supabase'ga boradi), lekin AlwaysData
-  Free/Shared'da ancha barqaror, chunki hech narsa compile qilinmaydi va
-  RAM'ga bog'liq emas.
-- Agar keyinchalik yuklama sezilarli oshsa (masalan minglab foydalanuvchi),
-  o'shanda alohida VPS'ga o'tib, haqiqiy Redis qo'shish mantiqan to'g'ri
-  bo'ladi — lekin 100 kishi uchun bu arxitektura yetarli.
-- `STUCK_JOB_TIMEOUT_SECONDS` — agar worker ishlab turgan paytda qulab tushsa
-  yoki qayta ishga tushsa, "processing" holatida qolib ketgan joblar shu
-  heartbeat kelmagan muddatdan keyin uzilgan deb belgilanadi va foydalanuvchiga
-  xabar beriladi. Video avtomatik qayta yuborilmaydi.
+`WORKER_CONCURRENCY=1` bilan bir vaqtda bitta job, shu job ichida ko‘pi
+bilan ikkita media uzatiladi. Qolgan so‘rovlar bazada navbat kutadi.
+Navbat limiti parallel foydalanuvchilarning videosi birdan yuborilishini
+anglatmaydi. Haqiqiy tezlik Instagram, Telegram, server tarmog‘i va
+Supabase kechikishiga bog‘liq; 100 foydalanuvchiga bir xil tezlik kafolati yo‘q.
 
 ## 8. Ehtimoliy xatolar
 
-- Video yuborish uchun `ffmpeg` va `ffprobe` serverda o‘rnatilgan bo‘lishi
-  kerak. `.venv/bin/python -m app.check_video_tools` bilan tekshiring; PATH’da
-  bo‘lmasa `.env` da `FFMPEG_BINARY` va `FFPROBE_BINARY` ni to‘liq yo‘lga
-  sozlang. O‘rnatish: yuqoridagi **3.1-bo‘lim**.
+- `Video tekshiruvi ishga tushmadi` — eski konvertatsiya versiyasi ishlayapti.
+  Yangi kodni joylashtiring va Service’ni restart qiling; FFmpeg o‘rnatmang.
+- Streamda HTML/qisman/bo‘sh javob yoki hajm limiti aniqlansa upload bekor
+  qilinadi. Diskka qayta yuklash va konvertatsiya zaxira yo‘li yo‘q.
+- `Disk quota exceeded` qolsa, botdan tashqari loglar, eski arxivlar va
+  boshqa fayllar kvotani egallashi mumkin. Kerakli fayllarni tekshirmasdan
+  o‘chirmang; yangi bot media fayllarini diskka yozmaydi.
 - Story uchun Netscape cookie faylini serverning maxfiy katalogiga joylang,
   `.env` da `INSTAGRAM_COOKIES_FILE` ni o‘sha serverdagi yo‘lga sozlang.
   Mahalliy Windows yo‘li serverda ishlamaydi. Cookie faylini Git’ga qo‘shmang.

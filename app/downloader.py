@@ -2,13 +2,13 @@ import asyncio
 from dataclasses import dataclass, field
 from html import unescape
 import logging
+import math
 from pathlib import Path
 import re
 import time
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-import aiofiles
 import httpx
 import instaloader
 from yt_dlp import YoutubeDL
@@ -25,7 +25,6 @@ from .errors import (
 from .instagram_session import load_instagram_cookies, require_story_session
 from .story_extractor import InstagramStoryMediaIE
 from .validation import STORY_PATH, is_story_url
-from .video import VideoProcessor
 
 
 logger = logging.getLogger(__name__)
@@ -94,7 +93,6 @@ class ResolveResult:
 class InstagramDownloader:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
-        self.video_processor = VideoProcessor(settings)
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
         self._cookie_file = (
             configured_cookie_file.strip()
@@ -164,6 +162,7 @@ class InstagramDownloader:
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
+            "cachedir": False,
             "noplaylist": False,
             "format": "best[ext=mp4]/best",
             # Deliberately NOT setting a custom User-Agent here. yt-dlp's
@@ -320,7 +319,7 @@ class InstagramDownloader:
 
     def _extract_story_ytdlp(self, source_url: str) -> dict[str, Any]:
         options = {
-            "quiet": True, "no_warnings": True, "skip_download": True,
+            "quiet": True, "no_warnings": True, "skip_download": True, "cachedir": False,
             "noplaylist": True, "getcomments": False, "socket_timeout": 15,
         }
         with YoutubeDL(options) as ydl:
@@ -356,41 +355,45 @@ class InstagramDownloader:
             save_metadata=False,
             compress_json=False,
             max_connection_attempts=1,
+            request_timeout=20,
         )
         try:
-            post = instaloader.Post.from_shortcode(loader.context, shortcode)
-        except Exception as exc:
-            # instaloader raises several different exception types for
-            # "not found", "login required", "rate limited" etc. — all of
-            # them just mean "this path didn't work", so the caller falls
-            # through to the next fallback rather than needing to know
-            # instaloader's specific exception hierarchy. Logged at warning
-            # level (not silently swallowed) so a systematic failure — e.g.
-            # Instagram blocking this server's IP — is visible in production
-            # logs instead of just quietly degrading to single-image results.
-            logger.warning(
-                "instaloader_extraction_failed shortcode=%s error=%s: %s",
-                shortcode,
-                type(exc).__name__,
-                exc,
-            )
-            raise UnsupportedMedia("instaloader orqali post o‘qib bo‘lmadi.") from exc
+            try:
+                post = instaloader.Post.from_shortcode(loader.context, shortcode)
+            except Exception as exc:
+                # instaloader raises several different exception types for
+                # "not found", "login required", "rate limited" etc. — all of
+                # them just mean "this path didn't work", so the caller falls
+                # through to the next fallback rather than needing to know
+                # instaloader's specific exception hierarchy. Logged at warning
+                # level (not silently swallowed) so a systematic failure — e.g.
+                # Instagram blocking this server's IP — is visible in production
+                # logs instead of just quietly degrading to single-image results.
+                logger.warning(
+                    "instaloader_extraction_failed shortcode=%s error=%s: %s",
+                    shortcode,
+                    type(exc).__name__,
+                    exc,
+                )
+                raise UnsupportedMedia("instaloader orqali post o‘qib bo‘lmadi.") from exc
 
-        entries: list[dict[str, Any]] = []
-        if post.typename == "GraphSidecar":
-            for index, node in enumerate(post.get_sidecar_nodes(), start=1):
-                media_url = node.video_url if node.is_video else node.display_url
-                if not media_url:
-                    continue
-                entries.append(self._instaloader_entry(media_url, node.is_video, index))
-        else:
-            media_url = post.video_url if post.is_video else post.url
-            if media_url:
-                entries.append(self._instaloader_entry(media_url, post.is_video, 1))
+            entries: list[dict[str, Any]] = []
+            if post.typename == "GraphSidecar":
+                for index, node in enumerate(post.get_sidecar_nodes(), start=1):
+                    media_url = node.video_url if node.is_video else node.display_url
+                    if not media_url:
+                        continue
+                    entries.append(self._instaloader_entry(media_url, node.is_video, index))
+            else:
+                media_url = post.video_url if post.is_video else post.url
+                if media_url:
+                    entries.append(self._instaloader_entry(media_url, post.is_video, 1))
 
-        if not entries:
-            raise UnsupportedMedia("instaloader orqali media topilmadi.")
-        return entries[0] if len(entries) == 1 else {"entries": entries}
+            if not entries:
+                raise UnsupportedMedia("instaloader orqali media topilmadi.")
+            return entries[0] if len(entries) == 1 else {"entries": entries}
+        finally:
+            loader.close()
 
     def _instaloader_entry(self, media_url: str, is_video: bool, index: int) -> dict[str, Any]:
         return {
@@ -489,12 +492,11 @@ class InstagramDownloader:
         # Use the chosen format's complete metadata, not only its URL.
         # A high-resolution video-only DASH track must not beat a complete
         # progressive MP4, otherwise the bot can send a silent/broken file.
-        media_url = entry.get("url")
+        media_url = entry.get("url") if self._is_direct_media(entry) else None
         if not media_url:
             formats = [
                 item for item in (entry.get("formats") or [])
-                if item.get("url") and item.get("vcodec") != "none"
-                and not item.get("fragments") and item.get("protocol") not in {"http_dash_segments", "m3u8_native", "m3u8"}
+                if self._is_direct_media(item) and item.get("vcodec") != "none"
             ]
             if formats:
                 selected = max(
@@ -531,7 +533,30 @@ class InstagramDownloader:
             media_type=media_type,
             size=int(size) if size else None,
             headers=headers,
+            width=self._positive_dimension(entry.get("width")),
+            height=self._positive_dimension(entry.get("height")),
+            duration=self._positive_dimension(entry.get("duration")),
         )
+
+    @staticmethod
+    def _is_direct_media(entry: dict[str, Any]) -> bool:
+        url = entry.get("url")
+        if not isinstance(url, str) or urlparse(url).scheme not in {"http", "https"}:
+            return False
+        protocol = entry.get("protocol") or ""
+        return not (
+            entry.get("fragments") or entry.get("manifest_url")
+            or protocol.startswith(("m3u8", "http_dash", "dash"))
+            or urlparse(url).path.lower().endswith((".m3u8", ".mpd"))
+        )
+
+    @staticmethod
+    def _positive_dimension(value: Any) -> int | None:
+        try:
+            number = float(value)
+            return math.ceil(number) if math.isfinite(number) and number > 0 else None
+        except (TypeError, ValueError, OverflowError):
+            return None
 
     @staticmethod
     def _media_type(entry: dict[str, Any], ext: str) -> str:
@@ -547,74 +572,6 @@ class InstagramDownloader:
         if "." not in path:
             return None
         return path.rsplit(".", 1)[-1]
-
-    async def download_to_temp(self, item: MediaItem, job_id: str, index: int) -> Path:
-        target_dir = Path(self.settings.temp_dir) / job_id
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{index}_{item.filename}"
-        for attempt in range(self.settings.retry_attempts + 1):
-            try:
-                return await self._download_to_temp_once(item, target)
-            except (httpx.HTTPError, TimeoutError) as exc:
-                target.unlink(missing_ok=True)
-                if attempt >= self.settings.retry_attempts:
-                    raise
-                logger.warning(
-                    "fallback_download_retry attempt=%s job_id=%s error=%s",
-                    attempt + 1,
-                    job_id,
-                    type(exc).__name__,
-                )
-                await asyncio.sleep(2**attempt)
-            except BaseException:
-                target.unlink(missing_ok=True)
-                raise
-        raise RuntimeError("fallback download retry loop exited unexpectedly")
-
-    async def _download_to_temp_once(self, item: MediaItem, target: Path) -> Path:
-        timeout = httpx.Timeout(
-            connect=20.0,
-            read=float(self.settings.download_timeout_seconds),
-            write=30.0,
-            pool=30.0,
-        )
-
-        async with httpx.AsyncClient(
-            timeout=timeout,
-            follow_redirects=True,
-            headers=item.headers,
-        ) as client:
-            async with client.stream("GET", item.url) as response:
-                response.raise_for_status()
-                content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
-                if content_type in {"text/html", "application/json", "text/plain"}:
-                    raise UnsupportedMedia("Instagram media o‘rniga xato sahifasini qaytardi. Qayta urinib ko‘ring.")
-                if response.headers.get("content-range"):
-                    raise UnsupportedMedia("Instagram faylning faqat bir qismini qaytardi. Qayta urinib ko‘ring.")
-                content_length = response.headers.get("content-length")
-                limit_mb = self.settings.max_media_size_mb
-                if content_length and int(content_length) > self.settings.max_media_size_bytes:
-                    size_mb = int(content_length) / (1024 * 1024)
-                    raise MediaTooLarge(
-                        f"Media fayl {size_mb:.0f} MB, ruxsat etilgan limit {limit_mb} MB. "
-                        "Telegram bot orqali fayl yuborishning eng yuqori chegarasi shu."
-                    )
-
-                received = 0
-                async with aiofiles.open(target, "wb") as file:
-                    async for chunk in response.aiter_bytes(chunk_size=1024 * 256):
-                        received += len(chunk)
-                        if received > self.settings.max_media_size_bytes:
-                            raise MediaTooLarge(
-                                f"Media fayl {limit_mb} MB limitidan katta chiqdi. "
-                                "Telegram bot orqali fayl yuborishning eng yuqori chegarasi shu."
-                            )
-                        await file.write(chunk)
-                if received == 0:
-                    raise UnsupportedMedia("Instagram bo‘sh media faylini qaytardi. Qayta urinib ko‘ring.")
-                if content_length and not response.headers.get("content-encoding") and received != int(content_length):
-                    raise httpx.RemoteProtocolError("Incomplete media download")
-        return target
 
     async def cleanup(self, job_id: str) -> None:
         target_dir = Path(self.settings.temp_dir) / job_id

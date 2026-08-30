@@ -4,16 +4,14 @@ import shutil
 import subprocess
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from aiogram.types import FSInputFile
-import httpx
 import pytest
 
 from app.config import Settings
 from app.downloader import InstagramDownloader, MediaItem
-from app.errors import MediaTooLarge, UnsupportedMedia
+from app.errors import UnsupportedMedia
 from app.models import DownloadJob
-from app.video import PreparedVideo, VideoProcessor
-from app.worker import send_item, send_items
+from app.video import VideoProcessor
+from app.worker import send_items
 
 
 @pytest.mark.parametrize("codec,extension,audio_codec", [("libx264", "mp4", "aac"), ("libvpx-vp9", "webm", "libopus")])
@@ -118,57 +116,6 @@ async def test_broken_video_rejected_and_output_cleaned(tmp_path):
     with pytest.raises(UnsupportedMedia):
         await VideoProcessor(Settings()).prepare(source)
     assert not list(tmp_path.glob("*.telegram.mp4"))
-
-
-@pytest.mark.asyncio
-async def test_video_upload_uses_verified_local_file_and_configured_timeout(tmp_path):
-    source, output = tmp_path / "source.mp4", tmp_path / "ready.mp4"
-    source.write_bytes(b"source")
-    output.write_bytes(b"prepared")
-    downloader = MagicMock(download_to_temp=AsyncMock(return_value=source))
-    downloader.video_processor.prepare = AsyncMock(return_value=PreparedVideo(output, 1080, 1920, 12))
-    bot = MagicMock(send_video=AsyncMock())
-    item = MediaItem("https://cdn.test/video.mp4", "video.mp4", "video")
-    job = DownloadJob.create(user_id=1, chat_id=1, status_message_id=1, source_url="https://instagram.com/p/x/")
-    await send_item(bot, downloader, Settings(UPLOAD_TIMEOUT_SECONDS=240), job, item, 1, 1, "caption")
-    kwargs = bot.send_video.call_args.kwargs
-    assert isinstance(kwargs["video"], FSInputFile)
-    assert kwargs["video"].path == output
-    assert kwargs["request_timeout"] == 240
-    assert (kwargs["width"], kwargs["height"], kwargs["duration"]) == (1080, 1920, 12)
-    assert not source.exists() and not output.exists()
-
-
-@pytest.mark.asyncio
-async def test_failed_preparation_never_uploads_and_removes_source(tmp_path):
-    source = tmp_path / "bad.mp4"
-    source.write_bytes(b"broken")
-    downloader = MagicMock(download_to_temp=AsyncMock(return_value=source))
-    downloader.video_processor.prepare = AsyncMock(side_effect=UnsupportedMedia("broken"))
-    bot = MagicMock(send_video=AsyncMock())
-    job = DownloadJob.create(user_id=1, chat_id=1, status_message_id=1, source_url="https://instagram.com/p/x/")
-    with pytest.raises(UnsupportedMedia):
-        await send_item(bot, downloader, Settings(), job, MediaItem("https://cdn.test/x", "x.mp4", "video"), 1, 1, "caption")
-    bot.send_video.assert_not_awaited()
-    assert not source.exists()
-
-
-@pytest.mark.parametrize("body,headers,limit,error", [
-    (b"", {}, 1, UnsupportedMedia),
-    (b"<html>login</html>", {"content-type": "text/html"}, 1, UnsupportedMedia),
-    (b"partial", {"content-range": "bytes 0-6/100"}, 1, UnsupportedMedia),
-    (b"truncated", {"content-length": "500"}, 1, httpx.RemoteProtocolError),
-    (b"x" * (1024 * 1024 + 1), {}, 1, MediaTooLarge),
-], ids=["empty", "html", "partial-response", "truncated", "oversized"])
-@pytest.mark.asyncio
-async def test_invalid_download_is_rejected_without_partial_files(tmp_path, body, headers, limit, error):
-    client_cls = httpx.AsyncClient
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=body, headers=headers))
-    downloader = InstagramDownloader(Settings(TEMP_DIR=str(tmp_path), MAX_MEDIA_SIZE_MB=limit, RETRY_ATTEMPTS=0))
-    with patch("app.downloader.httpx.AsyncClient", side_effect=lambda **kwargs: client_cls(transport=transport, **kwargs)):
-        with pytest.raises(error):
-            await downloader.download_to_temp(MediaItem("https://cdn.test/video.mp4", "video.mp4", "video"), "job", 1)
-    assert not list(tmp_path.rglob("*.mp4"))
 
 
 def test_format_fallback_prefers_complete_video_and_preserves_metadata():
