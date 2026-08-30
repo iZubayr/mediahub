@@ -111,7 +111,8 @@ curl -fL --retry 3 --connect-timeout 15 --max-time 600 "$base/$archive" -o "$arc
 curl -fL --retry 3 --connect-timeout 15 --max-time 60 "$base/checksums.sha256" -o checksums.sha256
 grep -F "  $archive" checksums.sha256 > selected.sha256
 sha256sum -c selected.sha256
-tar -xJf "$archive" --strip-components=1
+# Botga faqat shu ikki dastur kerak; ffplay va hujjatlar disk kvotasini sarflaydi.
+tar -xJf "$archive" --strip-components=1 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
 chmod +x bin/ffmpeg bin/ffprobe
 bin/ffmpeg -version
 bin/ffprobe -version
@@ -123,6 +124,12 @@ SHA256 tekshiruvi o‘tmasa, arxivni ochmang; yuklash vaqtida yangi build
 chiqqan bo‘lishi mumkin, qayta yuklab tekshiring. Disk kvotasida arxiv va
 ochilgan dasturlar uchun yetarli bo‘sh joy bo‘lishi kerak. Bu buyruqlar
 `.env`ni o‘zgartirmaydi va botni qayta ishga tushirmaydi.
+
+`.env`ni fayl tahrirlagichida oching:
+
+```bash
+nano /home/zubayr/mediahub/.env
+```
 
 `/home/zubayr/mediahub/.env`da quyidagi kalitlarni **yangilang** (ikkinchi
 nusxasini qo‘shmang; account nomingiz boshqa bo‘lsa yo‘lni moslang):
@@ -136,6 +143,11 @@ VIDEO_MAX_RESOLUTION=1080
 VIDEO_CRF=18
 VIDEO_PRESET=fast
 ```
+
+Nano’da **Ctrl+O**, **Enter**, keyin **Ctrl+X** bilan saqlang va chiqing.
+Yuqoridagi `KEY=value` qatorlarini oddiy terminalga yozish `.env` faylini
+o‘zgartirmaydi; `export` ham restart qilingan AlwaysData Service sozlamasini
+doimiy saqlamaydi. Shu sabab qiymatlar aynan faylga yozilishi kerak.
 
 Bu sifat sozlamalari koddagi standart qiymatlar hamdir: `.env`ga kiritilmasa
 ham qo‘llanadi. 1080p manba o‘lchami saqlanadi, past o‘lchamli video sun’iy
@@ -157,6 +169,93 @@ yetishmasa, o‘shandagina mavjud `.venv` ichida
 `.venv/bin/python -m pip install --pre -r requirements.txt` kerak bo‘ladi;
 virtual muhitni o‘chirib qayta yaratish shart emas.
 
+### 3.2. Arxiv ochishda `Disk quota exceeded` chiqsa
+
+Bu disk kvotasi to‘lganini bildiradi, Python paketlari xatosi emas. Agar
+avvalgi to‘liq arxiv ochish buyrug‘i `bin/ffplay` yoki hujjatlarda to‘xtagan
+bo‘lsa, `ffmpeg`/`ffprobe` allaqachon to‘liq ochilgan bo‘lishi mumkin.
+`set -e` sabab oldingi buyruqning yakuniy arxiv tozalashi bajarilmagan.
+Quyidagi tiklash buyrug‘i aynan yuqoridagi o‘rnatish katalogi uchun:
+
+```bash
+(
+set -eu
+cd /home/zubayr/ffmpeg
+# Faqat botga kerak bo‘lmagan, shu arxivdan ochilgan player olib tashlanadi.
+rm -f -- bin/ffplay
+if ! (bin/ffmpeg -version >/dev/null 2>&1 && bin/ffprobe -version >/dev/null 2>&1); then
+    # Zarur dastur ham chala qolgan bo‘lsa, mavjud arxivni tekshirib tiklaymiz.
+    sha256sum -c selected.sha256
+    tar -xJf ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz \
+        --strip-components=1 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+fi
+chmod +x bin/ffmpeg bin/ffprobe
+bin/ffmpeg -version
+bin/ffprobe -version
+# Ikkala dastur ishlagandan keyingina yuklangan arxiv o‘chiriladi.
+rm -f -- ffmpeg-n9.0-latest-linux64-gpl-9.0.tar.xz checksums.sha256 selected.sha256
+echo 'OK: FFmpeg va ffprobe ishladi; yuklangan arxiv tozalandi.'
+)
+```
+
+Bu `.env`, cookie, baza yoki bot kodini o‘chirmaydi. Disk xatosi takrorlansa,
+hisob kvotasida joy bo‘shating yoki kvotani oshiring; kerakli loyiha fayllarini
+tasodifiy o‘chirmang. Dasturlardan tashqari video yuklash va konvertatsiya
+uchun ham bo‘sh joy kerak — bir paytda manba va tayyor fayl saqlanadi.
+Keyin 3.1-bo‘limdagidek `.env`ni **fayl sifatida** tahrirlang,
+`python -m app.check_video_tools` bilan tekshiring va Service’ni restart qiling.
+
+### 3.3. `SIGKILL` va Telegram’da qolib ketgan yuklash xabari
+
+`uncaught signal SIGKILL` — jarayon tashqaridan majburan to‘xtatilgan.
+Bu `requirements` xatosi yoki oddiy FFmpeg timeout emas. RAM limiti ehtimoliy
+sabab, ammo shu logning o‘zi OOM’ni isbotlamaydi; AlwaysData panelidagi RAM
+limiti, foydalanish grafigi va processlarni tekshiring. Account’da boshqa
+xizmatlar ham xotira ishlatishi mumkin. Service to‘xtasa AlwaysData uni
+[avtomatik qayta ishga tushiradi](https://help.alwaysdata.com/en/docs/web-hosting/services/).
+
+Yangi kodni serverga ko‘chiring, keyin `.env` faylini ochib quyidagilarni
+yangilang (terminalga oddiy `KEY=value` yozish yetarli emas):
+
+```env
+WORKER_CONCURRENCY=1
+VIDEO_THREADS=1
+VIDEO_LOW_MEMORY=true
+STUCK_JOB_TIMEOUT_SECONDS=120
+VIDEO_MAX_RESOLUTION=1080
+VIDEO_CRF=18
+VIDEO_PRESET=fast
+```
+
+FFmpeg’ning dekoderi, filtrlari, encoderi va tekshirish bosqichlari cheklangan;
+x264 lookahead buferi o‘chirilgan. Bu sifat uchun tanlangan 1080p/CRF 18’ni
+saqlab, RAM sarfini kamaytiradi. Faqat FFmpeg’ning mahalliy Windows sinovida
+eng yuqori xotira 306.9 → 105.7 MiB bo‘ldi; bu Linux yoki butun account
+uchun o‘lchov emas. RAM baribir yetmasa `VIDEO_MAX_RESOLUTION=720` ni sinash
+yoki hisob RAM imkoniyatini oshirish kerak bo‘lishi mumkin.
+
+```bash
+cd /home/zubayr/mediahub
+.venv/bin/python -m app.check_video_tools
+```
+
+`OK` bo‘lgach **Advanced > Services** orqali restart qiling. Logda
+`runtime_settings workers=1 video_threads=1 low_memory=True` ko‘rinishi kerak.
+`video_download_finished`, `video_prepare_started`, `video_tool_started/finished`,
+`video_upload_started/finished` bosqichlari qayerda to‘xtaganini ko‘rsatadi.
+
+Endi har bir ish avval Postgres’da saqlanadi. Worker 20 soniyada heartbeat
+yozadi. 120 soniya heartbeat bo‘lmasa, har 30 soniyalik tekshiruv uni uzilgan
+deb belgilaydi; keyingi bo‘sh worker eski statusni xato xabariga almashtiradi.
+Xabarni ko‘rsatish vaqti worker bandligi hamda Telegram/baza mavjudligiga ham
+bog‘liq. Uzilgan media avtomatik qayta yuklanmaydi: bu dublikat va takroriy
+OOM aylanishidan saqlaydi. Foydalanuvchi kerakli havolani qayta yuboradi.
+
+**Eski versiya cheklovi:** navbatga yozilmagan fast-path ishida chat/status
+ID’si yo‘qolgan bo‘lsa, eski “Yuklanmoqda” xabarini avtomatik topib bo‘lmaydi.
+Yangi kod o‘sha ishlarning eskirgan limit slotlarini bo‘shatadi, lekin eski
+so‘rovni davom ettira olmaydi. Yangilashdan keyin havolani qayta yuboring.
+
 ## 4. `.env` sozlamalari
 
 ```env
@@ -170,9 +269,9 @@ WEBHOOK_HOST=0.0.0.0
 WEBHOOK_PORT=8080
 
 MAX_QUEUE_SIZE=500
-WORKER_CONCURRENCY=4
+WORKER_CONCURRENCY=1
 POLL_INTERVAL_SECONDS=1.5
-STUCK_JOB_TIMEOUT_SECONDS=600
+STUCK_JOB_TIMEOUT_SECONDS=120
 
 REQUESTS_PER_MINUTE=10
 MAX_ACTIVE_JOBS_PER_USER=2
@@ -241,7 +340,9 @@ chmod 600 /home/zubayr/mediahub/.env
 BotFather'da (`/revoke` yoki yangi token so'rash) albatta almashtiring, keyin
 faqat shu `.env` faylida saqlang.
 
-`WORKER_CONCURRENCY=4` — 100 kishilik yuklama uchun boshlang'ich qiymat.
+`WORKER_CONCURRENCY=1` — RAM cheklangan hosting uchun boshlang‘ich qiymat.
+Navbatdagi so‘rovlar saqlanadi; parallelizmni faqat haqiqiy RAM/CPU
+iste’moli o‘lchangandan keyin oshiring.
 Agar Supabase bazasida ulanish limitiga tegib qolsangiz (Free tarifda odatda
 ~60 ulanish), buni pasaytiring yoki pooler manzilini albatta ishlatganingizga
 ishonch hosil qiling.
@@ -349,7 +450,8 @@ Keyin:
   bo'ladi — lekin 100 kishi uchun bu arxitektura yetarli.
 - `STUCK_JOB_TIMEOUT_SECONDS` — agar worker ishlab turgan paytda qulab tushsa
   yoki qayta ishga tushsa, "processing" holatida qolib ketgan joblar shu
-  vaqtdan keyin avtomatik qayta navbatga qo'shiladi.
+  heartbeat kelmagan muddatdan keyin uzilgan deb belgilanadi va foydalanuvchiga
+  xabar beriladi. Video avtomatik qayta yuborilmaydi.
 
 ## 8. Ehtimoliy xatolar
 

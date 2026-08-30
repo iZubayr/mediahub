@@ -44,9 +44,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - rate limitlar (daqiqalik so‘rov, foydalanuvchi boshiga faol job, kunlik
   limit, navbat hajmi) `.env`ga tegmasdan admin panel orqali jonli
   o‘zgartiriladi;
-- **standalone rejimda navbatni chetlab o‘tish**: hech bir worker band
-  bo‘lmasa, so‘rov Postgres navbatiga yozilmasdan to‘g‘ridan-to‘g‘ri
-  ishga tushadi — faqat real yuklama bo‘lganda navbat ishlatiladi;
+- **restartdan himoyalangan navbat**: har bir so‘rov avval Postgres’da
+  saqlanadi; standalone rejimda signal kutayotgan workerlarni darhol uyg‘otadi;
 - **tezlik optimallashtirishlari**: daqiqalik va kunlik rate-limit
   tekshiruvlari ketma-ket emas, parallel (`asyncio.gather`) bajariladi;
   majburiy obuna bir nechta kanal bo‘lsa, ularning barchasi ham parallel
@@ -92,6 +91,10 @@ VIDEO_PROCESSING_TIMEOUT_SECONDS=180
 VIDEO_MAX_RESOLUTION=1080
 VIDEO_CRF=18
 VIDEO_PRESET=fast
+VIDEO_THREADS=1
+VIDEO_LOW_MEMORY=true
+WORKER_CONCURRENCY=1
+STUCK_JOB_TIMEOUT_SECONDS=120
 ```
 
 Standart sozlama manbadagi tafsilotlarni saqlashga qaratilgan: 1080p gacha,
@@ -106,6 +109,24 @@ CRF 14–28 oralig‘ida: kichik qiymat ko‘proq sifat/hajm talab qiladi;
 `VIDEO_PRESET` uchun `veryfast`, `faster`, `fast`, `medium` ruxsat etilgan.
 Yuqori sifat tayyorlash vaqtini oshirishi mumkin; serverda timeout bo‘lsa
 `VIDEO_PROCESSING_TIMEOUT_SECONDS`ni resurs imkoniyatiga qarab oshiring.
+
+Shared hosting uchun standart rejim xotirani tejaydi: bitta worker, bitta
+FFmpeg oqimi, x264 lookahead buferisiz kodlash. 1080p/CRF 18 saqlanadi,
+ammo fayl hajmi va tayyorlash vaqti ortishi mumkin. Ko‘proq RAM bo‘lsa
+`VIDEO_LOW_MEMORY=false` avvalgi lookahead’ni qaytaradi. Bu hisob RAM
+limitiga sig‘ishni kafolatlamaydi: Python, FFmpeg va boshqa xizmatlar ham
+xotira ishlatadi. Server logidagi `runtime_settings` haqiqiy faol sozlamalarni,
+`video_download_*`, `video_prepare_started`, `video_tool_*`, `video_upload_*`
+esa to‘xtash bosqichini ko‘rsatadi; HTTPX INFO logiga imzolangan CDN URL’lari
+chiqarilmaydi.
+
+Worker har 20 soniyada ish tirikligini bazaga yozadi. Heartbeat 120 soniya
+kelmasa (sozlanadi), har 30 soniyalik tekshiruv uni `interrupted` deb belgilaydi.
+Keyingi bo‘sh worker eski holat xabariga uzilish ogohlantirishini yozib,
+ishni yakunlaydi. Media avtomatik qayta yuborilmaydi: qaysi fayl Telegram’ga
+yetib borganini SIGKILL’dan keyin aniq bilib bo‘lmaydi. Eski, bazaga yozilmagan
+fast-path ishining xabar ID’si tiklanmaydi; bunday eski so‘rovni qayta yuborish
+kerak. Navbatsiz qolgan eskirgan limit slotlari avtomatik bo‘shatiladi.
 
 Cookie fayli Netscape formatida, amaldagi `sessionid` bilan bo‘lishi kerak.
 Bot cookie faylini faqat o‘qiydi; parallel workerlar uni o‘zgartirmaydi.

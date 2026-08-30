@@ -1,6 +1,6 @@
 # Tekshiruv — 2026-08-31
 
-- `python -m pytest -q`: **213 passed**. Testlar mahalliy `.env` va haqiqiy
+- `python -m pytest -q`: **222 passed**. Testlar mahalliy `.env` va haqiqiy
   cookie/tokenlarni o‘qimaydi.
 - `python -m pip check`: bog‘liqlik xatolari yo‘q.
 - `python -m compileall -q app`, `git diff --check`, `bash -n deploy.sh`: o‘tdi.
@@ -103,3 +103,41 @@ Yangi fayl: `artifacts/Da7QuGHMIRa-quality.mp4`. Manbaning o‘zi 720p;
 borligini ko‘rsatadi, manbada bo‘lmagan tafsilotlar tiklanganini bildirmaydi.
 Taqqoslash skripti va natija: `artifacts/quality-check/verify_quality.py`,
 `artifacts/quality-check/report.json`. Telefonning o‘zida tekshirilmagan.
+
+## SIGKILL va yo‘qolgan yuklashlar
+
+Foydalanuvchi server logida Python standalone jarayoni `SIGKILL` bilan
+to‘xtab, qayta ishga tushgani ko‘rindi. RAM limiti ehtimoliy sabab; hisobning
+RAM grafigi/OOM dalili bo‘lmagani uchun aynan RAM deb qat’iy tasdiqlanmagan.
+
+- Bazaga read-only tranzaksiyada qaraldi: o‘sha paytda navbat bo‘sh,
+  navbat yozuvisiz faol ish slotlari soni **2** edi. Baza o‘zgartirilmadi.
+  Eski in-memory fast path chat/status ID’larini navbatga yozmagan.
+- Yangi kodda barcha ishlar avval navbatga yoziladi. Uyg‘otish signali
+  qo‘shimcha worker ochmasdan mavjud workerlarni ishga tushiradi.
+- 120 soniya heartbeat bo‘lmagan ishlar `interrupted` holatiga o‘tadi;
+  tekshiruv 30 soniyada bir ishlaydi. Worker uzilish ogohlantirishini yozadi,
+  fayllarni avtomatik qayta yubormaydi. Eski navbatsiz slotlar tozalanadi.
+- Graceful shutdown tugallanmagan ishni muvaffaqiyatli deb o‘chirmaydi.
+  Polling to‘xtaganda workerlar tozalanishi kutiladi, shundan keyin baza yopiladi.
+- Queue’ning 5 ta SQL so‘rovi haqiqiy Postgres’da `prepare` orqali sintaksis
+  va parametr turlari uchun tekshirildi; UPDATE/DELETE bajarilmadi.
+- Tiklanish, original status ID, takroran yubormaslik, shutdown,
+  worker uyg‘otilishi va FFmpeg signal xatosi regressiya testlaridan o‘tdi.
+- Bir xil 3 soniyalik 1920×1080/30 fps manbada Windows FFmpeg subprocess
+  peak working set o‘lchandi: **306.9 → 105.7 MiB**. Tayyorlash vaqti
+  2.70 → 4.45 soniya, hajm 3,791,354 → 5,193,522 bayt bo‘ldi. Bu FFmpeg
+  sarfi; Python/akkauntning jami RAM sarfi yoki Linux uchun kafolat emas.
+  Sifat sozlamalari 1080p/CRF 18 bo‘lib qoldi; lookahead o‘chirildi,
+  decoder/encoder/filter oqimlari chegaralandi.
+- Skript/natija: `artifacts/memory-check/verify_memory.py`,
+  `artifacts/memory-check/report.json`; tarmoq ishlatilmadi.
+- Mahalliy `.env`da workers=1, video_threads=1, low_memory=true,
+  recovery=120 qiymatlari o‘rnatildi. Server `.env` fayli o‘zgartirilmadi;
+  serverga deploy/restart yoki Telegram xabarlarini o‘zgartirish bajarilmadi.
+
+Yangi kod oldingi fast-path ishining allaqachon yo‘qolgan status ID’sini
+tiklay olmaydi. Serverga kod/sozlamalar yangilangach, o‘sha havolani qayta
+yuborish kerak. RAM limiti yetishmasa, pastroq o‘lcham yoki kattaroq RAM
+kerak bo‘lishi mumkin. Low-memory rejimida oldingi SSIM taqqoslash sonlari
+aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovidir.

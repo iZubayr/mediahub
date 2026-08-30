@@ -65,7 +65,7 @@ class DownloadQueue:
                 row = await conn.fetchrow(
                     """
                     SELECT * FROM mediahub_jobs
-                    WHERE status = 'queued'
+                    WHERE status IN ('queued', 'interrupted')
                     ORDER BY created_at
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -94,19 +94,40 @@ class DownloadQueue:
                 "WHERE job_id = $1 AND status = 'processing'", job.job_id,
             )
 
+    async def interrupt(self, job: DownloadJob) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE mediahub_jobs SET status = 'interrupted', claimed_at = NULL "
+                "WHERE job_id = $1 AND status = 'processing'", job.job_id,
+            )
+
     async def recover_stuck(self) -> int:
-        """Requeue jobs that have been stuck in 'processing' too long, e.g.
-        because the worker process was killed or restarted mid-job."""
+        """Keep abandoned jobs durable until a worker reports interruption.
+
+        Replaying an uncertain Telegram upload can duplicate files or repeatedly
+        crash a small host on the same video. Report failure instead of retrying.
+        """
         async with self.pool.acquire() as conn:
             result = await conn.execute(
-                f"""
-                UPDATE mediahub_jobs
-                SET status = 'queued', claimed_at = NULL
-                WHERE status = 'processing'
-                  AND claimed_at < now() - interval '{self.settings.stuck_job_timeout_seconds} seconds'
                 """
+                UPDATE mediahub_jobs
+                SET status = 'interrupted', claimed_at = NULL
+                WHERE status = 'processing'
+                  AND claimed_at < now() - $1 * interval '1 second'
+                """,
+                self.settings.stuck_job_timeout_seconds,
+            )
+            # Legacy in-memory jobs have no queue row or recoverable message
+            # ID. Release their orphaned rate-limit slots, never valid jobs.
+            await conn.execute(
+                """
+                DELETE FROM mediahub_active_jobs AS active
+                WHERE active.created_at < now() - $1 * interval '1 second'
+                  AND NOT EXISTS (SELECT 1 FROM mediahub_jobs AS job WHERE job.job_id = active.job_id)
+                """,
+                self.settings.stuck_job_timeout_seconds,
             )
         count = int(result.split()[-1]) if result else 0
         if count:
-            logger.warning("recovered_stuck_jobs count=%s", count)
+            logger.warning("interrupted_jobs_detected count=%s", count)
         return count

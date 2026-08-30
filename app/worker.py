@@ -13,9 +13,9 @@ from aiogram.types import FSInputFile, URLInputFile
 from .config import Settings
 from .db import create_pool
 from .downloader import InstagramDownloader, MediaItem
-from .errors import MediaHubError
+from .errors import MediaHubError, UnsupportedMedia
 from .limits import RateLimiter
-from .logging_config import configure_logging
+from .logging_config import configure_logging, log_runtime_settings
 from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
@@ -214,14 +214,18 @@ async def send_item(
     if item.media_type == "video":
         # supports_streaming is only a Telegram hint; it does not repair or
         # convert a file. Validate locally, then send the prepared MP4.
+        logger.info("video_download_started job_id=%s index=%s", job.job_id, index)
         temp_path = await downloader.download_to_temp(item, str(job.job_id), index)
+        logger.info("video_download_finished job_id=%s index=%s bytes=%s", job.job_id, index, temp_path.stat().st_size)
         prepared = None
         try:
             prepared = await downloader.video_processor.prepare(temp_path)
             item.width, item.height, item.duration = prepared.width, prepared.height, prepared.duration
+            logger.info("video_upload_started job_id=%s index=%s bytes=%s", job.job_id, index, prepared.path.stat().st_size)
             for attempt in range(settings.retry_attempts + 1):
                 try:
                     await _send_file(bot, job.chat_id, item, FSInputFile(prepared.path), caption, settings.upload_timeout_seconds)
+                    logger.info("video_upload_finished job_id=%s index=%s", job.job_id, index)
                     return
                 except TelegramRetryAfter as error:
                     if attempt >= settings.retry_attempts:
@@ -319,8 +323,14 @@ async def process_job(
     status = "completed"
     media_type: str | None = None
     item_count = 0
+    cancelled = False
     lease_task = asyncio.create_task(_keep_job_alive(queue, job))
     try:
+        if job.interrupted:
+            raise UnsupportedMedia(
+                "Yuklash server uzilishi sababli to‘xtadi. Ayrim fayllar oldin yuborilgan bo‘lishi mumkin. "
+                "Yetishmayotgan media uchun havolani qayta yuboring."
+            )
         # Recheck queued jobs too: an admin may have been removed since
         # enqueueing, or a job may have bypassed the message router.
         validate_instagram_url(job.source_url, allow_stories=job.user_id in settings.admin_id_set)
@@ -340,6 +350,9 @@ async def process_job(
         elif not await delete_status(bot, job):
             await update_status(bot, job, await get_text(pool, "done"))
         logger.info("job_completed job_id=%s items=%s partial=%s", job.job_id, total, result.partial)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     except Exception as error:
         status = "failed"
         logger.exception("job_failed job_id=%s", job.job_id)
@@ -357,16 +370,25 @@ async def process_job(
         # record_download_if_watched is a single query that only writes if
         # the user is on the watch list, so it's essentially free for the
         # common case of an unwatched user.
-        results = await asyncio.gather(
-            limiter.release_job_slot(job.user_id, job.job_id),
-            downloader.cleanup(str(job.job_id)),
-            queue.acknowledge(job),
-            record_download_if_watched(
-                pool, job.user_id, job.source_url, media_type, item_count, status
-            ),
-            return_exceptions=True,
-        )
-        for operation, result in zip(("release", "cleanup", "acknowledge", "history"), results):
+        if cancelled:
+            # A graceful shutdown must not acknowledge an unfinished job.
+            # Its status message is still needed by the next worker process.
+            operations = ("interrupt", "cleanup")
+            results = await asyncio.gather(
+                queue.interrupt(job), downloader.cleanup(str(job.job_id)), return_exceptions=True,
+            )
+        else:
+            operations = ("release", "cleanup", "acknowledge", "history")
+            results = await asyncio.gather(
+                limiter.release_job_slot(job.user_id, job.job_id),
+                downloader.cleanup(str(job.job_id)),
+                queue.acknowledge(job),
+                record_download_if_watched(
+                    pool, job.user_id, job.source_url, media_type, item_count, status
+                ),
+                return_exceptions=True,
+            )
+        for operation, result in zip(operations, results):
             if isinstance(result, BaseException):
                 logger.error("job_finalization_failed job_id=%s operation=%s error=%s", job.job_id, operation, type(result).__name__)
 
@@ -393,7 +415,10 @@ async def worker_loop(
             continue
 
         if job is None:
-            await asyncio.sleep(settings.poll_interval_seconds)
+            if activity_tracker is not None:
+                await activity_tracker.wait_for_work(settings.poll_interval_seconds)
+            else:
+                await asyncio.sleep(settings.poll_interval_seconds)
             continue
 
         if activity_tracker is not None:
@@ -411,11 +436,10 @@ async def worker_loop(
 
 
 async def stuck_job_recovery_loop(queue: DownloadQueue, settings: Settings) -> None:
-    # Periodically requeue jobs abandoned by a crashed/restarted worker,
-    # since Postgres has no automatic lock-release like Redis's processing
-    # list recovery had.
+    # Heartbeats distinguish slow living jobs from abandoned ones. Do not
+    # re-upload uncertain deliveries automatically after a process crash.
     while True:
-        await asyncio.sleep(max(settings.stuck_job_timeout_seconds // 2, 30))
+        await asyncio.sleep(30)
         try:
             await queue.recover_stuck()
         except Exception:
@@ -462,6 +486,7 @@ async def rate_limit_cleanup_loop(limiter: RateLimiter) -> None:
 async def main() -> None:
     configure_logging()
     settings = Settings()
+    log_runtime_settings(settings)
     if not settings.telegram_bot_token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
 
@@ -490,6 +515,7 @@ async def main() -> None:
     finally:
         for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await bot.session.close()
         await pool.close()
 

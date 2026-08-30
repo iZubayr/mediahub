@@ -26,6 +26,17 @@ async def test_executable_start_failures_explain_tool_without_leaking_paths(monk
 
 
 @pytest.mark.asyncio
+async def test_killed_ffmpeg_is_not_reported_as_a_corrupt_source(monkeypatch):
+    from unittest.mock import MagicMock
+
+    process = MagicMock(pid=123, returncode=-9, communicate=AsyncMock(return_value=(b"", None)))
+    monkeypatch.setattr("app.video.asyncio.create_subprocess_exec", AsyncMock(return_value=process))
+    with pytest.raises(UnsupportedMedia) as caught:
+        await VideoProcessor(Settings())._run("ffmpeg", "-version")
+    assert "majburan" in str(caught.value) and "buzilgan" not in str(caught.value)
+
+
+@pytest.mark.asyncio
 async def test_diagnostic_reports_both_missing_tools_without_touching_temp(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(checks.shutil, "which", lambda command: None)
     temp = tmp_path / "not-created"

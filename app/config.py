@@ -28,14 +28,14 @@ class Settings(BaseSettings):
     webhook_port: int = Field(default=8080, alias="WEBHOOK_PORT")
 
     max_queue_size: int = Field(default=500, alias="MAX_QUEUE_SIZE")
-    worker_concurrency: int = Field(default=4, alias="WORKER_CONCURRENCY")
+    worker_concurrency: int = Field(default=1, ge=1, le=16, alias="WORKER_CONCURRENCY")
     # How long a worker sleeps between polls when the queue is empty. Since
     # Postgres has no native BRPOPLPUSH-style blocking pop, workers poll on
     # an interval instead of blocking on Redis.
     poll_interval_seconds: float = Field(default=1.5, alias="POLL_INTERVAL_SECONDS")
-    # If a job stays "processing" longer than this without completing
-    # (worker crash, restart, etc.), it is treated as stuck and requeued.
-    stuck_job_timeout_seconds: int = Field(default=600, alias="STUCK_JOB_TIMEOUT_SECONDS")
+    # Missing heartbeats mark a job interrupted. The next worker reports
+    # failure rather than repeating an uncertain Telegram upload.
+    stuck_job_timeout_seconds: int = Field(default=120, ge=60, alias="STUCK_JOB_TIMEOUT_SECONDS")
 
     requests_per_minute: int = Field(default=10, alias="REQUESTS_PER_MINUTE")
     max_active_jobs_per_user: int = Field(default=2, alias="MAX_ACTIVE_JOBS_PER_USER")
@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     video_max_resolution: int = Field(default=1080, ge=480, le=1080, alias="VIDEO_MAX_RESOLUTION")
     video_crf: int = Field(default=18, ge=14, le=28, alias="VIDEO_CRF")
     video_preset: Literal["veryfast", "faster", "fast", "medium"] = Field(default="fast", alias="VIDEO_PRESET")
+    video_threads: int = Field(default=1, ge=1, le=4, alias="VIDEO_THREADS")
+    video_low_memory: bool = Field(default=True, alias="VIDEO_LOW_MEMORY")
 
     # Optional Netscape-format cookies from a dedicated Instagram account.
     # This is only needed for posts that Instagram lets a logged-in account

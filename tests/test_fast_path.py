@@ -49,13 +49,14 @@ def _patch_common(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_idle_tracker_runs_job_directly_without_enqueue(monkeypatch) -> None:
+async def test_idle_tracker_persists_job_before_waking_bounded_workers(monkeypatch) -> None:
     settings = _settings(monkeypatch)
 
     class FakePool:
         pass
 
     tracker = WorkerActivityTracker()
+    tracker.notify_queued = MagicMock()
     downloader = MagicMock()
 
     with (
@@ -71,13 +72,10 @@ async def test_idle_tracker_runs_job_directly_without_enqueue(monkeypatch) -> No
         update = Update(update_id=1, message=message)
 
         await dispatcher.feed_update(bot, update)
-        # The fast path schedules process_job as a background task —
-        # give the event loop a tick to run it.
         await asyncio.sleep(0)
-        await asyncio.sleep(0)
-
-        enqueue_mock.assert_not_called()
-        process_job_mock.assert_awaited_once()
+        enqueue_mock.assert_awaited_once()
+        tracker.notify_queued.assert_called_once()
+        process_job_mock.assert_not_called()
 
 
 @pytest.mark.asyncio

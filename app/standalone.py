@@ -10,7 +10,7 @@ from .config import Settings
 from .db import create_pool
 from .downloader import InstagramDownloader
 from .limits import RateLimiter
-from .logging_config import configure_logging
+from .logging_config import configure_logging, log_runtime_settings
 from .queue import DownloadQueue
 from .worker import _supervised_worker, stuck_job_recovery_loop
 from .worker_state import WorkerActivityTracker
@@ -47,17 +47,13 @@ async def main() -> None:
     for CPU/event-loop time with active downloads. For a single bot with
     moderate traffic this is a reasonable trade for operational simplicity.
 
-    Standalone mode also enables a queue-skipping fast path: when no
-    worker is currently busy, an incoming request is processed immediately
-    instead of going through the enqueue -> poll -> claim round-trip
-    through Postgres, saving a bit of latency when there's no real
-    contention to manage. See WorkerActivityTracker and bot.py's
-    link_handler for details. This optimization only exists here — webhook
-    mode always uses the queue, since the webhook process and worker
-    Service can't see each other's in-memory state.
+    Every request is persisted in Postgres before processing. A local event
+    wakes the bounded worker pool immediately, without losing requests or
+    status-message IDs when the server kills this process.
     """
     configure_logging()
     settings = Settings()
+    log_runtime_settings(settings)
     if not settings.telegram_bot_token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
 
@@ -89,14 +85,13 @@ async def main() -> None:
 
     all_tasks = worker_tasks + [recovery_task, cleanup_task, polling_task]
     try:
-        # return_exceptions=True: if polling or a worker task raises, it
-        # must not silently cancel every other still-healthy task via
-        # gather's default fail-fast behavior — we want the rest of the bot
-        # to keep working even if one part has an unexpected problem.
-        await asyncio.gather(*all_tasks, return_exceptions=True)
+        # Workers supervise their own failures. If polling stops, finish
+        # shutdown too, instead of leaving a service that accepts no updates.
+        await polling_task
     finally:
         for task in all_tasks:
             task.cancel()
+        await asyncio.gather(*all_tasks, return_exceptions=True)
         await bot.session.close()
         await pool.close()
 

@@ -13,6 +13,7 @@ class DownloadJob:
     status_message_id: int
     source_url: str
     created_at: str
+    interrupted: bool = False
 
     @classmethod
     def create(
@@ -41,4 +42,5 @@ class DownloadJob:
             status_message_id=row["status_message_id"],
             source_url=row["source_url"],
             created_at=row["created_at"].isoformat(),
+            interrupted=row.get("status") == "interrupted",
         )

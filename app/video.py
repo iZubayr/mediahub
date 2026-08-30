@@ -9,9 +9,11 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import time
 
 from .config import Settings
 from .errors import MediaTooLarge, UnsupportedMedia
+from .logging_config import current_rss_mb
 
 
 logger = logging.getLogger(__name__)
@@ -102,6 +104,8 @@ class VideoProcessor:
         self._slots = asyncio.Semaphore(1)
 
     async def _run(self, *args: str) -> bytes:
+        tool = "ffprobe" if args[0] == self.settings.ffprobe_binary else "ffmpeg"
+        started = time.monotonic()
         try:
             process = await asyncio.create_subprocess_exec(
                 *args,
@@ -111,7 +115,6 @@ class VideoProcessor:
                 **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
             )
         except OSError as error:
-            tool = "ffprobe" if args[0] == self.settings.ffprobe_binary else "ffmpeg"
             logger.error("video_tool_start_failed tool=%s error=%s errno=%s", tool, type(error).__name__, error.errno)
             if isinstance(error, FileNotFoundError):
                 detail = f"Serverda {tool} topilmadi. {tool.upper()}_BINARY yo‘lini tekshiring yoki FFmpeg paketini o‘rnating."
@@ -120,6 +123,7 @@ class VideoProcessor:
             else:
                 detail = f"Serverda {tool} ishga tushmadi. Server tizimi/arxitekturasiga mos FFmpeg o‘rnating."
             raise UnsupportedMedia(detail) from None
+        logger.info("video_tool_started tool=%s pid=%s python_rss_mb=%s", tool, process.pid, current_rss_mb())
         try:
             output, _ = await process.communicate()
         except BaseException:
@@ -127,6 +131,12 @@ class VideoProcessor:
                 process.kill()
             await process.wait()
             raise
+        logger.info("video_tool_finished tool=%s pid=%s code=%s seconds=%.2f", tool, process.pid, process.returncode, time.monotonic() - started)
+        if process.returncode is not None and process.returncode < 0:
+            raise UnsupportedMedia(
+                "Server video tekshiruvi yoki tayyorlash jarayonini majburan to‘xtatdi. "
+                "Serverning RAM/resurs limitlarini tekshirish kerak."
+            )
         if process.returncode:
             raise UnsupportedMedia(
                 "Video fayli buzilgan yoki to‘liq yuklanmagan. Havolani qayta yuboring."
@@ -135,7 +145,7 @@ class VideoProcessor:
 
     async def _probe(self, path: Path) -> tuple[dict, dict | None, float]:
         output = await self._run(
-            self.settings.ffprobe_binary, "-v", "error", "-protocol_whitelist", "file",
+            self.settings.ffprobe_binary, "-v", "error", "-threads", str(self.settings.video_threads), "-protocol_whitelist", "file",
             "-show_streams", "-show_format", "-of", "json", str(path),
         )
         try:
@@ -159,6 +169,12 @@ class VideoProcessor:
                     width, height = _mobile_geometry(video, self.settings.video_max_resolution)
                     frame_rate = _mobile_frame_rate(video)
                     level = _mobile_level(width, height)
+                    threads = str(self.settings.video_threads)
+                    logger.info(
+                        "video_prepare_started mode=%s width=%s height=%s seconds=%.2f crf=%s preset=%s threads=%s low_memory=%s",
+                        "copy" if copy_video else "encode", width, height, source_duration,
+                        self.settings.video_crf, self.settings.video_preset, threads, self.settings.video_low_memory,
+                    )
                     copy_audio = (
                         audio and audio.get("codec_name") == "aac" and audio.get("profile") == "LC"
                         and audio.get("channels", 0) in {1, 2}
@@ -171,7 +187,7 @@ class VideoProcessor:
                     args = [
                         self.settings.ffmpeg_binary, "-nostdin", "-hide_banner", "-v", "error",
                         "-xerror", "-y", "-fflags", "+genpts", "-protocol_whitelist", "file",
-                        "-threads", "2", "-i", str(source),
+                        "-threads", threads, "-filter_threads", "1", "-filter_complex_threads", "1", "-i", str(source),
                         "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
                     ]
                     if copy_video:
@@ -184,8 +200,13 @@ class VideoProcessor:
                             "-bf", "0", "-refs", "1", "-g", str(max(1, round(frame_rate * 2))),
                             "-maxrate", str(maxrate), "-bufsize", str(maxrate), "-tag:v", "avc1",
                             "-vf", f"scale={width}:{height}:flags=lanczos,setsar=1,fps={frame_rate}",
-                            "-fps_mode", "cfr", "-threads", "2", "-filter_threads", "1",
+                            "-fps_mode", "cfr", "-threads", threads,
                         ]
+                        if self.settings.video_low_memory:
+                            # x264's fast preset otherwise buffers dozens of
+                            # Full HD frames for lookahead. Keep CRF/resolution,
+                            # but avoid that RAM spike on shared hosting.
+                            args += ["-x264-params", "rc-lookahead=0:sync-lookahead=0:mbtree=0"]
                     args += ["-c:a", "copy"] if copy_audio else [
                         "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "192k", "-ac", "2", "-ar", "48000",
                     ]
@@ -200,8 +221,9 @@ class VideoProcessor:
                     # Decode the complete result before claiming it is playable.
                     await self._run(
                         self.settings.ffmpeg_binary, "-nostdin", "-v", "error", "-xerror",
-                        "-err_detect", "explode", "-protocol_whitelist", "file", "-threads", "2",
-                        "-i", str(target), "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-",
+                        "-err_detect", "explode", "-protocol_whitelist", "file", "-threads", threads,
+                        "-filter_threads", "1", "-filter_complex_threads", "1",
+                        "-i", str(target), "-map", "0:v:0", "-map", "0:a:0?", "-threads", threads, "-f", "null", "-",
                     )
                     ready, _, duration = await self._probe(target)
                     if duration < source_duration - max(0.25, source_duration * 0.01):

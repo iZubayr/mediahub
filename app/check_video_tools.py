@@ -20,6 +20,8 @@ async def check_video_tools(settings: Settings) -> bool:
     print(f"System: {platform.system()} {platform.machine()}")
     print(f"Working directory: {Path.cwd()}")
     print(f"Video quality: up to {settings.video_max_resolution}p, CRF {settings.video_crf}, preset {settings.video_preset}, up to 30 fps")
+    print(f"Resources: workers={settings.worker_concurrency}, video_threads={settings.video_threads}, low_memory={settings.video_low_memory}")
+    print(f"Interrupted-job detection: {settings.stuck_job_timeout_seconds}s without heartbeat; checks every 30s")
     available = True
     for name, command in (("ffmpeg", settings.ffmpeg_binary), ("ffprobe", settings.ffprobe_binary)):
         resolved = shutil.which(command)

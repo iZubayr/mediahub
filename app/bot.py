@@ -90,18 +90,10 @@ def create_dispatcher(
     activity_tracker: WorkerActivityTracker | None = None,
     downloader: InstagramDownloader | None = None,
 ) -> Dispatcher:
-    """`activity_tracker` and `downloader` are only passed in standalone
-    mode (see app/standalone.py), where the bot and workers share one
-    process and one event loop. When present, an incoming link is executed
-    immediately in-process instead of going through the Postgres queue, but
-    ONLY if no worker is currently busy — this avoids the enqueue -> poll
-    -> claim round-trip's latency when there's no actual contention to
-    manage, while still falling back to the normal queue under load so
-    concurrent requests don't overwhelm the process.
+    """Persist every request; standalone can wake its worker pool immediately.
 
-    In webhook mode (both args None), everything always goes through the
-    queue as before, since the webhook process and worker Service have no
-    shared in-memory state to check.
+    The optional downloader argument is retained for callers of the previous
+    API, but the handler no longer starts untracked in-memory downloads.
     """
     dispatcher = Dispatcher()
     dispatcher.message.middleware(ForceSubscribeMiddleware(settings, pool))
@@ -267,26 +259,11 @@ def create_dispatcher(
                 await status_message.edit_text(await get_text(pool, "too_many_active"))
                 return
 
-            if activity_tracker is not None and downloader is not None and activity_tracker.is_idle:
-                # Fast path: nothing else is running right now, so skip the
-                # queue entirely and start processing immediately.
-                from .worker import process_job  # local import: avoids a
-
-                # bot.py <-> worker.py circular import at module load time
-                # Reserve before scheduling; a burst of links must not
-                # all observe an idle worker before the first task starts.
-                await activity_tracker.enter()
-
-                async def _run_direct() -> None:
-                    try:
-                        await process_job(bot, pool, queue, limiter, downloader, settings, job)
-                    finally:
-                        await activity_tracker.exit()
-
-                asyncio.ensure_future(_run_direct())
-                return
-
+            # Persist BEFORE starting any work. An in-memory fast path loses
+            # the status message/job permanently if the host sends SIGKILL.
             await queue.enqueue(job)
+            if activity_tracker is not None:
+                activity_tracker.notify_queued()
         except QueueFull:
             await limiter.release_job_slot(user_id, job.job_id)
             await status_message.edit_text(await get_text(pool, "queue_full"))
