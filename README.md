@@ -17,8 +17,12 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - har bir yuborilgan media’ning tagyozuvi (caption) ikki qismli: original
   postga yashiringan havola (matni tahrirlanadi, admin panel orqali
   butunlay yoqib/o‘chirib qo‘yish ham mumkin) + pastda oddiy caption matni;
-- stream-first Telegram upload (`URLInputFile`);
-- stream ishlamasa, chunked temporary-file fallback;
+- videolar yuborilishidan oldin to‘liq yuklanadi, FFmpeg bilan tekshiriladi va
+  telefonlar uchun H.264 Baseline/AAC-LC MP4 (`faststart`) formatida tayyorlanadi;
+- rasmlar uchun stream-first Telegram upload (`URLInputFile`), stream ishlamasa
+  hajmi cheklangan vaqtinchalik fayl orqali fallback;
+- **adminlar uchun story yuklash** — rasm va video, bitta story havolasi yoki
+  foydalanuvchining barcha faol storylari; Instagram cookie sessiyasi kerak;
 - Postgres (Supabase) asosidagi queue va cheklangan worker pool — Redis kerak emas;
 - 100+ parallel so‘rovda queue limit, rate limit va backpressure;
 - foydalanuvchi uchun faol job limiti va kunlik limit;
@@ -56,9 +60,40 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - `/health` endpoint (webhook rejimida);
 - Telegram webhook va webhook-secret validation.
 
-Private kontent va story qasddan qo‘llab-quvvatlanmaydi — bular Instagram
-login sessiyasi talab qiladi, va bunday sessiyani botga ulash bot egasining
-shaxsiy Instagram hisobini bloklanish xavfiga qo‘yardi.
+Story yuklash faqat `ADMIN_IDS` dagi foydalanuvchilar uchun. Cookie hisobiga
+ko‘rinmaydigan, o‘chirilgan yoki muddati tugagan kontent yuklanmaydi. Instagram
+avtomatik so‘rovlarni cheklashi mumkin; shaxsiy asosiy hisob o‘rniga alohida
+hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shmang.
+
+### Story va video sozlamalari
+
+Serverda `ffmpeg` va `ffprobe` mavjud bo‘lishi shart (Docker image ichiga
+avtomatik o‘rnatiladi). Mahalliy ishga tushirishdan oldin `ffmpeg -version`
+va `ffprobe -version` bilan tekshiring.
+
+```env
+INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
+FFMPEG_BINARY=ffmpeg
+FFPROBE_BINARY=ffprobe
+VIDEO_PROCESSING_TIMEOUT_SECONDS=180
+```
+
+Cookie fayli Netscape formatida, amaldagi `sessionid` bilan bo‘lishi kerak.
+Bot cookie faylini faqat o‘qiydi; parallel workerlar uni o‘zgartirmaydi.
+Docker’da worker uchun faylni read-only volume bilan ulang va konteyner
+ichidagi yo‘lni `INSTAGRAM_COOKIES_FILE` ga yozing; tekshiruv uchun bot
+konteyneriga ham shu faylni shu yo‘lda ulash kerak. Fayl image’ga kiritilmaydi.
+
+Admin paneldagi **📷 Story yuklash** yoki `/story` yo‘riqnoma va cookie
+faylining mavjudligi/muddatini ko‘rsatadi (Instagram sessiyani amalda
+qabul qilishini faqat havola yuklanayotganda tekshirish mumkin). Story uchun
+avval yt-dlp web transporti, kerak bo‘lsa Instaloader ishlatiladi. Keyin chatga havolani yuboring:
+
+- `https://www.instagram.com/stories/username/123456/` — aynan shu story;
+- `https://www.instagram.com/stories/username/` — barcha ko‘rinadigan faol storylar.
+
+Oddiy foydalanuvchilar story yuklay olmaydi; worker navbatdan olganda ham
+admin ruxsatini qayta tekshiradi. Highlights bu oqimga kirmaydi.
 
 ## Admin panel
 
@@ -77,6 +112,7 @@ Menu’dagi taklifni tanlab, alohida Yuborish bosish kerak emas). Faqat
 adminlarga ko‘rinadi — oddiy foydalanuvchilar bu tugmani ko‘rmaydi.
 
 - **📊 Statistika** — jami/faol/so‘nggi 24 soatdagi foydalanuvchilar soni.
+- **📷 Story yuklash** — cookie holati va story havolasi bo‘yicha yo‘riqnoma.
 - **📢 Xabar yuborish** — matn so‘raladi, so‘ng barcha (bloklamagan)
   foydalanuvchilarga kichik partiyalarda, Telegram flood-limitidan pastda
   yuboriladi. `TelegramRetryAfter` chiqsa avtomatik kutib qayta urinadi,
@@ -203,7 +239,26 @@ qo‘shadi (`SELECT ... FOR UPDATE SKIP LOCKED` orqali). Og‘ir downloader va
 Telegram upload ishlari worker process’ida bajariladi. Bu 100 ta foydalanuvchi
 birdan link yuborganda bot update loop’ining qotib qolishining oldini oladi.
 
-Avval `URLInputFile` orqali to‘g‘ridan-to‘g‘ri stream upload qilinadi. Bu ishlamasa, media cheklangan bufferlar bilan vaqtinchalik faylga yoziladi va upload tugagach darhol o‘chiriladi.
+Rasmlar avval `URLInputFile` orqali yuboriladi. Videolar esa cheklangan
+buffer bilan vaqtinchalik faylga olinadi: bo‘sh, noto‘liq va HTML/JSON javoblar
+rad etiladi. Faqat mobil talablarga mos H.264 Baseline oqimi o‘zgarmasdan
+qayta joylanadi. High/Main profil, B-kadrlar, yuqori level, nostandart kadr
+tezligi yoki katta o‘lcham qayta kodlanadi: H.264 Constrained Baseline Level
+3.1, B-kadrsiz, ko‘pi bilan 720p/30 fps. Portret yo‘nalishi va tasvir nisbati
+saqlanadi. HE-AAC va boshqa ovoz formatlari AAC-LC ga o‘tkaziladi.
+Qayta kodlash vaqt talab qiladi va fayl hajmini oshirishi mumkin; tayyor
+fayl uchun ham hajm limiti tekshiriladi. Tayyor fayl to‘liq dekodlab tekshiriladi,
+so‘ng Telegram’ga belgilangan upload timeout bilan yuboriladi va o‘chiriladi.
+Video tayyorlash bir processda bittadan bajariladi, bu CPU/RAM yukini cheklaydi.
+Uzoq joblar heartbeat bilan yangilanadi, shu sabab ular tasodifan qayta
+navbatga olinmaydi. Carousel xatosida boshqa uploadlar to‘xtatilgach fayllar
+tozalanadi; kechikkan progress xabari yakuniy holatni almashtirmaydi.
+
+Format bo‘yicha manbalar: [Telegram sendVideo](https://core.telegram.org/bots/api#sendvideo),
+[FFmpeg faststart](https://ffmpeg.org/ffmpeg-formats.html#mov_002c-mp4_002c-ismv).
+Mobil moslik uchun [Android media formatlari](https://developer.android.com/media/platform/supported-formats)
+dagi Baseline profil tavsiyalari hisobga olindi. Kompyuterda dekodlanish
+telefonning aniq apparat dekoderida ishlashini kafolatlamaydi.
 
 **Worker chidamliligi:** har bir worker tsikli (`queue.claim()` va
 `process_job()`) o‘zining try/except bilan o‘ralgan — vaqtinchalik baza yoki

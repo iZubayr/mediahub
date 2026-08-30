@@ -7,7 +7,7 @@ import asyncpg
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import FSInputFile, URLInputFile
 
 from .config import Settings
@@ -22,9 +22,11 @@ from .runtime_settings import get_bool
 from .texts import get_text
 from .watchlist import record_download_if_watched
 from .worker_state import WorkerActivityTracker
+from .validation import validate_instagram_url
 
 
 logger = logging.getLogger(__name__)
+_status_tasks: dict[str, set[asyncio.Task]] = {}
 
 
 async def update_status(bot: Bot, job: DownloadJob, text: str) -> None:
@@ -48,10 +50,40 @@ def notify_status_text(bot: Bot, job: DownloadJob, pool: asyncpg.Pool, key: str,
     """
 
     async def _run() -> None:
-        text = await get_text(pool, key, **format_args)
-        await update_status(bot, job, text)
+        try:
+            text = await get_text(pool, key, **format_args)
+            await update_status(bot, job, text)
+        except Exception:
+            logger.warning("background_status_failed job_id=%s", job.job_id)
 
-    asyncio.ensure_future(_run())
+    job_key = str(job.job_id)
+    tasks = _status_tasks.setdefault(job_key, set())
+    task = asyncio.create_task(_run())
+    tasks.add(task)
+
+    def finished(task: asyncio.Task) -> None:
+        tasks.discard(task)
+        if not tasks and _status_tasks.get(job_key) is tasks:
+            _status_tasks.pop(job_key, None)
+
+    task.add_done_callback(finished)
+
+
+async def _stop_status_updates(job: DownloadJob) -> None:
+    tasks = _status_tasks.pop(str(job.job_id), set())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _keep_job_alive(queue: DownloadQueue, job: DownloadJob, interval: float = 20) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            await queue.touch(job)
+        except Exception:
+            logger.warning("job_heartbeat_failed job_id=%s", job.job_id)
 
 
 async def send_items(
@@ -78,9 +110,16 @@ async def send_items(
             notify_status_text(bot, job, pool, "uploading", index=index, total=total)
             await send_item(bot, downloader, settings, job, item, index, total, caption_base)
 
-    await asyncio.gather(
-        *(_send_with_limit(index, item) for index, item in enumerate(items, start=1))
-    )
+    tasks = [asyncio.create_task(_send_with_limit(index, item)) for index, item in enumerate(items, start=1)]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        # gather does not cancel sibling uploads on failure. Wait for them
+        # to stop before process_job removes their shared temporary files.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 async def _send_items_with_heartbeat(
@@ -114,6 +153,7 @@ async def _send_items_with_heartbeat(
         await send_items(bot, pool, downloader, settings, job, items, total)
     finally:
         heartbeat_task.cancel()
+        await asyncio.gather(heartbeat_task, return_exceptions=True)
 
 
 async def build_caption(pool: asyncpg.Pool, source_url: str) -> str:
@@ -155,6 +195,28 @@ async def send_item(
     caption_base: str,
 ) -> None:
     caption = f"{caption_base} • {index}/{total}" if total > 1 else caption_base
+    if item.media_type == "video":
+        # supports_streaming is only a Telegram hint; it does not repair or
+        # convert a file. Validate locally, then send the prepared MP4.
+        temp_path = await downloader.download_to_temp(item, str(job.job_id), index)
+        prepared = None
+        try:
+            prepared = await downloader.video_processor.prepare(temp_path)
+            item.width, item.height, item.duration = prepared.width, prepared.height, prepared.duration
+            for attempt in range(settings.retry_attempts + 1):
+                try:
+                    await _send_file(bot, job.chat_id, item, FSInputFile(prepared.path), caption, settings.upload_timeout_seconds)
+                    return
+                except TelegramRetryAfter as error:
+                    if attempt >= settings.retry_attempts:
+                        raise
+                    await asyncio.sleep(error.retry_after)
+        finally:
+            if prepared is not None:
+                prepared.path.unlink(missing_ok=True)
+            Path(temp_path).unlink(missing_ok=True)
+        return
+
     for attempt in range(settings.retry_attempts + 1):
         direct_file = URLInputFile(
             item.url,
@@ -164,9 +226,15 @@ async def send_item(
             bot=bot,
         )
         try:
-            await _send_file(bot, job.chat_id, item, direct_file, caption)
+            await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
             logger.info("stream_upload_completed job_id=%s index=%s", job.job_id, index)
             return
+        except TelegramForbiddenError:
+            raise
+        except TelegramRetryAfter as error:
+            if attempt >= settings.retry_attempts:
+                raise
+            await asyncio.sleep(error.retry_after)
         except TelegramAPIError:
             logger.warning(
                 "stream_upload_failed attempt=%s job_id=%s index=%s",
@@ -184,7 +252,7 @@ async def send_item(
     # stream. The file is downloaded in chunks and removed after upload.
     temp_path = await downloader.download_to_temp(item, str(job.job_id), index)
     try:
-        await _send_file(bot, job.chat_id, item, FSInputFile(temp_path), caption)
+        await _send_file(bot, job.chat_id, item, FSInputFile(temp_path), caption, settings.upload_timeout_seconds)
         logger.info("fallback_upload_completed job_id=%s index=%s", job.job_id, index)
     finally:
         Path(temp_path).unlink(missing_ok=True)
@@ -196,6 +264,7 @@ async def _send_file(
     item: MediaItem,
     input_file: URLInputFile | FSInputFile,
     caption: str,
+    request_timeout: int = 180,
 ) -> None:
     if item.media_type == "video":
         await bot.send_video(
@@ -203,11 +272,15 @@ async def _send_file(
             video=input_file,
             caption=caption,
             supports_streaming=True,
+            width=item.width,
+            height=item.height,
+            duration=item.duration,
+            request_timeout=request_timeout,
         )
     elif item.media_type == "photo":
-        await bot.send_photo(chat_id=chat_id, photo=input_file, caption=caption)
+        await bot.send_photo(chat_id=chat_id, photo=input_file, caption=caption, request_timeout=request_timeout)
     else:
-        await bot.send_document(chat_id=chat_id, document=input_file, caption=caption)
+        await bot.send_document(chat_id=chat_id, document=input_file, caption=caption, request_timeout=request_timeout)
 
 
 async def user_error_message(pool: asyncpg.Pool, error: Exception) -> str:
@@ -230,7 +303,11 @@ async def process_job(
     status = "completed"
     media_type: str | None = None
     item_count = 0
+    lease_task = asyncio.create_task(_keep_job_alive(queue, job))
     try:
+        # Recheck queued jobs too: an admin may have been removed since
+        # enqueueing, or a job may have bypassed the message router.
+        validate_instagram_url(job.source_url, allow_stories=job.user_id in settings.admin_id_set)
         notify_status_text(bot, job, pool, "checking")
         result = await downloader.resolve(job.source_url)
         items = result.items
@@ -239,6 +316,7 @@ async def process_job(
         media_type = items[0].media_type if items else None
 
         await _send_items_with_heartbeat(bot, pool, downloader, settings, job, items, total)
+        await _stop_status_updates(job)
 
         if result.partial:
             await update_status(bot, job, await get_text(pool, "partial_carousel"))
@@ -250,8 +328,12 @@ async def process_job(
         status = "failed"
         logger.exception("job_failed job_id=%s", job.job_id)
         message = await user_error_message(pool, error)
+        await _stop_status_updates(job)
         await update_status(bot, job, f"❌ {message}")
     finally:
+        lease_task.cancel()
+        await asyncio.gather(lease_task, return_exceptions=True)
+        await _stop_status_updates(job)
         # These steps are independent of each other (a rate-limit slot
         # release, temp-file cleanup, marking the job done in Postgres, and
         # a watch-list history write) — running them concurrently instead
@@ -259,14 +341,18 @@ async def process_job(
         # record_download_if_watched is a single query that only writes if
         # the user is on the watch list, so it's essentially free for the
         # common case of an unwatched user.
-        await asyncio.gather(
+        results = await asyncio.gather(
             limiter.release_job_slot(job.user_id, job.job_id),
             downloader.cleanup(str(job.job_id)),
             queue.acknowledge(job),
             record_download_if_watched(
                 pool, job.user_id, job.source_url, media_type, item_count, status
             ),
+            return_exceptions=True,
         )
+        for operation, result in zip(("release", "cleanup", "acknowledge", "history"), results):
+            if isinstance(result, BaseException):
+                logger.error("job_finalization_failed job_id=%s operation=%s error=%s", job.job_id, operation, type(result).__name__)
 
 
 async def worker_loop(

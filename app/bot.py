@@ -22,7 +22,8 @@ from .admin import create_admin_router, is_admin
 from .config import Settings
 from .db import create_pool
 from .downloader import InstagramDownloader
-from .errors import QueueFull
+from .errors import AuthenticationRequired, InvalidInstagramUrl, QueueFull
+from .instagram_session import require_story_session
 from .force_sub import ForceSubscribeMiddleware
 from .limits import RateLimiter
 from .logging_config import configure_logging
@@ -32,7 +33,7 @@ from .runtime_settings import get_int
 from .texts import get_text
 from .ui_constants import ADMIN_PANEL_BUTTON_TEXT
 from .users import upsert_user
-from .validation import extract_urls, validate_instagram_url
+from .validation import extract_urls, is_story_url, validate_instagram_url
 from .worker_state import WorkerActivityTracker
 
 
@@ -46,6 +47,7 @@ USER_COMMANDS = [
 
 ADMIN_EXTRA_COMMANDS = [
     BotCommand(command="admin", description="🛠 Admin panel"),
+    BotCommand(command="story", description="📷 Story yuklash"),
 ]
 
 
@@ -137,7 +139,10 @@ def create_dispatcher(
     async def start_handler(message: Message) -> None:
         text = await get_text(pool, "start")
         if message.from_user is not None and is_admin(settings, message.from_user.id):
-            await message.answer(text, reply_markup=admin_reply_keyboard())
+            await message.answer(
+                text + "\n\n📷 Story yuklash: /story yoki admin paneldagi tugma.",
+                reply_markup=admin_reply_keyboard(),
+            )
         else:
             await message.answer(text)
 
@@ -167,18 +172,20 @@ def create_dispatcher(
             return
 
         valid_urls: list[str] = []
+        rejected: list[str] = []
         for raw_url in source_urls:
             try:
                 # Stories need an Instagram session. Only the account owner
                 # and admins may submit them; all other users keep receiving
                 # the standard "Story not supported" validation message.
-                valid_urls.append(
-                    validate_instagram_url(
-                        raw_url,
-                        allow_stories=is_admin(settings, user_id),
-                    )
+                validated = validate_instagram_url(
+                    raw_url,
+                    allow_stories=is_admin(settings, user_id),
                 )
-            except Exception as validation_error:
+                if is_story_url(validated):
+                    await asyncio.to_thread(require_story_session, settings.instagram_cookies_file)
+                valid_urls.append(validated)
+            except (InvalidInstagramUrl, AuthenticationRequired) as validation_error:
                 # A message with several links where only some are valid
                 # Instagram URLs still processes the valid ones; the
                 # rejection message is shown once, keyed to whichever URL
@@ -189,9 +196,14 @@ def create_dispatcher(
                         str(validation_error) or await get_text(pool, "invalid_instagram_url")
                     )
                     return
+                rejected.append(str(validation_error))
+
+        if rejected:
+            await message.answer(f"⚠️ {len(rejected)} ta havola qabul qilinmadi: {rejected[0]}")
 
         if not valid_urls:
-            await message.answer(await get_text(pool, "invalid_instagram_url"))
+            if not rejected:
+                await message.answer(await get_text(pool, "invalid_instagram_url"))
             return
 
         await asyncio.gather(
@@ -261,8 +273,11 @@ def create_dispatcher(
                 from .worker import process_job  # local import: avoids a
 
                 # bot.py <-> worker.py circular import at module load time
+                # Reserve before scheduling; a burst of links must not
+                # all observe an idle worker before the first task starts.
+                await activity_tracker.enter()
+
                 async def _run_direct() -> None:
-                    await activity_tracker.enter()
                     try:
                         await process_job(bot, pool, queue, limiter, downloader, settings, job)
                     finally:

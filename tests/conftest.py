@@ -2,6 +2,14 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _isolate_local_secrets(monkeypatch):
+    from app.config import Settings
+
+    # Tests must never read a developer's real bot/account credentials.
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
+@pytest.fixture(autouse=True)
 def _reset_force_sub_channel_cache():
     """The force-sub channel cache is module-level (not per-instance) so
     that admin.py's invalidate_channel_cache() can clear it after an

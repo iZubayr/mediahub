@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     upload_timeout_seconds: int = Field(default=180, alias="UPLOAD_TIMEOUT_SECONDS")
     retry_attempts: int = Field(default=2, alias="RETRY_ATTEMPTS")
     temp_dir: str = Field(default="/tmp/mediahub", alias="TEMP_DIR")
+    ffmpeg_binary: str = Field(default="ffmpeg", alias="FFMPEG_BINARY")
+    ffprobe_binary: str = Field(default="ffprobe", alias="FFPROBE_BINARY")
+    video_processing_timeout_seconds: int = Field(default=180, ge=1, alias="VIDEO_PROCESSING_TIMEOUT_SECONDS")
 
     # Optional Netscape-format cookies from a dedicated Instagram account.
     # This is only needed for posts that Instagram lets a logged-in account

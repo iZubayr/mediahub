@@ -10,6 +10,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from .channels import add_channel, list_channels, normalize_chat_ref, remove_channel_by_index
 from .config import Settings
+from .errors import AuthenticationRequired
+from .instagram_session import require_story_session
 from .force_sub import invalidate_channel_cache
 from .runtime_settings import (
     RATE_LIMIT_DEFS,
@@ -99,6 +101,7 @@ def _main_menu_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📊 Statistika", callback_data="admin:stats")],
+            [InlineKeyboardButton(text="📷 Story yuklash", callback_data="admin:story")],
             [InlineKeyboardButton(text="📢 Xabar yuborish", callback_data="admin:broadcast")],
             [InlineKeyboardButton(text="📡 Majburiy obuna kanallari", callback_data="admin:channels")],
             [InlineKeyboardButton(text="✏️ Matnlarni tahrirlash", callback_data="admin:texts")],
@@ -223,6 +226,11 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
         await message.answer("🛠 Admin panel", reply_markup=_main_menu_markup())
 
     # Keep the old text commands working too, as shortcuts.
+    @router.message(Command("story"), _is_admin_user)
+    async def story_command(message: Message) -> None:
+        _pending.pop(message.from_user.id, None)
+        await message.answer(await _story_help(settings))
+
     @router.message(Command("stats"))
     async def stats_command(message: Message) -> None:
         if message.from_user is None or not is_admin(settings, message.from_user.id):
@@ -258,6 +266,10 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
 
         elif action == "stats":
             await callback.message.edit_text(await _stats_text(pool), reply_markup=_back_markup())
+
+        elif action == "story":
+            _pending.pop(admin_id, None)
+            await callback.message.edit_text(await _story_help(settings), reply_markup=_back_markup())
 
         elif action == "channels":
             channels = await list_channels(pool)
@@ -438,7 +450,7 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
     # ---- Pending text capture (broadcast / add channel / edit text) -------
 
     def _has_pending(message: Message) -> bool:
-        return message.from_user is not None and message.from_user.id in _pending
+        return _is_admin_user(message) and message.from_user.id in _pending
 
     @router.message(F.text, _has_pending)
     async def pending_text_capture(message: Message, bot: Bot) -> None:
@@ -490,6 +502,21 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
 
 
 # ---- Helpers: rendered text blocks -----------------------------------------
+
+
+async def _story_help(settings: Settings) -> str:
+    try:
+        await asyncio.to_thread(require_story_session, settings.instagram_cookies_file)
+    except AuthenticationRequired as error:
+        return f"📷 Story yuklash (faqat adminlar uchun)\n\n{error}"
+    return (
+        "📷 Story yuklash (faqat adminlar uchun)\n\n"
+        "Instagram story havolasini shu chatga yuboring:\n"
+        "https://www.instagram.com/stories/username/123456/\n\n"
+        "Bitta story havolasi faqat o‘sha rasm yoki videoni yuklaydi. "
+        "/stories/username/ esa ko‘rinadigan barcha faol storylarni yuklaydi.\n"
+        "Muddati tugagan yoki cookie hisobiga ko‘rinmaydigan story yuklanmaydi."
+    )
 
 
 async def _stats_text(pool: asyncpg.Pool) -> str:

@@ -106,8 +106,10 @@ async def test_single_link_still_works_as_before(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_story_link_is_enqueued_for_an_admin_only(monkeypatch) -> None:
-    settings = _settings(monkeypatch, ADMIN_IDS="555")
+async def test_story_link_is_enqueued_for_an_admin_only(monkeypatch, tmp_path) -> None:
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\ttest\n")
+    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_COOKIES_FILE=str(cookie_file))
 
     class FakePool:
         pass
@@ -145,6 +147,21 @@ async def test_story_link_remains_rejected_for_a_regular_user(monkeypatch) -> No
 
     enqueue_mock.assert_not_awaited()
     assert bot.called is True
+
+
+@pytest.mark.asyncio
+async def test_admin_without_cookie_is_rejected_before_limits_and_queue(monkeypatch):
+    settings = _settings(monkeypatch, ADMIN_IDS="555")
+    enqueue = AsyncMock()
+    allow_request = AsyncMock()
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue)
+    monkeypatch.setattr("app.limits.RateLimiter.allow_request", allow_request)
+    dispatcher = create_dispatcher(settings, MagicMock())
+    bot = _make_bot()
+    await dispatcher.feed_update(bot, Update(update_id=6, message=_make_message("https://instagram.com/stories/person/123/", user_id=555)))
+    enqueue.assert_not_awaited()
+    allow_request.assert_not_awaited()
+    assert "cookie" in bot.call_args.args[0].text
 
 
 @pytest.mark.asyncio

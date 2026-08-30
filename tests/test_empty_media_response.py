@@ -77,9 +77,10 @@ def test_empty_media_response_maps_to_actionable_error_when_all_fallbacks_fail()
     assert "vaqtincha" in message or "qayta urinib" in message
 
 
-def test_cookie_file_is_passed_to_ytdlp_when_configured(tmp_path: Path) -> None:
+def test_cookie_file_is_loaded_in_memory_without_writing_original(tmp_path: Path) -> None:
     cookie_file = tmp_path / "instagram-cookies.txt"
-    cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    cookie_file.write_text("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\ttest-session\n", encoding="utf-8")
+    original = cookie_file.read_bytes()
     settings = MagicMock()
     settings.max_media_size_bytes = 100 * 1024 * 1024
     settings.instagram_cookies_file = str(cookie_file)
@@ -89,6 +90,8 @@ def test_cookie_file_is_passed_to_ytdlp_when_configured(tmp_path: Path) -> None:
     class FakeYoutubeDL:
         def __init__(self, options):
             captured_options.update(options)
+            from http.cookiejar import CookieJar
+            self.cookiejar = CookieJar()
 
         def __enter__(self):
             return self
@@ -97,9 +100,11 @@ def test_cookie_file_is_passed_to_ytdlp_when_configured(tmp_path: Path) -> None:
             return False
 
         def extract_info(self, url, download=False):
+            assert any(c.name == "sessionid" for c in self.cookiejar)
             return {"id": "x", "url": "https://x/video.mp4", "ext": "mp4"}
 
     with patch("app.downloader.YoutubeDL", FakeYoutubeDL):
         downloader._extract_info("https://www.instagram.com/reel/ABC123/")
 
-    assert captured_options["cookiefile"] == str(cookie_file)
+    assert "cookiefile" not in captured_options
+    assert cookie_file.read_bytes() == original

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import aiofiles
 import httpx
@@ -16,11 +16,16 @@ from yt_dlp.utils import DownloadError
 
 from .config import Settings
 from .errors import (
+    AuthenticationRequired,
     MediaNotFound,
     MediaTooLarge,
     PrivateMedia,
     UnsupportedMedia,
 )
+from .instagram_session import load_instagram_cookies, require_story_session
+from .story_extractor import InstagramStoryMediaIE
+from .validation import STORY_PATH, is_story_url
+from .video import VideoProcessor
 
 
 logger = logging.getLogger(__name__)
@@ -71,6 +76,9 @@ class MediaItem:
     media_type: str
     size: int | None = None
     headers: dict[str, str] = field(default_factory=dict)
+    width: int | None = None
+    height: int | None = None
+    duration: int | None = None
 
 
 @dataclass(slots=True)
@@ -86,6 +94,7 @@ class ResolveResult:
 class InstagramDownloader:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
+        self.video_processor = VideoProcessor(settings)
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
         self._cookie_file = (
             configured_cookie_file.strip()
@@ -149,6 +158,8 @@ class InstagramDownloader:
         return ResolveResult(items=items, partial=partial and len(items) == 1)
 
     def _extract_info(self, source_url: str) -> tuple[dict[str, Any], bool]:
+        if is_story_url(source_url):
+            return self._extract_story(source_url), False
         options = {
             "quiet": True,
             "no_warnings": True,
@@ -193,23 +204,13 @@ class InstagramDownloader:
             # capacity for other users for minutes.
             "socket_timeout": 15,
         }
-        # Cookie authentication is deliberately opt-in. Story URLs are
-        # accepted only from admins by the bot router. Using a real
-        # Instagram account to scrape on behalf of arbitrary bot users risks
-        # that account being flagged and banned by Instagram, and the bot is
-        # scoped to public content only (see validation.py, which rejects
-        # story URLs outright since those need a logged-in session — no
-        # login-free method exists for stories; every working open-source
-        # implementation found requires either a login session or cookies).
-
-        if self._cookie_file:
-            # Instagram can return a 200-status error page instead of media
-            # metadata for a reel that is viewable only to logged-in users.
-            # Router-level authorization prevents regular users from
-            # submitting Story URLs to this shared session.
-            options["cookiefile"] = self._cookie_file
-
         with YoutubeDL(options) as ydl:
+            if self._cookie_file:
+                # cookiefile makes yt-dlp write the jar on close. Separate
+                # in-memory jars avoid concurrent writes and support a
+                # read-only secret mount without altering the original.
+                for cookie in load_instagram_cookies(self._cookie_file):
+                    ydl.cookiejar.set_cookie(cookie)
             try:
                 info = ydl.extract_info(source_url, download=False)
             except DownloadError as exc:
@@ -270,6 +271,68 @@ class InstagramDownloader:
         if not isinstance(info, dict):
             raise MediaNotFound("Media ma’lumotlari topilmadi.")
         return info, False
+
+    def _extract_story(self, source_url: str) -> dict[str, Any]:
+        jar = require_story_session(self._cookie_file)
+        match = STORY_PATH.fullmatch(urlparse(source_url).path)
+        if not match or match.group(1) == "highlights":
+            raise UnsupportedMedia("To‘liq Instagram story havolasini yuboring.")
+        username, story_id = match.groups()
+        try:
+            canonical_url = urlparse(source_url)._replace(scheme="https", netloc="www.instagram.com").geturl()
+            return self._extract_story_ytdlp(canonical_url)
+        except DownloadError:
+            # Independent fallback when Instagram rejects the web client.
+            # Never log cookies or the raw authentication response.
+            logger.info("story_trying_instaloader_fallback")
+        loader = instaloader.Instaloader(quiet=True, max_connection_attempts=1, request_timeout=20)
+        try:
+            session_data = {c.name: c.value for c in jar}
+            session_data.setdefault("csrftoken", "")
+            loader.load_session("cookie-session", session_data)
+            profile = instaloader.Profile.from_username(loader.context, username)
+            entries = []
+            for story in loader.get_stories(userids=[profile.userid]):
+                for story_item in story.get_items():
+                    if story_id and str(story_item.mediaid) != story_id:
+                        continue
+                    url = story_item.video_url if story_item.is_video else story_item.url
+                    if not url:
+                        raise MediaNotFound("Story media fayli topilmadi.")
+                    entries.append(self._instaloader_entry(url, story_item.is_video, len(entries) + 1))
+                    if story_id:
+                        return entries[0]
+            if not entries:
+                raise MediaNotFound("Story topilmadi: muddati tugagan, o‘chirilgan yoki bu hisobga ko‘rinmaydi.")
+            return {"entries": entries}
+        except instaloader.exceptions.LoginRequiredException:
+            raise AuthenticationRequired("Instagram sessiyasi ishlamayapti. Cookie faylini yangilang.") from None
+        except instaloader.exceptions.ConnectionException as error:
+            if "429" in str(error) or "please wait" in str(error).lower():
+                raise UnsupportedMedia("Instagram story so‘rovlarini vaqtincha cheklamoqda. Birozdan keyin qayta urinib ko‘ring.") from None
+            raise AuthenticationRequired("Story sessiyasi tekshirilmadi. Cookie faylini yangilang yoki keyinroq qayta urinib ko‘ring.") from None
+        except instaloader.exceptions.InstaloaderException:
+            raise UnsupportedMedia(
+                "Story olinmadi. Cookie sessiyasi va akkauntga kirish ruxsatini tekshiring; keyinroq qayta urinib ko‘ring."
+            ) from None
+        finally:
+            loader.close()
+
+    def _extract_story_ytdlp(self, source_url: str) -> dict[str, Any]:
+        options = {
+            "quiet": True, "no_warnings": True, "skip_download": True,
+            "noplaylist": True, "getcomments": False, "socket_timeout": 15,
+        }
+        with YoutubeDL(options) as ydl:
+            for cookie in require_story_session(self._cookie_file):
+                ydl.cookiejar.set_cookie(cookie)
+            ydl.add_info_extractor(InstagramStoryMediaIE())
+            info = ydl.extract_info(
+                source_url, download=False, process=False, ie_key=InstagramStoryMediaIE.ie_key(),
+            )
+        if not isinstance(info, dict) or ("entries" in info and not info["entries"]):
+            raise MediaNotFound("Story topilmadi: muddati tugagan yoki bu hisobga ko‘rinmaydi.")
+        return info
 
     def _extract_via_instaloader(self, source_url: str) -> dict[str, Any]:
         """Recovers ALL images/videos of a carousel (sidecar) post by
@@ -423,17 +486,28 @@ class InstagramDownloader:
         return entries[0] if len(entries) == 1 else {"entries": entries}
 
     def _to_media_item(self, entry: dict[str, Any], *, index: int) -> MediaItem:
+        # Use the chosen format's complete metadata, not only its URL.
+        # A high-resolution video-only DASH track must not beat a complete
+        # progressive MP4, otherwise the bot can send a silent/broken file.
         media_url = entry.get("url")
         if not media_url:
-            formats = [item for item in (entry.get("formats") or []) if item.get("url")]
+            formats = [
+                item for item in (entry.get("formats") or [])
+                if item.get("url") and item.get("vcodec") != "none"
+                and not item.get("fragments") and item.get("protocol") not in {"http_dash_segments", "m3u8_native", "m3u8"}
+            ]
             if formats:
-                media_url = max(
+                selected = max(
                     formats,
                     key=lambda item: (
+                        item.get("acodec") != "none",
+                        item.get("ext") == "mp4",
                         int(item.get("height") or 0),
                         float(item.get("tbr") or 0),
                     ),
-                ).get("url")
+                )
+                entry = {**entry, **selected, "http_headers": {**(entry.get("http_headers") or {}), **(selected.get("http_headers") or {})}}
+                media_url = entry["url"]
         if not media_url:
             raise UnsupportedMedia("Media uchun to‘g‘ridan-to‘g‘ri URL topilmadi.")
 
@@ -448,7 +522,7 @@ class InstagramDownloader:
         headers = {
             str(key): str(value)
             for key, value in (entry.get("http_headers") or {}).items()
-            if key.lower() in {"user-agent", "referer", "cookie"}
+            if key.lower() in {"user-agent", "referer"}
         }
         headers.setdefault("User-Agent", self._user_agent())
         return MediaItem(
@@ -481,8 +555,6 @@ class InstagramDownloader:
         for attempt in range(self.settings.retry_attempts + 1):
             try:
                 return await self._download_to_temp_once(item, target)
-            except MediaTooLarge:
-                raise
             except (httpx.HTTPError, TimeoutError) as exc:
                 target.unlink(missing_ok=True)
                 if attempt >= self.settings.retry_attempts:
@@ -494,6 +566,9 @@ class InstagramDownloader:
                     type(exc).__name__,
                 )
                 await asyncio.sleep(2**attempt)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
         raise RuntimeError("fallback download retry loop exited unexpectedly")
 
     async def _download_to_temp_once(self, item: MediaItem, target: Path) -> Path:
@@ -511,6 +586,11 @@ class InstagramDownloader:
         ) as client:
             async with client.stream("GET", item.url) as response:
                 response.raise_for_status()
+                content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+                if content_type in {"text/html", "application/json", "text/plain"}:
+                    raise UnsupportedMedia("Instagram media o‘rniga xato sahifasini qaytardi. Qayta urinib ko‘ring.")
+                if response.headers.get("content-range"):
+                    raise UnsupportedMedia("Instagram faylning faqat bir qismini qaytardi. Qayta urinib ko‘ring.")
                 content_length = response.headers.get("content-length")
                 limit_mb = self.settings.max_media_size_mb
                 if content_length and int(content_length) > self.settings.max_media_size_bytes:
@@ -530,6 +610,10 @@ class InstagramDownloader:
                                 "Telegram bot orqali fayl yuborishning eng yuqori chegarasi shu."
                             )
                         await file.write(chunk)
+                if received == 0:
+                    raise UnsupportedMedia("Instagram bo‘sh media faylini qaytardi. Qayta urinib ko‘ring.")
+                if content_length and not response.headers.get("content-encoding") and received != int(content_length):
+                    raise httpx.RemoteProtocolError("Incomplete media download")
         return target
 
     async def cleanup(self, job_id: str) -> None:

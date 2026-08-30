@@ -5,4 +5,7 @@ __pycache__
 .pytest_cache
 tests
 plan.md
-
+.venv
+*cookies*.txt
+*.cookies
+secrets

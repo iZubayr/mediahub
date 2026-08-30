@@ -6,6 +6,11 @@ from .errors import InvalidInstagramUrl
 
 ALLOWED_HOSTS = {"instagram.com", "www.instagram.com", "instagr.am", "www.instagr.am"}
 URL_PATTERN = re.compile(r"https?://[^\s<>]+", re.IGNORECASE)
+STORY_PATH = re.compile(r"/stories/([A-Za-z0-9._]{1,30})(?:/([0-9]+))?/?")
+
+
+def is_story_url(value: str) -> bool:
+    return urlparse(value).path.startswith("/stories/")
 
 
 def extract_url(text: str) -> str | None:
@@ -35,13 +40,15 @@ def validate_instagram_url(value: str, *, allow_stories: bool = False) -> str:
 
     if parsed.scheme not in {"http", "https"} or host not in ALLOWED_HOSTS:
         raise InvalidInstagramUrl("Faqat Instagram havolalari qo‘llab-quvvatlanadi.")
+    if parsed.username or parsed.password or ":" in parsed.netloc.rsplit("@", 1)[-1]:
+        raise InvalidInstagramUrl("Instagram havolasida login yoki port bo‘lmasligi kerak.")
 
     if not parsed.path or parsed.path == "/":
         raise InvalidInstagramUrl("Media post yoki Reel havolasini yuboring.")
 
     if parsed.path.startswith("/stories/") and not allow_stories:
         raise InvalidInstagramUrl(
-            "Story’lar qo‘llab-quvvatlanmaydi — ular Instagram login talab qiladi. "
+            "Story yuklash faqat adminlar uchun ruxsat etilgan. "
             "Post yoki Reel havolasini yuboring."
         )
 
@@ -50,5 +57,12 @@ def validate_instagram_url(value: str, *, allow_stories: bool = False) -> str:
         supported_prefixes += ("/stories/",)
     if not parsed.path.startswith(supported_prefixes):
         raise InvalidInstagramUrl("Bu Instagram havolasi media postga o‘xshamaydi.")
+
+    if is_story_url(value):
+        match = STORY_PATH.fullmatch(parsed.path)
+        if not match or match.group(1) == "highlights":
+            raise InvalidInstagramUrl("Story havolasi noto‘g‘ri. /stories/username/123456/ ko‘rinishidagi havolani yuboring.")
+    elif not re.fullmatch(r"/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+/?", parsed.path):
+        raise InvalidInstagramUrl("Post yoki Reel havolasi to‘liq emas.")
 
     return value.strip()

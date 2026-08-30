@@ -255,6 +255,16 @@ Keyin:
 
 ## 8. Ehtimoliy xatolar
 
+- Video yuborish uchun `ffmpeg` va `ffprobe` serverda o‘rnatilgan bo‘lishi
+  kerak. `ffmpeg -version` va `ffprobe -version` bilan tekshiring; PATH’da
+  bo‘lmasa `.env` da `FFMPEG_BINARY` va `FFPROBE_BINARY` ni to‘liq yo‘lga
+  sozlang. `VIDEO_PROCESSING_TIMEOUT_SECONDS=180` — tayyorlash vaqt limiti.
+- Story uchun Netscape cookie faylini serverning maxfiy katalogiga joylang,
+  `.env` da `INSTAGRAM_COOKIES_FILE` ni o‘sha serverdagi yo‘lga sozlang.
+  Mahalliy Windows yo‘li serverda ishlamaydi. Cookie faylini Git’ga qo‘shmang.
+  Admin `/story` bilan fayl/sessiya holatini tekshirishi mumkin. Cookie
+  yangilanganda uni keyingi so‘rov avtomatik qayta o‘qiydi.
+
 - `RuntimeError: DATABASE_URL is not configured` — `.env` fayli topilmayapti
   yoki bo'sh; working directory to'g'riligini tekshiring.
 - `too many connections` (Supabase xatosi) — pooler manzilidan
@@ -262,8 +272,8 @@ Keyin:
   `WORKER_CONCURRENCY`ni kamaytiring.
 - `ModuleNotFoundError` — `.venv` faollashtirilmagan yoki
   `pip install -r requirements.txt` bajarilmagan.
-- `You need to log in` — story yoki private kontent login talab qilmoqda,
-  bu kutilgan xatti-harakat.
+- `You need to log in` — cookie muddati tugagan yoki hisobga kontent
+  ko‘rinmayapti. Cookie faylini yangilang va hisobning kirish ruxsatini tekshiring.
 - Worker ishlamayapti — Service loglarini va Supabase bazasidagi
   `mediahub_jobs` jadvalini tekshiring (`SELECT * FROM mediahub_jobs;`).
 

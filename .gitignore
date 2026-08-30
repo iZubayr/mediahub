@@ -7,5 +7,7 @@ __pycache__/
 .ruff_cache/
 mediahub.db
 /tmp/mediahub/
+artifacts/
 cookies*.txt
 *.cookies
+nanohomezubayr.secretsmediahub-instagram-cookies.txt

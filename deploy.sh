@@ -45,6 +45,21 @@ if ! .venv/bin/python -m pip install -q --pre -r requirements.txt; then
 fi
 echo "Dependencies installed OK"
 
+echo "== Checking video tools =="
+if ! .venv/bin/python - <<'PY'
+import subprocess
+from app.config import Settings
+s = Settings()
+for binary in (s.ffmpeg_binary, s.ffprobe_binary):
+    try:
+        subprocess.run([binary, '-version'], check=True, timeout=10, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit('FATAL: FFmpeg/ffprobe unavailable. Install them or configure FFMPEG_BINARY and FFPROBE_BINARY.')
+PY
+then
+    exit 1
+fi
+
 echo "== Checking Instagram browser impersonation support =="
 # yt-dlp's Instagram extractor relies on curl_cffi for browser/TLS
 # impersonation. `pip install yt-dlp` alone does not install it, which causes

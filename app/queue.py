@@ -86,6 +86,14 @@ class DownloadQueue:
                 "DELETE FROM mediahub_jobs WHERE job_id = $1", job.job_id
             )
 
+    async def touch(self, job: DownloadJob) -> None:
+        """Long downloads/transcodes are alive, not abandoned jobs."""
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE mediahub_jobs SET claimed_at = now() "
+                "WHERE job_id = $1 AND status = 'processing'", job.job_id,
+            )
+
     async def recover_stuck(self) -> int:
         """Requeue jobs that have been stuck in 'processing' too long, e.g.
         because the worker process was killed or restarted mid-job."""
