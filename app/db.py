@@ -28,11 +28,16 @@ def _query_summary(query: str) -> tuple[str, str, str]:
     return query_id, operation_name, statement
 
 
-def _log_query(record, slow_query_ms: float) -> None:
+def _log_query(record, slow_query_ms: float, *, log_all: bool = False) -> None:
     query_id, operation, statement = _query_summary(record.query)
     elapsed_ms = record.elapsed * 1000
     error = type(record.exception).__name__ if record.exception is not None else "none"
-    level = logging.WARNING if record.exception is not None or elapsed_ms >= slow_query_ms else logging.INFO
+    if record.exception is not None or elapsed_ms >= slow_query_ms:
+        level = logging.WARNING
+    elif log_all:
+        level = logging.INFO
+    else:
+        level = logging.DEBUG
     logger.log(
         level,
         "database_query query_id=%s operation=%s elapsed_ms=%.1f error=%s statement=%r",
@@ -46,7 +51,13 @@ def _log_query(record, slow_query_ms: float) -> None:
 
 def _connection_initializer(settings: Settings):
     async def initialize(conn: asyncpg.Connection) -> None:
-        conn.add_query_logger(lambda record: _log_query(record, settings.database_slow_query_ms))
+        conn.add_query_logger(
+            lambda record: _log_query(
+                record,
+                settings.database_slow_query_ms,
+                log_all=settings.database_query_log_all,
+            )
+        )
 
     return initialize
 

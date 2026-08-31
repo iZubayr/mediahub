@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     database_pool_min_size: int = Field(default=2, ge=1, le=20, alias="DATABASE_POOL_MIN_SIZE")
     database_pool_wait_log_ms: float = Field(default=25, ge=0, alias="DATABASE_POOL_WAIT_LOG_MS")
     database_slow_query_ms: float = Field(default=250, ge=0, alias="DATABASE_SLOW_QUERY_MS")
+    # Full query timing is useful during a short profiling window, but idle
+    # polling alone can otherwise produce hundreds of thousands of INFO lines
+    # per day. Slow and failed queries are always logged regardless.
+    database_query_log_all: bool = Field(default=False, alias="DATABASE_QUERY_LOG_ALL")
     # How long a worker sleeps between polls when the queue is empty. Since
     # Postgres has no native BRPOPLPUSH-style blocking pop, workers poll on
     # an interval instead of blocking on Redis.

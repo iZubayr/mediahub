@@ -287,8 +287,10 @@ ulanishlarni har 5 daqiqada avtomatik yangilaydi
 (`max_inactive_connection_lifetime=300`), chunki Supabase pooler orqali
 uzoq vaqt ishlatilmagan ulanish jim uzilib qolishi mumkin.
 
-Har bir asyncpg query argumentlarsiz `database_query ... elapsed_ms` sifatida
-loglanadi. Pool kutishi `database_pool_acquire`, barcha connection bandligi
+Sekin yoki xatoli asyncpg query argumentlarsiz `database_query ... elapsed_ms`
+sifatida loglanadi. Qisqa profiling paytida barcha query vaqtini ko‘rish uchun
+`DATABASE_QUERY_LOG_ALL=true` qo‘yish mumkin; diskni to‘ldirmasligi uchun keyin
+yana `false` qiling. Pool kutishi `database_pool_acquire`, barcha connection bandligi
 `database_pool_saturated`, media/update slotlari band paytda yangi ish kelishi
 `work_queued_while_saturated` bilan ko‘rinadi. `/health` worker slotlari va
 pool’ning `size/idle/max_size` qiymatlarini ham qaytaradi.

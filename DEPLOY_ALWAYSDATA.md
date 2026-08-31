@@ -210,7 +210,7 @@ Service logida `/start` update ID’si yoki media job ID’si bo‘yicha qarang:
 | `stream_upload_completed elapsed_ms` | Bitta faylning manbadan o‘qilishi va Telegram tasdig‘igacha |
 | `user_tracking_completed elapsed_ms` | Foydalanuvchini qayd etish yoki RAM cache’dan tekshirish |
 | `job_admission_completed checks_ms/status_ms/admission_ms` | Limit tekshiruvlari, Telegram status xabari va atomik navbatga qabul |
-| `database_query query_id/operation/elapsed_ms` | Argumentlarni chiqarmasdan har bir asyncpg query vaqti |
+| `database_query query_id/operation/elapsed_ms` | Argumentlarsiz sekin/xatoli query; barcha query uchun vaqtincha `DATABASE_QUERY_LOG_ALL=true` |
 | `database_pool_acquire wait_ms` | Connection pool ichidagi ko‘rinmas kutish |
 | `database_pool_saturated` | Pool’ning barcha connection’lari band bo‘lgan payt |
 | `work_queued_while_saturated` | Media yoki update worker slotlarining hammasi band paytda yangi ish kelishi |

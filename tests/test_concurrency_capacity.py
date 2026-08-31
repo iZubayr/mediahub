@@ -123,11 +123,23 @@ def test_query_timing_never_logs_arguments(caplog) -> None:
     )
 
     with caplog.at_level(logging.INFO, logger="app.db"):
-        db._log_query(record, slow_query_ms=250)
+        db._log_query(record, slow_query_ms=250, log_all=True)
 
     assert "database_query query_id=" in caplog.text
     assert "elapsed_ms=12.0" in caplog.text
     assert secret_argument not in caplog.text
+
+
+def test_fast_query_is_debug_by_default_but_slow_query_is_warning(caplog) -> None:
+    fast = SimpleNamespace(query="SELECT 1", args=(), elapsed=0.012, exception=None)
+    slow = SimpleNamespace(query="SELECT 1", args=(), elapsed=0.300, exception=None)
+
+    with caplog.at_level(logging.INFO, logger="app.db"):
+        db._log_query(fast, slow_query_ms=250)
+        db._log_query(slow, slow_query_ms=250)
+
+    assert caplog.text.count("database_query query_id=") == 1
+    assert "elapsed_ms=300.0" in caplog.text
 
 
 @pytest.mark.asyncio
