@@ -1,9 +1,12 @@
 import asyncio
 import logging
+from contextlib import suppress
+from time import perf_counter
 
 import asyncpg
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BotCommand,
@@ -27,9 +30,9 @@ from .limits import RateLimiter
 from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_int
-from .texts import get_text
+from .texts import TEXT_DEFS_BY_KEY, get_text
 from .ui_constants import ADMIN_PANEL_BUTTON_TEXT
-from .users import upsert_user
+from .users import UserTracker, upsert_user
 from .validation import extract_urls, is_story_url, validate_instagram_url
 from .worker_state import WorkerActivityTracker
 
@@ -98,6 +101,7 @@ def create_dispatcher(
 
     queue = DownloadQueue(pool, settings)
     limiter = RateLimiter(pool, settings)
+    user_tracker = UserTracker(pool, persist=lambda *args: upsert_user(*args))
 
     # Admin router is included first: /broadcast's text-capture handler must
     # see the admin's next message before the generic link_handler below
@@ -109,9 +113,13 @@ def create_dispatcher(
     @router.message.middleware()
     async def track_user(handler, message: Message, data):
         if message.from_user is not None and message.chat.type == ChatType.PRIVATE:
-            await upsert_user(
-                pool, message.from_user.id, message.from_user.username, message.from_user.first_name
+            tracking_started = perf_counter()
+            await user_tracker.track(
+                message.from_user.id, message.from_user.username, message.from_user.first_name
             )
+            update = data.get("event_update")
+            logger.info("user_tracking_completed update_id=%s elapsed_ms=%.0f",
+                        getattr(update, "update_id", None), (perf_counter() - tracking_started) * 1000)
         return await handler(message, data)
 
     @router.callback_query(F.data == "force_sub_check")
@@ -220,11 +228,13 @@ def create_dispatcher(
         user_id = message.from_user.id
 
         try:
+            checks_started = perf_counter()
             allowed_per_minute, allowed_per_day, queued_text = await asyncio.gather(
                 limiter.allow_request(user_id),
                 limiter.allow_daily_download(user_id),
                 get_text(pool, "queued"),
             )
+            checks_ms = (perf_counter() - checks_started) * 1000
             if not allowed_per_minute:
                 if allowed_per_day:
                     # The daily counter was incremented in parallel above,
@@ -242,7 +252,9 @@ def create_dispatcher(
             await message.answer(await get_text(pool, "server_busy"))
             return
 
+        status_started = perf_counter()
         status_message = await message.answer(queued_text)
+        status_ms = (perf_counter() - status_started) * 1000
         job = DownloadJob.create(
             user_id=user_id,
             chat_id=message.chat.id,
@@ -251,25 +263,40 @@ def create_dispatcher(
         )
 
         try:
-            has_slot = await limiter.acquire_job_slot(user_id, job.job_id)
+            admission_started = perf_counter()
+            has_slot = await queue.enqueue_with_slot(job)
+            logger.info("job_admission_completed job_id=%s accepted=%s checks_ms=%.0f status_ms=%.0f admission_ms=%.0f",
+                        job.job_id, has_slot, checks_ms, status_ms,
+                        (perf_counter() - admission_started) * 1000)
             if not has_slot:
                 await status_message.edit_text(await get_text(pool, "too_many_active"))
                 return
 
-            # Persist BEFORE starting any work. An in-memory fast path loses
-            # the status message/job permanently if the host sends SIGKILL.
-            await queue.enqueue(job)
+            # Atomic admission persists the slot AND queue row before wakeup.
             if activity_tracker is not None:
                 activity_tracker.notify_queued()
         except QueueFull:
-            await limiter.release_job_slot(user_id, job.job_id)
             await status_message.edit_text(await get_text(pool, "queue_full"))
+        except (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError) as error:
+            # OSError includes ConnectionError/TimeoutError. The database may
+            # have committed before its response was lost, so keep its slot
+            # and job intact and avoid prompting an immediate duplicate request.
+            logger.warning("enqueue_outcome_uncertain job_id=%s error=%s", job.job_id, type(error).__name__)
+            try:
+                uncertain_text = await get_text(pool, "enqueue_uncertain")
+            except Exception:
+                # A cache refresh can fail during the same database outage.
+                # Still explain uncertainty instead of escalating to a retry prompt.
+                uncertain_text = TEXT_DEFS_BY_KEY["enqueue_uncertain"].default
+            # A worker can finish and delete progress before this edit runs.
+            # That must not turn a delivered video into a failed webhook update.
+            with suppress(TelegramAPIError):
+                await status_message.edit_text(uncertain_text)
         except asyncpg.PostgresError:
-            await limiter.release_job_slot(user_id, job.job_id)
+            # A definite database error rolls back both admission writes.
             logger.exception("enqueue_db_error job_id=%s", job.job_id)
             await status_message.edit_text(await get_text(pool, "server_busy_enqueue"))
         except Exception:
-            await limiter.release_job_slot(user_id, job.job_id)
             logger.exception("enqueue_error job_id=%s", job.job_id)
             await status_message.edit_text(await get_text(pool, "unexpected_error"))
 

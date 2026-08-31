@@ -46,7 +46,6 @@ def _patch_common(monkeypatch):
     monkeypatch.setattr("app.bot.upsert_user", AsyncMock(return_value=None))
     monkeypatch.setattr("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True))
     monkeypatch.setattr("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True))
-    monkeypatch.setattr("app.limits.RateLimiter.acquire_job_slot", AsyncMock(return_value=True))
 
 
 @pytest.mark.asyncio
@@ -60,8 +59,8 @@ async def test_multiple_links_in_one_message_are_all_enqueued(monkeypatch) -> No
     class FakePool:
         pass
 
-    enqueue_mock = AsyncMock()
-    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue_mock)
+    enqueue_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue_mock)
 
     dispatcher = create_dispatcher(settings, FakePool())  # no activity_tracker -> always queues
     bot = _make_bot()
@@ -91,8 +90,8 @@ async def test_single_link_still_works_as_before(monkeypatch) -> None:
     class FakePool:
         pass
 
-    enqueue_mock = AsyncMock()
-    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue_mock)
+    enqueue_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue_mock)
 
     dispatcher = create_dispatcher(settings, FakePool())
     bot = _make_bot()
@@ -114,8 +113,8 @@ async def test_story_link_is_enqueued_for_an_admin_only(monkeypatch, tmp_path) -
     class FakePool:
         pass
 
-    enqueue_mock = AsyncMock()
-    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue_mock)
+    enqueue_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue_mock)
     dispatcher = create_dispatcher(settings, FakePool())
     bot = _make_bot()
     story_url = "https://www.instagram.com/stories/someone/123456/"
@@ -134,8 +133,8 @@ async def test_story_link_remains_rejected_for_a_regular_user(monkeypatch) -> No
     class FakePool:
         pass
 
-    enqueue_mock = AsyncMock()
-    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue_mock)
+    enqueue_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue_mock)
     dispatcher = create_dispatcher(settings, FakePool())
     bot = _make_bot()
     update = Update(
@@ -152,9 +151,9 @@ async def test_story_link_remains_rejected_for_a_regular_user(monkeypatch) -> No
 @pytest.mark.asyncio
 async def test_admin_without_cookie_is_rejected_before_limits_and_queue(monkeypatch):
     settings = _settings(monkeypatch, ADMIN_IDS="555")
-    enqueue = AsyncMock()
+    enqueue = AsyncMock(return_value=True)
     allow_request = AsyncMock()
-    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue)
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)
     monkeypatch.setattr("app.limits.RateLimiter.allow_request", allow_request)
     dispatcher = create_dispatcher(settings, MagicMock())
     bot = _make_bot()
@@ -171,8 +170,8 @@ async def test_mixed_valid_and_invalid_links_processes_only_valid_ones(monkeypat
     class FakePool:
         pass
 
-    enqueue_mock = AsyncMock()
-    monkeypatch.setattr("app.queue.DownloadQueue.enqueue", enqueue_mock)
+    enqueue_mock = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue_mock)
 
     dispatcher = create_dispatcher(settings, FakePool())
     bot = _make_bot()

@@ -58,7 +58,7 @@ Serverda `.env`ni ochib quyidagi kalitlarni yangilang, ikkinchi nusxa qo‘shman
 
 ```env
 PUBLIC_BASE_URL=https://zubayr.alwaysdata.net
-WEBHOOK_PATH=/telegram/webhook
+WEBHOOK_PATH=/replace-with-your-random-webhook-path
 WEBHOOK_HOST=::
 WEBHOOK_PORT=8300
 WEBHOOK_MAX_CONNECTIONS=2
@@ -203,6 +203,31 @@ Service logida `/start` update ID’si yoki media job ID’si bo‘yicha qarang:
 | `job_claimed queue_wait_ms` | Media job’ining navbatda kutishi |
 | `media_resolved elapsed_ms` | Instagram’dan media manzilini aniqlash |
 | `stream_upload_completed elapsed_ms` | Bitta faylning manbadan o‘qilishi va Telegram tasdig‘igacha |
+| `user_tracking_completed elapsed_ms` | Foydalanuvchini qayd etish yoki RAM cache’dan tekshirish |
+| `job_admission_completed checks_ms/status_ms/admission_ms` | Limit tekshiruvlari, Telegram status xabari va atomik navbatga qabul |
+
+`queue_wait_ms` transaction boshlanishida yozilgan `received_at`/`created_at`
+vaqtlarini ham qamrab olishi mumkin. Uni boshqa bosqichlar vaqtiga qo‘shib
+yubormang: navbat commit’i va claim vaqti bir-birini qisman qoplaydi.
+
+### Cache va navbat tezligi
+
+- Matn va runtime sozlamalari 60 soniyaga RAM’da saqlanadi. Bir vaqtning
+  o‘zida kelgan yangilashlar bitta SELECT’dan foydalanadi; admin o‘zgarishi
+  cache’ni bekor qiladi, eski parallel SELECT yangi qiymatni bosib ketmaydi.
+- O‘zgarmagan foydalanuvchi profili 60 soniya ichida qayta yozilmaydi.
+  Birinchi murojaat va username/ism o‘zgarishi darhol saqlanadi. Shuning
+  uchun `last_seen_at` aniqligi shu oynada 60 soniyagacha bo‘ladi. Cache
+  2048 foydalanuvchi bilan cheklangan; muvaffaqiyatsiz yozuv keshlanmaydi.
+- Faol joy va download navbati bitta PostgreSQL funksiyasida atomik
+  yoziladi. Worker faqat muvaffaqiyatli commit’dan so‘ng uyg‘otiladi.
+  Javobi yo‘qolgan amal ko‘r-ko‘rona takrorlanmaydi va uning joyi
+  o‘chirilmaydi; bu dublikat yoki yarim saqlangan ishlarning oldini oladi.
+  Funksiya faqat uni yaratgan baza roli uchun ochiq; hostingning default
+  PUBLIC/API ruxsatlari aynan shu funksiyadan olib tashlanadi.
+- Rate-limit hisoblagichlari va kanalga a’zolik qarorlari keshlanmaydi.
+  Bu cache’lar video baytlarini disk/RAM’da saqlamaydi, alohida Redis
+  serverini ham talab qilmaydi.
 
 `database_ms` doim yuqori bo‘lsa, Supabase hududi va pool bandligini
 tekshiring. Bazani ko‘chirishdan oldin backup va migratsiya rejasi kerak;

@@ -1,0 +1,535 @@
+"""Atomic admission contracts and isolated, opt-in real PostgreSQL tests.
+
+TEST_DATABASE_URL must explicitly name a local mediahub_test database. These
+tests never read DATABASE_URL/.env, and only drop their own random test schema.
+ACL tests also create random NOLOGIN roles in a rollback-only transaction;
+the test connection needs CREATEROLE/SET ROLE permission (CI uses postgres).
+"""
+
+import asyncio
+from dataclasses import dataclass, replace
+import os
+from unittest.mock import AsyncMock, MagicMock
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import asyncpg
+import pytest
+import pytest_asyncio
+
+from app.config import Settings
+from app.db import DOWNLOAD_ADMISSION_LOCK_KEY, DOWNLOAD_ADMISSION_LOCK_NAMESPACE, SCHEMA
+from app.errors import QueueFull
+from app.models import DownloadJob
+from app.queue import DownloadQueue
+
+
+ADMISSION_SIGNATURE = "mediahub_enqueue_download(uuid,bigint,bigint,bigint,text,integer,integer)"
+
+
+def quoted_identifier(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+def make_job(user_id: int = 1) -> DownloadJob:
+    return DownloadJob.create(
+        user_id=user_id, chat_id=user_id, status_message_id=10,
+        source_url="https://www.instagram.com/reel/EXAMPLE/",
+    )
+
+
+def mock_queue(monkeypatch, row=None, error=None):
+    conn = MagicMock(fetchrow=AsyncMock(return_value=row, side_effect=error), execute=AsyncMock())
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    settings = Settings(_env_file=None, MAX_ACTIVE_JOBS_PER_USER=2, MAX_QUEUE_SIZE=25)
+
+    async def get_limit(_pool, key, _settings):
+        return getattr(settings, key)
+
+    monkeypatch.setattr("app.queue.get_int", get_limit)
+    return DownloadQueue(pool, settings), conn
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome,expected", [("accepted", True), ("active_limit", False), ("queue_full", QueueFull)])
+async def test_atomic_admission_binds_fields_and_uses_one_database_call(monkeypatch, outcome, expected):
+    queue, conn = mock_queue(monkeypatch, {"outcome": outcome, "queue_size": 3})
+    job = replace(make_job(), source_url="https://www.instagram.com/reel/EXAMPLE/?label='quoted'")
+    if expected is QueueFull:
+        with pytest.raises(QueueFull):
+            await queue.enqueue_with_slot(job)
+    else:
+        assert await queue.enqueue_with_slot(job) is expected
+    conn.fetchrow.assert_awaited_once()
+    query, *arguments = conn.fetchrow.call_args.args
+    assert job.source_url not in query
+    assert arguments == [job.job_id, job.user_id, job.chat_id, job.status_message_id, job.source_url, 2, 25]
+    conn.transaction.assert_not_called()
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [None, {"outcome": "unexpected", "queue_size": 1}, {"outcome": None}])
+async def test_atomic_admission_rejects_unknown_database_outcome(monkeypatch, row):
+    queue, conn = mock_queue(monkeypatch, row)
+    with pytest.raises(RuntimeError, match="Unexpected database download-admission outcome"):
+        await queue.enqueue_with_slot(make_job())
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_admission_is_not_retried_or_compensated(monkeypatch):
+    queue, conn = mock_queue(monkeypatch, error=asyncpg.ConnectionDoesNotExistError("Response lost"))
+    with pytest.raises(asyncpg.ConnectionDoesNotExistError):
+        await queue.enqueue_with_slot(make_job())
+    conn.fetchrow.assert_awaited_once()
+    conn.execute.assert_not_awaited()
+
+
+def validated_test_dsn() -> str | None:
+    dsn = os.environ.get("TEST_DATABASE_URL")
+    if not dsn:
+        return None
+    try:
+        parsed = urlsplit(dsn)
+        valid = (
+            parsed.scheme in {"postgres", "postgresql"}
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            and parsed.path == "/mediahub_test"
+            and not parsed.query and not parsed.fragment
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        pytest.fail("TEST_DATABASE_URL must explicitly target a loopback mediahub_test database without URL options; value withheld.")
+    return dsn
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://user:private-password@db.example.com/mediahub_test",
+    "postgresql://user:private-password@127.0.0.1/production",
+    "postgresql://user:private-password@127.0.0.1/mediahub_test?host=db.example.com",
+    "not-a-database-url",
+])
+def test_integration_database_guard_rejects_non_test_targets(monkeypatch, dsn):
+    monkeypatch.setenv("TEST_DATABASE_URL", dsn)
+    with pytest.raises(pytest.fail.Exception) as error:
+        validated_test_dsn()
+    assert "private-password" not in str(error.value)
+
+
+@dataclass
+class AdmissionDatabase:
+    pool: asyncpg.Pool
+    control: asyncpg.Connection
+
+    def queue(self, *, active_limit: int = 2, queue_limit: int = 25) -> DownloadQueue:
+        return DownloadQueue(self.pool, Settings(
+            _env_file=None, DATABASE_URL="", TELEGRAM_BOT_TOKEN="",
+            MAX_ACTIVE_JOBS_PER_USER=active_limit, MAX_QUEUE_SIZE=queue_limit,
+        ))
+
+    async def rows(self):
+        async with self.pool.acquire() as conn:
+            jobs = await conn.fetch("SELECT job_id, user_id, status FROM mediahub_jobs ORDER BY job_id")
+            slots = await conn.fetch("SELECT job_id, user_id FROM mediahub_active_jobs ORDER BY job_id")
+        return [dict(row) for row in jobs], [dict(row) for row in slots]
+
+    async def assert_consistent(self, expected: int):
+        jobs, slots = await self.rows()
+        assert len(jobs) == len(slots) == expected
+        assert {(row["job_id"], row["user_id"]) for row in jobs} == {
+            (row["job_id"], row["user_id"]) for row in slots
+        }
+
+
+@pytest_asyncio.fixture
+async def admission_db():
+    dsn = validated_test_dsn()
+    if dsn is None:
+        pytest.skip("Set TEST_DATABASE_URL to an isolated local mediahub_test PostgreSQL database")
+    control = await asyncpg.connect(dsn, command_timeout=10, statement_cache_size=0)
+    pool = None
+    schema = "mediahub_admission_test_" + uuid4().hex
+    created = False
+    try:
+        if await control.fetchval("SELECT current_database()") != "mediahub_test":
+            pytest.fail("Connected database is not mediahub_test; refusing schema changes.")
+        await control.execute(f'CREATE SCHEMA "{schema}"')
+        created = True
+        pool = await asyncpg.create_pool(
+            dsn, min_size=1, max_size=16, command_timeout=10, statement_cache_size=0,
+            server_settings={"search_path": f'"{schema}", pg_catalog', "application_name": "mediahub-atomic-tests"},
+        )
+        async with pool.acquire() as conn:
+            await conn.execute(SCHEMA)
+        yield AdmissionDatabase(pool, control)
+    finally:
+        if pool is not None:
+            try:
+                await asyncio.wait_for(pool.close(), timeout=10)
+            except TimeoutError:
+                pool.terminate()
+        try:
+            if created:
+                # schema is generated above, not read from any input/setting.
+                assert schema.startswith("mediahub_admission_test_") and len(schema) == 56
+                await control.execute(f'DROP SCHEMA "{schema}" CASCADE')
+        finally:
+            await control.close()
+
+
+@dataclass
+class AdmissionAclDatabase:
+    conn: asyncpg.Connection
+    schema: str
+    api_role: str
+    delegated_role: str
+
+    @property
+    def function_sql(self) -> str:
+        return f"{quoted_identifier(self.schema)}.{ADMISSION_SIGNATURE}"
+
+
+@pytest_asyncio.fixture
+async def admission_acl_db(admission_db):
+    # Keep all role/default-ACL changes on this one connection and roll back
+    # unconditionally. No DROP OWNED/DROP ROLE can touch pre-existing objects.
+    async with admission_db.pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            schema = await conn.fetchval("SELECT current_schema()")
+            role_prefix = "mediahub_acl_test_" + uuid4().hex
+            # A quote in an actual role name verifies identifier escaping.
+            api_role = role_prefix + '_api"role'
+            delegated_role = role_prefix + "_delegate"
+            for role in (api_role, delegated_role):
+                await conn.execute(
+                    f"CREATE ROLE {quoted_identifier(role)} NOLOGIN NOSUPERUSER "
+                    "NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS"
+                )
+            yield AdmissionAclDatabase(conn, schema, api_role, delegated_role)
+        finally:
+            await transaction.rollback()
+
+
+async def assert_admission_owner_only(conn):
+    function = await conn.fetchrow("""
+        SELECT oid, proowner, prosecdef FROM pg_catalog.pg_proc
+        WHERE oid = pg_catalog.to_regprocedure($1)
+    """, ADMISSION_SIGNATURE)
+    assert function is not None
+    assert function["prosecdef"] is False
+    acl = await conn.fetch("""
+        SELECT acl.grantee, acl.privilege_type
+        FROM pg_catalog.pg_proc AS p
+        CROSS JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))
+        ) AS acl
+        WHERE p.oid = $1
+    """, function["oid"])
+    assert {(row["grantee"], row["privilege_type"]) for row in acl} == {
+        (function["proowner"], "EXECUTE")
+    }
+    assert await conn.fetchval(
+        "SELECT pg_catalog.has_function_privilege($1::oid, $2::oid, 'EXECUTE')",
+        function["proowner"], function["oid"],
+    ) is True
+    assert await conn.fetchval(
+        "SELECT pg_catalog.has_function_privilege('public', $1::oid, 'EXECUTE')",
+        function["oid"],
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_postgres_admission_is_invoker_and_owner_only_by_default(admission_db):
+    async with admission_db.pool.acquire() as conn:
+        await assert_admission_owner_only(conn)
+    assert await admission_db.queue().enqueue_with_slot(make_job())
+    await admission_db.assert_consistent(1)
+
+
+@pytest.mark.asyncio
+async def test_postgres_admission_denies_api_role_even_with_table_access(admission_acl_db):
+    db = admission_acl_db
+    await db.conn.execute(
+        f"GRANT USAGE ON SCHEMA {quoted_identifier(db.schema)} TO {quoted_identifier(db.api_role)}"
+    )
+    await db.conn.execute(
+        "GRANT SELECT, INSERT ON mediahub_jobs, mediahub_active_jobs "
+        f"TO {quoted_identifier(db.api_role)}"
+    )
+    job = make_job()
+    with pytest.raises(asyncpg.InsufficientPrivilegeError, match="function mediahub_enqueue_download"):
+        # The savepoint restores the role after the expected permission error.
+        async with db.conn.transaction():
+            await db.conn.execute(f"SET LOCAL ROLE {quoted_identifier(db.api_role)}")
+            assert await db.conn.fetchval("SELECT current_user") == db.api_role
+            assert await db.conn.fetchval("SELECT count(*) FROM mediahub_jobs") == 0
+            # Table access really is available; the failing function call below
+            # is blocked by EXECUTE, not by an unrelated table permission.
+            await db.conn.execute(
+                "INSERT INTO mediahub_active_jobs (user_id, job_id) VALUES ($1, $2)",
+                job.user_id, job.job_id,
+            )
+            await db.conn.fetchrow(
+                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
+                job.job_id, job.user_id, job.chat_id, job.status_message_id, job.source_url, 100, 100,
+            )
+    assert await db.conn.fetchval("SELECT count(*) FROM mediahub_active_jobs") == 0
+    assert await db.conn.fetchval("SELECT count(*) FROM mediahub_jobs") == 0
+
+
+@pytest.mark.asyncio
+async def test_postgres_schema_strips_default_api_grants_without_collateral_changes(admission_acl_db):
+    db = admission_acl_db
+    schema_sql = quoted_identifier(db.schema)
+    api_role_sql = quoted_identifier(db.api_role)
+    await db.conn.execute(
+        f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema_sql} GRANT EXECUTE ON FUNCTIONS TO {api_role_sql}"
+    )
+    # A fresh function must be secured even when the database grants API roles
+    # EXECUTE by default. CREATE OR REPLACE alone preserves an existing ACL.
+    await db.conn.execute(f"DROP FUNCTION {db.function_sql}")
+    await db.conn.execute("""
+        CREATE FUNCTION mediahub_enqueue_download(integer) RETURNS integer
+        LANGUAGE sql AS 'SELECT $1'
+    """)
+    other_schema = "mediahub_acl_scope_" + uuid4().hex
+    other_signature = f"{quoted_identifier(other_schema)}.{ADMISSION_SIGNATURE}"
+    await db.conn.execute(f"CREATE SCHEMA {quoted_identifier(other_schema)}")
+    await db.conn.execute(
+        f"CREATE FUNCTION {other_signature} RETURNS integer LANGUAGE sql AS 'SELECT 1'"
+    )
+    await db.conn.execute(f"GRANT EXECUTE ON FUNCTION {other_signature} TO {api_role_sql}")
+    await db.conn.execute(f"GRANT SELECT ON mediahub_jobs TO {api_role_sql}")
+    overload_signature = "mediahub_enqueue_download(integer)"
+    overload_acl = await db.conn.fetchval(
+        "SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)",
+        overload_signature,
+    )
+    other_function_acl = await db.conn.fetchval(
+        "SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)",
+        other_signature,
+    )
+    table_acl = await db.conn.fetchval(
+        "SELECT relacl::text FROM pg_catalog.pg_class WHERE oid = 'mediahub_jobs'::regclass"
+    )
+    default_acl = await db.conn.fetch(
+        "SELECT defaclrole, defaclobjtype, defaclacl::text FROM pg_catalog.pg_default_acl "
+        "WHERE defaclnamespace = $1::regnamespace ORDER BY defaclrole, defaclobjtype", db.schema,
+    )
+
+    await db.conn.execute(SCHEMA)
+
+    await assert_admission_owner_only(db.conn)
+    assert await db.conn.fetchval(
+        "SELECT pg_catalog.has_function_privilege($1::name, $2::text, 'EXECUTE')",
+        db.api_role, ADMISSION_SIGNATURE,
+    ) is False
+    assert await db.conn.fetchval(
+        "SELECT pg_catalog.has_function_privilege($1::name, $2::text, 'EXECUTE')",
+        db.api_role, overload_signature,
+    ) is True
+    assert await db.conn.fetchval(
+        "SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)",
+        overload_signature,
+    ) == overload_acl
+    assert await db.conn.fetchval(
+        "SELECT proacl::text FROM pg_catalog.pg_proc WHERE oid = pg_catalog.to_regprocedure($1)",
+        other_signature,
+    ) == other_function_acl
+    assert await db.conn.fetchval(
+        "SELECT relacl::text FROM pg_catalog.pg_class WHERE oid = 'mediahub_jobs'::regclass"
+    ) == table_acl
+    assert await db.conn.fetch(
+        "SELECT defaclrole, defaclobjtype, defaclacl::text FROM pg_catalog.pg_default_acl "
+        "WHERE defaclnamespace = $1::regnamespace ORDER BY defaclrole, defaclobjtype", db.schema,
+    ) == default_acl
+
+
+@pytest.mark.asyncio
+async def test_postgres_schema_strips_explicit_and_delegated_execute_grants(admission_acl_db):
+    db = admission_acl_db
+    api_role_sql = quoted_identifier(db.api_role)
+    delegated_role_sql = quoted_identifier(db.delegated_role)
+    await db.conn.execute(
+        f"GRANT USAGE ON SCHEMA {quoted_identifier(db.schema)} TO {api_role_sql}, {delegated_role_sql}"
+    )
+    await db.conn.execute(f"GRANT EXECUTE ON FUNCTION {db.function_sql} TO {api_role_sql} WITH GRANT OPTION")
+    async with db.conn.transaction():
+        await db.conn.execute(f"SET LOCAL ROLE {api_role_sql}")
+        await db.conn.execute(f"GRANT EXECUTE ON FUNCTION {db.function_sql} TO {delegated_role_sql}")
+        await db.conn.execute("RESET ROLE")
+    for role in (db.api_role, db.delegated_role):
+        assert await db.conn.fetchval(
+            "SELECT pg_catalog.has_function_privilege($1::name, $2::text, 'EXECUTE')",
+            role, ADMISSION_SIGNATURE,
+        ) is True
+
+    await db.conn.execute(SCHEMA)
+
+    await assert_admission_owner_only(db.conn)
+    for role in (db.api_role, db.delegated_role):
+        assert await db.conn.fetchval(
+            "SELECT pg_catalog.has_function_privilege($1::name, $2::text, 'EXECUTE')",
+            role, ADMISSION_SIGNATURE,
+        ) is False
+
+
+@pytest.mark.asyncio
+async def test_postgres_admits_exact_queue_capacity_across_different_users(admission_db):
+    queue = admission_db.queue(queue_limit=3)
+    results = await asyncio.gather(
+        *(queue.enqueue_with_slot(make_job(user_id)) for user_id in range(1, 13)),
+        return_exceptions=True,
+    )
+    assert sum(result is True for result in results) == 3
+    assert sum(isinstance(result, QueueFull) for result in results) == 9
+    await admission_db.assert_consistent(3)
+
+
+@pytest.mark.asyncio
+async def test_postgres_admits_exact_active_limit_from_empty_tables(admission_db):
+    queue = admission_db.queue(active_limit=2, queue_limit=25)
+    results = await asyncio.gather(*(queue.enqueue_with_slot(make_job()) for _ in range(12)))
+    assert results.count(True) == 2
+    assert results.count(False) == 10
+    await admission_db.assert_consistent(2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active_limit,queue_limit,expected", [(0, 25, False), (2, 0, QueueFull), (0, 0, False)])
+async def test_postgres_zero_limits_do_not_write(admission_db, active_limit, queue_limit, expected):
+    queue = admission_db.queue(active_limit=active_limit, queue_limit=queue_limit)
+    if expected is QueueFull:
+        with pytest.raises(QueueFull):
+            await queue.enqueue_with_slot(make_job())
+    else:
+        assert await queue.enqueue_with_slot(make_job()) is expected
+    await admission_db.assert_consistent(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_user", [True, False])
+async def test_postgres_full_limits_leave_existing_rows_unchanged(admission_db, same_user):
+    queue = admission_db.queue(active_limit=1, queue_limit=1)
+    assert await queue.enqueue_with_slot(make_job(1))
+    before = await admission_db.rows()
+    if same_user:
+        # Preserve the existing active-limit-before-queue-full precedence.
+        assert await queue.enqueue_with_slot(make_job(1)) is False
+    else:
+        with pytest.raises(QueueFull):
+            await queue.enqueue_with_slot(make_job(2))
+    assert await admission_db.rows() == before
+
+
+@pytest.mark.asyncio
+async def test_postgres_queue_capacity_excludes_already_processing_jobs(admission_db):
+    queue = admission_db.queue(active_limit=1, queue_limit=1)
+    assert await queue.enqueue_with_slot(make_job(1))
+    assert await queue.claim() is not None
+    assert await queue.enqueue_with_slot(make_job(2))
+    assert await queue.enqueue_with_slot(make_job(1)) is False
+    await admission_db.assert_consistent(2)
+
+
+@pytest.mark.asyncio
+async def test_postgres_failed_job_insert_rolls_back_its_slot(admission_db):
+    async with admission_db.pool.acquire() as conn:
+        await conn.execute("ALTER TABLE mediahub_jobs ADD CONSTRAINT test_reject_job CHECK (status_message_id <> 10)")
+    queue = admission_db.queue()
+    job = make_job()
+    with pytest.raises(asyncpg.CheckViolationError):
+        await queue.enqueue_with_slot(job)
+    await admission_db.assert_consistent(0)
+    async with admission_db.pool.acquire() as conn:
+        await conn.execute("ALTER TABLE mediahub_jobs DROP CONSTRAINT test_reject_job")
+    assert await queue.enqueue_with_slot(job)
+    await admission_db.assert_consistent(1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_user", [1, 2])
+async def test_postgres_duplicate_job_preserves_the_original_pair(admission_db, second_user):
+    queue = admission_db.queue()
+    original = make_job(1)
+    assert await queue.enqueue_with_slot(original)
+    before = await admission_db.rows()
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await queue.enqueue_with_slot(replace(original, user_id=second_user, chat_id=second_user))
+    assert await admission_db.rows() == before
+
+
+@pytest.mark.asyncio
+async def test_postgres_waiter_uses_snapshot_after_admission_lock(admission_db):
+    queue = admission_db.queue(queue_limit=1)
+    job = make_job(1)
+    waiter = None
+    try:
+        async with admission_db.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock($1, $2)", DOWNLOAD_ADMISSION_LOCK_NAMESPACE, DOWNLOAD_ADMISSION_LOCK_KEY)
+                await conn.execute("INSERT INTO mediahub_active_jobs (job_id, user_id) VALUES ($1, $2)", job.job_id, job.user_id)
+                await conn.execute(
+                    "INSERT INTO mediahub_jobs (job_id, user_id, chat_id, status_message_id, source_url) VALUES ($1, $2, $3, $4, $5)",
+                    job.job_id, job.user_id, job.chat_id, job.status_message_id, job.source_url,
+                )
+                waiter = asyncio.create_task(queue.enqueue_with_slot(make_job(2)))
+                # Prove the other statement started before this transaction
+                # commits, rather than relying on timing-dependent sleeps.
+                async with asyncio.timeout(5):
+                    while not await admission_db.control.fetchval("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_locks
+                            WHERE locktype='advisory' AND NOT granted
+                              AND classid=$1::oid AND objid=$2::oid AND objsubid=2
+                              AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                        )
+                    """, DOWNLOAD_ADMISSION_LOCK_NAMESPACE, DOWNLOAD_ADMISSION_LOCK_KEY):
+                        await asyncio.sleep(0.01)
+        with pytest.raises(QueueFull):
+            await waiter
+        await admission_db.assert_consistent(1)
+    finally:
+        if waiter is not None and not waiter.done():
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_postgres_admission_rejects_repeatable_read(admission_db):
+    job = make_job()
+    with pytest.raises(asyncpg.PostgresError) as error:
+        async with admission_db.pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read"):
+                await conn.fetchrow(
+                    "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
+                    job.job_id, job.user_id, job.chat_id, job.status_message_id, job.source_url, 2, 25,
+                )
+    assert error.value.sqlstate == "25000"
+    await admission_db.assert_consistent(0)
+
+
+@pytest.mark.asyncio
+async def test_postgres_schema_is_idempotent_and_preserves_admitted_jobs(admission_db):
+    queue = admission_db.queue()
+    assert await queue.enqueue_with_slot(make_job(1))
+    async with admission_db.pool.acquire() as conn:
+        await conn.execute(SCHEMA)
+    assert await queue.enqueue_with_slot(make_job(2))
+    await admission_db.assert_consistent(2)
+
+
+@pytest.mark.asyncio
+async def test_postgres_legacy_queue_only_admission_still_respects_capacity(admission_db):
+    queue = admission_db.queue(queue_limit=1)
+    await queue.enqueue(make_job(1))
+    before = await admission_db.rows()
+    with pytest.raises(QueueFull):
+        await queue.enqueue_with_slot(make_job(2))
+    assert await admission_db.rows() == before

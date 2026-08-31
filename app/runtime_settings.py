@@ -1,5 +1,7 @@
+import asyncio
 import time
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 
 import asyncpg
 
@@ -51,16 +53,62 @@ RATE_LIMIT_DEFS: list[RateLimitDef] = [
 RATE_LIMIT_DEFS_BY_KEY: dict[str, RateLimitDef] = {item.key: item for item in RATE_LIMIT_DEFS}
 
 _CACHE_TTL_SECONDS = 60
-_cache: dict[str, int] = {}
-_cache_expires_at: float = 0.0
+_MAX_CACHED_POOLS = 8
 
 
-async def _refresh_cache(pool: asyncpg.Pool) -> None:
-    global _cache, _cache_expires_at
-    async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT setting_key, setting_value FROM mediahub_runtime_settings")
-    _cache = {row["setting_key"]: row["setting_value"] for row in rows}
-    _cache_expires_at = time.monotonic() + _CACHE_TTL_SECONDS
+@dataclass(slots=True)
+class _CacheState:
+    values: dict[str, int] = field(default_factory=dict)
+    expires_at: float = 0.0
+    generation: int = 0
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+# Pool instances cannot be weak-referenced. Bound retained states and key
+# them by the pool itself so multiple bot instances cannot share values.
+_cache_states: OrderedDict[asyncpg.Pool, _CacheState] = OrderedDict()
+
+
+def _state_for(pool: asyncpg.Pool) -> _CacheState:
+    state = _cache_states.get(pool)
+    if state is None:
+        state = _CacheState()
+        _cache_states[pool] = state
+        if len(_cache_states) > _MAX_CACHED_POOLS:
+            _cache_states.popitem(last=False)
+    else:
+        _cache_states.move_to_end(pool)
+    return state
+
+
+def _invalidate_cache(pool: asyncpg.Pool) -> None:
+    state = _state_for(pool)
+    state.generation += 1
+    state.expires_at = 0.0
+
+
+async def _cached_values(pool: asyncpg.Pool) -> dict[str, int]:
+    while True:
+        state = _state_for(pool)
+        if time.monotonic() < state.expires_at:
+            return state.values
+        async with state.refresh_lock:
+            if _cache_states.get(pool) is not state:
+                continue
+            if time.monotonic() < state.expires_at:
+                return state.values
+            generation = state.generation
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(
+                    "SELECT setting_key, setting_value FROM mediahub_runtime_settings"
+                )
+            # Discard a pre-edit snapshot if an admin write completed while
+            # this read was waiting for the database.
+            if generation != state.generation or _cache_states.get(pool) is not state:
+                continue
+            state.values = {row["setting_key"]: row["setting_value"] for row in rows}
+            state.expires_at = time.monotonic() + _CACHE_TTL_SECONDS
+            return state.values
 
 
 async def get_int(pool: asyncpg.Pool, key: str, settings: Settings) -> int:
@@ -68,10 +116,9 @@ async def get_int(pool: asyncpg.Pool, key: str, settings: Settings) -> int:
     otherwise the .env default from Settings. Unknown keys fall back to 0
     rather than raising, since a rate limit read must never crash a
     download request over a typo'd key."""
-    if time.monotonic() >= _cache_expires_at:
-        await _refresh_cache(pool)
-    if key in _cache:
-        return _cache[key]
+    values = await _cached_values(pool)
+    if key in values:
+        return values[key]
     return getattr(settings, key, 0)
 
 
@@ -88,30 +135,25 @@ async def set_int(pool: asyncpg.Pool, key: str, value: int, updated_by: int) -> 
             value,
             updated_by,
         )
-    global _cache_expires_at
-    _cache_expires_at = 0.0  # force refresh on next read
+    _invalidate_cache(pool)
 
 
 async def reset_int(pool: asyncpg.Pool, key: str) -> None:
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM mediahub_runtime_settings WHERE setting_key = $1", key)
-    global _cache_expires_at
-    _cache_expires_at = 0.0
+    _invalidate_cache(pool)
 
 
 async def get_customized_keys(pool: asyncpg.Pool) -> set[str]:
-    if time.monotonic() >= _cache_expires_at:
-        await _refresh_cache(pool)
-    return set(_cache.keys())
+    return set(await _cached_values(pool))
 
 
 async def get_bool(pool: asyncpg.Pool, key: str, default: bool) -> bool:
     """Boolean settings reuse the same integer-valued table (stored as 0/1)
     rather than adding a separate schema for a single flag."""
-    if time.monotonic() >= _cache_expires_at:
-        await _refresh_cache(pool)
-    if key in _cache:
-        return bool(_cache[key])
+    values = await _cached_values(pool)
+    if key in values:
+        return bool(values[key])
     return default
 
 

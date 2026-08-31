@@ -284,3 +284,42 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   `/home/zubayr/mediahub/.venv/bin/python -m app.webhook` ekanligi tasdiqlandi.
   Token yaratishdan oldin platforma 2FA talab qildi; autentifikatsiya kodlari
   o‘qilmadi yoki saqlanmadi.
+
+## Jonli video logi va keyingi cache o‘zgarishi — 2026-08-31
+
+- Foydalanuvchi token yaratish va GitHub Secrets’ga saqlashga ruxsat berdi.
+  `33374613930` run’ining 2-urinishi muvaffaqiyatli bo‘ldi; jonli `/health`
+  `154cf47ed5b7afcaeafc1fa38a5d3758d7e2cec5` revision’ini qaytardi.
+  Telegram pending updates 0, Service → baza o‘lchovlari 407/421/415 ms.
+- Shu revision’dagi oxirgi video 8,162,416 bayt, `partial=False`, completed.
+  Saqlash/navbat/handler 5.516 s, media aniqlash 0.738 s, tayyorlash 0.110 s,
+  manbadan o‘qish + Telegram upload/tasdiq 0.827 s: jami 7.191 s.
+  Bu serverdagi persistence boshlanishidan upload tasdig‘igacha; foydalanuvchi
+  Telegram ilovasidagi to‘liq vaqt emas. Yangi jarayon logida xato topilmadi.
+- `queue_wait_ms` transaction-start vaqtini ham oladi. Masalan 953 ms
+  ko‘rsatilgan job’da enqueue tugashi → worker claim atigi 259 ms bo‘lgan;
+  shu sabab bu qiymatlar yuqoridagi bosqichlarga qayta qo‘shilmaydi.
+- Cache uchun lokal fake-DB taqqoslashida bir vaqtdagi 10 ta sovuq matn
+  o‘qishi 10 → 1 SELECT bo‘ldi; 60 s ichidagi 10 ta o‘zgarmagan foydalanuvchi
+  murojaati 10 → 1 yozuv bo‘ldi. Bu so‘rovlar soni, production tezlik nisbati
+  emas. Yangi/ismi o‘zgargan foydalanuvchi yozuvi hali ham darhol bajariladi.
+- Cache testlari parallel refresh, admin edit/read poygasi, pool ajratilishi,
+  cache eviction, TTL, xato/cancel va qayta urinishni tekshiradi. Production
+  foydalanuvchi ma’lumotlari testlar uchun o‘zgartirilmaydi.
+- AlwaysData panelida Free 1 GB disk/256 MB RAM/0.25 CPU va 30 kunlik limit
+  ogohlantirishi ko‘rindi. Grafikda qisqa CPU cho‘qqilari bor, doimiy yuqori
+  yuk ko‘rinmadi. Bu aynan video so‘rovidagi kechikish CPU sababli degani emas.
+- Navbat va faol joy endi bitta funksiyada saqlanadi: ikki transactiondagi
+  8 SQL/transaction amali va ikki pool olish o‘rniga bitta funksiya chaqiruvi.
+  Natija noaniq qolsa, saqlangan ish/joy o‘chirilmaydi va avtomatik retry yo‘q.
+- Funksiya SECURITY INVOKER; faqat egasiga EXECUTE qoladi. Shu funksiyadagi
+  PUBLIC, default API roli va grant zanjirlari olib tashlanadi; boshqa
+  funksiya, jadval va default ruxsatlari o‘zgartirilmaydi.
+- Yakuniy lokal suite: **413 passed, 19 skipped**, aiohttp’dan 14 ta mavjud
+  deprecation ogohlantirishi. PostgreSQL testlari lokal alohida test bazasi
+  yo‘qligi sabab o‘tkazib yuborildi; CI endi PostgreSQL 16 bilan ularni ham
+  ishga tushiradi va muvaffaqiyatsiz bo‘lsa deploy’ni boshlamaydi.
+- Yangi SCHEMA PGlite xotira bazasida **18 SQL/ACL assertion**dan o‘tdi:
+  limitlar, ikkinchi INSERT xatosida rollback, default/explicit EXECUTE’ni
+  yopish, jadval ruxsati bor boshqa rolni rad etish va idempotency. Bu
+  bitta ulanishli tekshiruv; parallel sessiyalar isboti CI testlariga tegishli.

@@ -1,4 +1,8 @@
-from datetime import datetime, timezone
+import asyncio
+import time
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import asyncpg
@@ -7,9 +11,7 @@ import asyncpg
 async def upsert_user(
     pool: asyncpg.Pool, user_id: int, username: str | None, first_name: str | None = None
 ) -> None:
-    """Records that this user has interacted with the bot. Called from every
-    incoming message so the broadcast list always reflects real users, with
-    no separate "registration" step to forget."""
+    """Persists a user interaction immediately, without caching or queuing."""
     async with pool.acquire() as conn:
         await conn.execute(
             """
@@ -22,6 +24,63 @@ async def upsert_user(
             username,
             first_name,
         )
+
+
+@dataclass(slots=True)
+class _TrackedUser:
+    username: str | None
+    first_name: str | None
+    expires_at: float
+
+
+class UserTracker:
+    """Debounce unchanged activity writes within one dispatcher.
+
+    New users and profile changes are persisted before the handler runs.
+    An unchanged profile is written again on the first interaction after
+    the TTL; cache hits never extend that window. Failed writes are never cached.
+    """
+
+    def __init__(
+        self,
+        pool: asyncpg.Pool,
+        *,
+        ttl_seconds: float = 60,
+        max_entries: int = 2048,
+        persist: Callable[[asyncpg.Pool, int, str | None, str | None], Awaitable[None]]
+        | None = None,
+    ) -> None:
+        if ttl_seconds <= 0 or max_entries < 1:
+            raise ValueError("User tracking cache requires a positive TTL and capacity")
+        self._pool = pool
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max_entries
+        self._persist = persist if persist is not None else upsert_user
+        self._entries: OrderedDict[int, _TrackedUser] = OrderedDict()
+        # Fixed stripes bound memory while serializing writes for the same
+        # user. Unlike a single lock, other users normally proceed in parallel.
+        self._locks = tuple(asyncio.Lock() for _ in range(64))
+
+    async def track(
+        self, user_id: int, username: str | None, first_name: str | None = None
+    ) -> None:
+        async with self._locks[user_id % len(self._locks)]:
+            previous = self._entries.get(user_id)
+            if (
+                previous is not None
+                and time.monotonic() < previous.expires_at
+                and previous.username == username
+                and previous.first_name == first_name
+            ):
+                self._entries.move_to_end(user_id)
+                return
+            await self._persist(self._pool, user_id, username, first_name)
+            self._entries[user_id] = _TrackedUser(
+                username, first_name, time.monotonic() + self._ttl_seconds
+            )
+            self._entries.move_to_end(user_id)
+            if len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
 
 
 async def mark_blocked(pool: asyncpg.Pool, user_id: int, blocked: bool) -> None:

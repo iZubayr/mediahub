@@ -1,5 +1,7 @@
+import asyncio
 import time
-from dataclasses import dataclass
+from collections import OrderedDict
+from dataclasses import dataclass, field
 
 import asyncpg
 
@@ -97,6 +99,15 @@ TEXT_DEFS: list[TextDef] = [
         help="Kutilmagan baza xatosi yuz berganda (navbatga qo‘shishda).",
     ),
     TextDef(
+        key="enqueue_uncertain",
+        label="Navbatga qo‘shilganini tasdiqlab bo‘lmadi",
+        default=(
+            "⏳ So‘rov navbatga qo‘shilganini hozir tasdiqlab bo‘lmadi. "
+            "Video baribir yuborilishi mumkin — hozircha havolani qayta yubormay, javobni kuting."
+        ),
+        help="Baza ulanishi uzilib, ish saqlangan yoki saqlanmaganini aniqlab bo‘lmaganda.",
+    ),
+    TextDef(
         key="unexpected_error",
         label="Kutilmagan xato",
         default="So‘rovni qabul qilishda xatolik yuz berdi.",
@@ -186,26 +197,70 @@ TEXT_DEFS: list[TextDef] = [
 TEXT_DEFS_BY_KEY: dict[str, TextDef] = {item.key: item for item in TEXT_DEFS}
 
 _CACHE_TTL_SECONDS = 60
-_cache: dict[str, str] = {}
-_cache_expires_at: float = 0.0
+_MAX_CACHED_POOLS = 8
 
 
-async def _refresh_cache(pool: asyncpg.Pool) -> None:
-    global _cache, _cache_expires_at
-    async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT text_key, text_value FROM mediahub_texts")
-    _cache = {row["text_key"]: row["text_value"] for row in rows}
-    _cache_expires_at = time.monotonic() + _CACHE_TTL_SECONDS
+@dataclass(slots=True)
+class _CacheState:
+    values: dict[str, str] = field(default_factory=dict)
+    expires_at: float = 0.0
+    generation: int = 0
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+# asyncpg.Pool does not support weak references. Keep a bounded registry so
+# separate bot instances never read each other's settings or retain every
+# pool created over the process lifetime.
+_cache_states: OrderedDict[asyncpg.Pool, _CacheState] = OrderedDict()
+
+
+def _state_for(pool: asyncpg.Pool) -> _CacheState:
+    state = _cache_states.get(pool)
+    if state is None:
+        state = _CacheState()
+        _cache_states[pool] = state
+        if len(_cache_states) > _MAX_CACHED_POOLS:
+            _cache_states.popitem(last=False)
+    else:
+        _cache_states.move_to_end(pool)
+    return state
+
+
+def _invalidate_cache(pool: asyncpg.Pool) -> None:
+    state = _state_for(pool)
+    state.generation += 1
+    state.expires_at = 0.0
+
+
+async def _cached_values(pool: asyncpg.Pool) -> dict[str, str]:
+    while True:
+        state = _state_for(pool)
+        if time.monotonic() < state.expires_at:
+            return state.values
+        async with state.refresh_lock:
+            if _cache_states.get(pool) is not state:
+                continue
+            if time.monotonic() < state.expires_at:
+                return state.values
+            generation = state.generation
+            async with pool.acquire() as conn:
+                rows = await conn.fetch("SELECT text_key, text_value FROM mediahub_texts")
+            # An admin edit may commit while SELECT is still in flight. Do
+            # not turn that older snapshot into a fresh 60-second cache.
+            if generation != state.generation or _cache_states.get(pool) is not state:
+                continue
+            state.values = {row["text_key"]: row["text_value"] for row in rows}
+            state.expires_at = time.monotonic() + _CACHE_TTL_SECONDS
+            return state.values
 
 
 async def get_text(pool: asyncpg.Pool, key: str, **format_args: object) -> str:
     """Returns the admin-customized text for `key` if one was saved,
     otherwise the built-in default. Unknown keys return the key itself
     (visibly wrong rather than silently empty, to make mistakes obvious)."""
-    if time.monotonic() >= _cache_expires_at:
-        await _refresh_cache(pool)
+    values = await _cached_values(pool)
     text_def = TEXT_DEFS_BY_KEY.get(key)
-    template = _cache.get(key) or (text_def.default if text_def else key)
+    template = values.get(key) or (text_def.default if text_def else key)
     if format_args:
         try:
             return template.format(**format_args)
@@ -229,18 +284,14 @@ async def set_text(pool: asyncpg.Pool, key: str, value: str, updated_by: int) ->
             value,
             updated_by,
         )
-    global _cache_expires_at
-    _cache_expires_at = 0.0  # force refresh on next read
+    _invalidate_cache(pool)
 
 
 async def reset_text(pool: asyncpg.Pool, key: str) -> None:
     async with pool.acquire() as conn:
         await conn.execute("DELETE FROM mediahub_texts WHERE text_key = $1", key)
-    global _cache_expires_at
-    _cache_expires_at = 0.0
+    _invalidate_cache(pool)
 
 
 async def get_customized_keys(pool: asyncpg.Pool) -> set[str]:
-    if time.monotonic() >= _cache_expires_at:
-        await _refresh_cache(pool)
-    return set(_cache.keys())
+    return set(await _cached_values(pool))

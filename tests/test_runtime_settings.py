@@ -33,8 +33,7 @@ def _fake_pool_with_rows(rows: list[dict]) -> MagicMock:
 async def test_get_int_falls_back_to_settings_default_when_no_override() -> None:
     import app.runtime_settings as rs
 
-    rs._cache = {}
-    rs._cache_expires_at = 0.0
+    rs._cache_states.clear()
 
     pool = _fake_pool_with_rows([])  # no overrides saved
     settings = MagicMock()
@@ -48,8 +47,7 @@ async def test_get_int_falls_back_to_settings_default_when_no_override() -> None
 async def test_get_int_returns_override_when_present() -> None:
     import app.runtime_settings as rs
 
-    rs._cache = {}
-    rs._cache_expires_at = 0.0
+    rs._cache_states.clear()
 
     pool = _fake_pool_with_rows(
         [{"setting_key": "requests_per_minute", "setting_value": 25}]

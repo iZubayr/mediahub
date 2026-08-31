@@ -1,8 +1,10 @@
+import asyncio
 import logging
 
 import asyncpg
 
 from .config import Settings
+from .db import DOWNLOAD_ADMISSION_LOCK_KEY, DOWNLOAD_ADMISSION_LOCK_NAMESPACE
 from .errors import QueueFull
 from .models import DownloadJob
 from .runtime_settings import get_int
@@ -33,9 +35,16 @@ class DownloadQueue:
         return int(value)
 
     async def enqueue(self, job: DownloadJob) -> None:
+        """Legacy queue-only admission; production uses enqueue_with_slot."""
         limit = await get_int(self.pool, "max_queue_size", self.settings)
         async with self.pool.acquire() as conn:
             async with conn.transaction():
+                # Legacy queue-only callers must not bypass the capacity gate
+                # shared with atomic slot + queue admission.
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock($1, $2)",
+                    DOWNLOAD_ADMISSION_LOCK_NAMESPACE, DOWNLOAD_ADMISSION_LOCK_KEY,
+                )
                 # Postgres disallows FOR UPDATE combined with an aggregate
                 # like count(*), so lock the matching rows and count them in
                 # Python instead of in SQL.
@@ -58,6 +67,35 @@ class DownloadQueue:
                     job.source_url,
                 )
         logger.info("job_enqueued job_id=%s queue_size=%s", job.job_id, current_size + 1)
+
+    async def enqueue_with_slot(self, job: DownloadJob) -> bool:
+        """Atomically reserve a user slot and persist its job before returning.
+
+        False means the active-job limit; QueueFull means queue capacity. A
+        database error rolls back both writes. Never retry an uncertain result
+        or compensate by deleting a slot: the server may have committed both.
+        """
+        active_limit, queue_limit = await asyncio.gather(
+            get_int(self.pool, "max_active_jobs_per_user", self.settings),
+            get_int(self.pool, "max_queue_size", self.settings),
+        )
+        async with self.pool.acquire() as conn:
+            # The function runs in one implicit transaction. Returning after
+            # this call confirms commit without client-side BEGIN/COMMIT trips.
+            row = await conn.fetchrow(
+                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
+                job.job_id, job.user_id, job.chat_id, job.status_message_id,
+                job.source_url, active_limit, queue_limit,
+            )
+        outcome = row["outcome"] if row is not None else None
+        if outcome == "active_limit":
+            return False
+        if outcome == "queue_full":
+            raise QueueFull("Download queue is full")
+        if outcome != "accepted":
+            raise RuntimeError("Unexpected database download-admission outcome")
+        logger.info("job_enqueued job_id=%s queue_size=%s", job.job_id, row["queue_size"])
+        return True
 
     async def claim(self) -> DownloadJob | None:
         async with self.pool.acquire() as conn:

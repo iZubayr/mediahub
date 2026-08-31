@@ -32,11 +32,9 @@ def _reset_texts_cache():
     editable-texts cache."""
     import app.texts as texts_module
 
-    texts_module._cache = {}
-    texts_module._cache_expires_at = 0.0
+    texts_module._cache_states.clear()
     yield
-    texts_module._cache = {}
-    texts_module._cache_expires_at = 0.0
+    texts_module._cache_states.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -45,8 +43,6 @@ def _reset_runtime_settings_cache():
     editable rate-limits cache."""
     import app.runtime_settings as runtime_settings_module
 
-    runtime_settings_module._cache = {}
-    runtime_settings_module._cache_expires_at = 0.0
+    runtime_settings_module._cache_states.clear()
     yield
-    runtime_settings_module._cache = {}
-    runtime_settings_module._cache_expires_at = 0.0
+    runtime_settings_module._cache_states.clear()
