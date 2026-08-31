@@ -13,6 +13,13 @@ from .config import Settings
 from .downloader import InstagramDownloader, MediaItem
 from .errors import MediaHubError, UnsupportedMedia
 from .limits import RateLimiter
+from .media_cache import (
+    CachedTelegramMedia,
+    cached_media_from_message,
+    invalidate_cached_media,
+    load_cached_media,
+    store_cached_media,
+)
 from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
@@ -108,7 +115,7 @@ async def send_items(
     job: DownloadJob,
     items: list[MediaItem],
     total: int,
-) -> None:
+) -> CachedTelegramMedia | None:
     """Sends every item in `items`, with up to 2 uploads in flight at once.
     Telegram upload requests are the single biggest remaining cost in the
     total pipeline (network-bound, not CPU-bound), so overlapping a couple
@@ -119,14 +126,17 @@ async def send_items(
     caption_base = await build_caption(pool, job.source_url)
     semaphore = asyncio.Semaphore(2)
 
-    async def _send_with_limit(index: int, item: MediaItem) -> None:
+    async def _send_with_limit(index: int, item: MediaItem) -> CachedTelegramMedia | None:
         async with semaphore:
             notify_status_text(bot, job, pool, "uploading", index=index, total=total)
-            await send_item(bot, downloader, settings, job, item, index, total, caption_base)
+            return await send_item(bot, downloader, settings, job, item, index, total, caption_base)
 
     tasks = [asyncio.create_task(_send_with_limit(index, item)) for index, item in enumerate(items, start=1)]
     try:
-        await asyncio.gather(*tasks)
+        sent = await asyncio.gather(*tasks)
+        # Cache only an all-or-nothing single delivery. A partial carousel
+        # cache could duplicate already-sent slides during recovery.
+        return sent[0] if total == 1 and sent else None
     except BaseException:
         # gather does not cancel siblings on failure. Close their source
         # connections before the job releases its worker/queue slot.
@@ -145,7 +155,7 @@ async def _send_items_with_heartbeat(
     items: list[MediaItem],
     total: int,
     heartbeat_interval_seconds: float = 20,
-) -> None:
+) -> CachedTelegramMedia | None:
     """Wraps send_items with a periodic "still working" status update for
     uploads that take a while (typically a single large video, where
     send_items itself has no natural progress steps to report between
@@ -164,7 +174,7 @@ async def _send_items_with_heartbeat(
 
     heartbeat_task = asyncio.create_task(_heartbeat())
     try:
-        await send_items(bot, pool, downloader, settings, job, items, total)
+        return await send_items(bot, pool, downloader, settings, job, items, total)
     finally:
         heartbeat_task.cancel()
         await asyncio.gather(heartbeat_task, return_exceptions=True)
@@ -207,7 +217,7 @@ async def send_item(
     index: int,
     total: int,
     caption_base: str,
-) -> None:
+) -> CachedTelegramMedia | None:
     caption = f"{caption_base} • {index}/{total}" if total > 1 else caption_base
     # No download-to-disk or conversion fallback, including on upload errors.
     # A request-wide deadline bounds source reads, Telegram upload and flood
@@ -221,10 +231,10 @@ async def send_item(
                     upload_started = perf_counter()
                     logger.info("stream_upload_started job_id=%s index=%s type=%s attempt=%s", job.job_id, index, item.media_type, attempt + 1)
                     try:
-                        await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
+                        message = await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
                         logger.info("stream_upload_completed job_id=%s index=%s bytes=%s elapsed_ms=%.0f",
                                     job.job_id, index, direct_file.bytes_sent, (perf_counter() - upload_started) * 1000)
-                        return
+                        return cached_media_from_message(message, item.media_type)
                     except TelegramRetryAfter as error:
                         if attempt >= settings.retry_attempts:
                             raise
@@ -245,12 +255,12 @@ async def _send_file(
     bot: Bot,
     chat_id: int,
     item: MediaItem,
-    input_file: InputFile,
+    input_file: InputFile | str,
     caption: str,
     request_timeout: int = 180,
-) -> None:
+) -> object:
     if item.media_type == "video":
-        await bot.send_video(
+        return await bot.send_video(
             chat_id=chat_id,
             video=input_file,
             caption=caption,
@@ -261,9 +271,49 @@ async def _send_file(
             request_timeout=request_timeout,
         )
     elif item.media_type == "photo":
-        await bot.send_photo(chat_id=chat_id, photo=input_file, caption=caption, request_timeout=request_timeout)
-    else:
-        await bot.send_document(chat_id=chat_id, document=input_file, caption=caption, request_timeout=request_timeout)
+        return await bot.send_photo(chat_id=chat_id, photo=input_file, caption=caption, request_timeout=request_timeout)
+    return await bot.send_document(chat_id=chat_id, document=input_file, caption=caption, request_timeout=request_timeout)
+
+
+async def send_cached_item(
+    bot: Bot,
+    pool: asyncpg.Pool,
+    settings: Settings,
+    job: DownloadJob,
+    cached: CachedTelegramMedia,
+) -> None:
+    """Send Telegram's own stored copy without contacting Instagram."""
+    caption = await build_caption(pool, job.source_url)
+    item = MediaItem(url="", filename="cached", media_type=cached.media_type)
+    started = perf_counter()
+    try:
+        async with asyncio.timeout(settings.upload_timeout_seconds):
+            for attempt in range(settings.retry_attempts + 1):
+                try:
+                    await _send_file(
+                        bot,
+                        job.chat_id,
+                        item,
+                        cached.file_id,
+                        caption,
+                        settings.upload_timeout_seconds,
+                    )
+                    logger.info(
+                        "telegram_file_cache_sent job_id=%s type=%s elapsed_ms=%.0f",
+                        job.job_id,
+                        cached.media_type,
+                        (perf_counter() - started) * 1000,
+                    )
+                    return
+                except TelegramRetryAfter as error:
+                    if attempt >= settings.retry_attempts:
+                        raise
+                    await asyncio.sleep(error.retry_after)
+    except (TimeoutError, TelegramNetworkError):
+        raise UnsupportedMedia(
+            "Telegram’ga yuklash uzildi yoki vaqt tugadi. Yuborish tasdiqlanmadi; "
+            "chatda media borligini tekshiring, kelmagan bo‘lsa havolani qayta yuboring."
+        ) from None
 
 
 async def user_error_message(pool: asyncpg.Pool, error: Exception) -> str:
@@ -287,6 +337,7 @@ async def process_job(
     media_type: str | None = None
     item_count = 0
     cancelled = False
+    cache_to_store: CachedTelegramMedia | None = None
     job_started = perf_counter()
     lease_task = asyncio.create_task(_keep_job_alive(queue, job))
     try:
@@ -299,24 +350,69 @@ async def process_job(
         # enqueueing, or a job may have bypassed the message router.
         validate_instagram_url(job.source_url, allow_stories=job.user_id in settings.admin_id_set)
         notify_status_text(bot, job, pool, "checking")
-        resolve_started = perf_counter()
-        result = await downloader.resolve(job.source_url)
-        logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
-        items = result.items
-        total = len(items)
-        item_count = total
-        media_type = items[0].media_type if items else None
+        partial = False
+        cache_hit = False
+        cached: CachedTelegramMedia | None = None
+        try:
+            cached = await load_cached_media(
+                pool,
+                job.source_url,
+                settings.telegram_file_cache_ttl_seconds,
+            )
+        except Exception as cache_error:
+            # The cache is an optimization. A migration/pool issue must not
+            # prevent the established Instagram streaming path from working.
+            logger.warning(
+                "telegram_file_cache_read_failed job_id=%s error=%s",
+                job.job_id,
+                type(cache_error).__name__,
+            )
 
-        await _send_items_with_heartbeat(bot, pool, downloader, settings, job, items, total)
+        if cached is not None:
+            notify_status_text(bot, job, pool, "uploading", index=1, total=1)
+            try:
+                await send_cached_item(bot, pool, settings, job, cached)
+            except TelegramBadRequest:
+                # Telegram definitively rejected the request, so no media was
+                # sent and it is safe to invalidate then use the normal path.
+                logger.warning("telegram_file_cache_rejected job_id=%s", job.job_id)
+                try:
+                    await invalidate_cached_media(pool, job.source_url)
+                except Exception as cache_error:
+                    logger.warning(
+                        "telegram_file_cache_invalidate_failed job_id=%s error=%s",
+                        job.job_id,
+                        type(cache_error).__name__,
+                    )
+            else:
+                cache_hit = True
+                media_type = cached.media_type
+                item_count = 1
+
+        if not cache_hit:
+            resolve_started = perf_counter()
+            result = await downloader.resolve(job.source_url)
+            logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
+            items = result.items
+            total = len(items)
+            item_count = total
+            media_type = items[0].media_type if items else None
+            partial = result.partial
+
+            sent_cache = await _send_items_with_heartbeat(
+                bot, pool, downloader, settings, job, items, total
+            )
+            if not partial and total == 1 and sent_cache is not None:
+                cache_to_store = sent_cache
         await _stop_status_updates(job)
 
-        if result.partial:
+        if partial:
             await update_status(bot, job, await get_text(pool, "partial_carousel"))
             status = "partial"
         elif not await delete_status(bot, job):
             await update_status(bot, job, await get_text(pool, "done"))
-        logger.info("job_completed job_id=%s items=%s partial=%s elapsed_ms=%.0f",
-                    job.job_id, total, result.partial, (perf_counter() - job_started) * 1000)
+        logger.info("job_completed job_id=%s items=%s partial=%s cache_hit=%s elapsed_ms=%.0f",
+                    job.job_id, item_count, partial, cache_hit, (perf_counter() - job_started) * 1000)
     except asyncio.CancelledError:
         cancelled = True
         raise
@@ -346,14 +442,24 @@ async def process_job(
             )
         else:
             operations = ("cleanup", "acknowledge", "history")
-            results = await asyncio.gather(
+            finalizers = [
                 downloader.cleanup(str(job.job_id)),
                 queue.acknowledge(job),
                 record_download_if_watched(
                     pool, job.user_id, job.source_url, media_type, item_count, status
                 ),
-                return_exceptions=True,
-            )
+            ]
+            if cache_to_store is not None:
+                operations += ("file_cache",)
+                finalizers.append(
+                    store_cached_media(
+                        pool,
+                        job.source_url,
+                        cache_to_store,
+                        settings.telegram_file_cache_ttl_seconds,
+                    )
+                )
+            results = await asyncio.gather(*finalizers, return_exceptions=True)
         for operation, result in zip(operations, results):
             if isinstance(result, BaseException):
                 logger.error("job_finalization_failed job_id=%s operation=%s error=%s", job.job_id, operation, type(result).__name__)

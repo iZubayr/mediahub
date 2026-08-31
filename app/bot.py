@@ -265,7 +265,7 @@ def create_dispatcher(
                 await status_message.edit_text(await get_text(pool, "too_many_active"))
                 return
 
-            # Atomic admission persists the slot AND queue row before wakeup.
+            # The durable queue row is also the slot and is committed before wakeup.
             if activity_tracker is not None:
                 activity_tracker.notify_queued()
         except QueueFull:

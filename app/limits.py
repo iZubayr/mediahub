@@ -13,10 +13,9 @@ from .runtime_settings import get_int
 class RateLimiter:
     """Postgres-backed replacement for the original Redis rate limiter.
 
-    Uses UPSERT (INSERT ... ON CONFLICT) instead of Redis INCR/EXPIRE, and a
-    plain row-count check instead of the Lua SISMEMBER/SADD script. Old
-    minute/day buckets are cleaned up opportunistically on each call so the
-    tables don't grow forever.
+    Uses UPSERT (INSERT ... ON CONFLICT) instead of Redis INCR/EXPIRE. The
+    normal download path applies minute and daily limits in one statement;
+    old minute buckets are removed by a periodic maintenance loop.
 
     Limit VALUES are read via runtime_settings.get_int(), which returns an
     admin-customized override if one was saved via the admin panel,
@@ -132,11 +131,11 @@ class RateLimiter:
         return value is not None
 
     async def release_daily_download(self, user_id: int) -> None:
-        """Rolls back one daily-download increment. Used when
-        allow_daily_download() succeeded but the request is being rejected
-        for an unrelated reason (e.g. the per-minute limit, checked in
-        parallel) — so a rejected request never silently consumes a daily
-        download credit."""
+        """Roll back a legacy standalone daily-download increment.
+
+        The combined ``allow_download`` path never needs compensation because
+        its minute and daily changes are atomic.
+        """
         day = datetime.now(timezone.utc).date()
         async with self.pool.acquire() as conn:
             await conn.execute(

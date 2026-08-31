@@ -60,9 +60,9 @@ class DownloadQueue:
     async def enqueue_with_slot(self, job: DownloadJob) -> bool:
         """Atomically reserve a user slot and persist its job before returning.
 
-        False means the active-job limit; QueueFull means queue capacity. A
-        database error rolls back both writes. Never retry an uncertain result
-        or compensate by deleting a slot: the server may have committed both.
+        False means the active-job limit; QueueFull means queue capacity. The
+        durable queue row is also the active slot. Never retry an uncertain
+        result: the server may have committed it before the response was lost.
         """
         active_limit, queue_limit = await asyncio.gather(
             get_int(self.pool, "max_active_jobs_per_user", self.settings),

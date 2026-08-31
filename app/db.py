@@ -164,6 +164,15 @@ CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_user_active
     ON mediahub_jobs (user_id, job_id)
     WHERE status IN ('queued', 'processing', 'interrupted');
 
+CREATE TABLE IF NOT EXISTS mediahub_telegram_file_cache (
+    source_key TEXT PRIMARY KEY,
+    file_id TEXT NOT NULL,
+    media_type TEXT NOT NULL CHECK (media_type IN ('video', 'photo', 'document')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_mediahub_telegram_file_cache_updated
+    ON mediahub_telegram_file_cache (updated_at);
+
 CREATE TABLE IF NOT EXISTS mediahub_active_jobs (
     user_id BIGINT NOT NULL,
     job_id UUID NOT NULL,

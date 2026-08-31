@@ -25,6 +25,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - **adminlar uchun story yuklash** — rasm va video, bitta story havolasi yoki
   foydalanuvchining barcha faol storylari; Instagram cookie sessiyasi kerak;
 - Postgres (Supabase) asosidagi queue va cheklangan worker pool — Redis kerak emas;
+- standart holatda 2 ta media worker va 4 ta webhook update worker; asyncpg
+  pool’i barcha worker, ingress va maintenance vazifalariga mutanosib auto-size qilinadi;
 - 100+ parallel so‘rovda queue limit, rate limit va backpressure;
 - foydalanuvchi uchun faol job limiti va kunlik limit;
 - retry/fallback, timeout, cleanup va xatolik xabarlari;
@@ -47,14 +49,20 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - **restartdan himoyalangan navbat**: har bir so‘rov avval Postgres’da
   saqlanadi; webhook serveri signal kutayotgan workerlarni darhol uyg‘otadi;
 - **tezlik optimallashtirishlari**: daqiqalik va kunlik rate-limit
-  tekshiruvlari ketma-ket emas, parallel (`asyncio.gather`) bajariladi;
+  tekshiruvlari bitta atomik Postgres statementida bajariladi (minute-limit
+  rad etsa kunlik kredit sarflanmaydi va alohida rollback query kerak emas);
   majburiy obuna bir nechta kanal bo‘lsa, ularning barchasi ham parallel
   tekshiriladi (avval ketma-ket, har biri alohida Telegram so‘rovi edi);
   rate-limit jadvalini tozalash endi har bir xabarda emas, background
   tsiklda (2 daqiqada bir marta) bajariladi; matn/limit/kanal keshlari
   60 soniyagacha uzaytirildi, admin tahrirlasa esa darhol (keshni
-  kutmasdan) bekor qilinadi; broadcast xabarlari endi partiya ichida
+  kutmasdan) bekor qilinadi; kanal a’zoligining ijobiy natijasi ham 60
+  soniya saqlanadi, «Tekshirish» esa eski salbiy natijani chetlab o‘tadi;
+  broadcast xabarlari endi partiya ichida
   parallel yuboriladi (avval bittalab, endi 20 tadan bir vaqtda);
+- takror yuborilgan public single-item post/Reel uchun qisqa Instagram
+  resolve keshi va Telegram `file_id` keshi mavjud; yaroqsiz `file_id`
+  avtomatik o‘chirilib, odatiy Instagram → Telegram oqimiga qaytiladi;
 - **bitta process ichida webhook + workerlar** (`app/webhook.py`) —
   kiruvchi update bazaga saqlangach Telegram’ga javob qaytadi; takrorlar
   `update_id` bo‘yicha cheklanadi. Polling olib tashlangan;
@@ -80,7 +88,13 @@ qayta o‘rnatish shart emas — yangi kod, webhook sozlamalari va Service resta
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
-WORKER_CONCURRENCY=1
+WORKER_CONCURRENCY=2
+WEBHOOK_UPDATE_WORKERS=4
+DATABASE_POOL_MIN_SIZE=2
+# 0 = worker/ingress/maintenance sonidan avtomatik hisoblash (standartda 20).
+DATABASE_POOL_MAX_SIZE=0
+INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS=30
+TELEGRAM_FILE_CACHE_TTL_SECONDS=86400
 STUCK_JOB_TIMEOUT_SECONDS=120
 PUBLIC_BASE_URL=https://your-domain.example
 WEBHOOK_PATH=/telegram/webhook
@@ -112,8 +126,9 @@ Video o‘lchami, fps va kodek manbadagidek qoladi; `supports_streaming=True`
 faylni konvertatsiya qilmaydi. Telefonga mos kelmaydigan manbani ushbu
 rejim tuzata olmaydi. Yuqori sifatli alohida DASH video/ovoz oqimlari
 serverda birlashtirilmaydi; tayyor, to‘liq MP4 afzal ko‘riladi.
-Server logida `delivery=stream disk_cache=False transcode=False workers=1`
-va media uchun `stream_upload_started` / `stream_upload_completed` chiqadi.
+Server logida `delivery=stream disk_cache=False transcode=False
+media_workers=2 update_workers=4 db_pool_min=2 db_pool_max=20` va media uchun
+`stream_upload_started` / `stream_upload_completed` chiqadi.
 
 Worker har 20 soniyada ish tirikligini bazaga yozadi. Heartbeat 120 soniya
 kelmasa (sozlanadi), har 30 soniyalik tekshiruv uni `interrupted` deb belgilaydi.
@@ -271,6 +286,12 @@ tsiklda davom etadi. Bundan tashqari Postgres pool uzoq turgan (idle)
 ulanishlarni har 5 daqiqada avtomatik yangilaydi
 (`max_inactive_connection_lifetime=300`), chunki Supabase pooler orqali
 uzoq vaqt ishlatilmagan ulanish jim uzilib qolishi mumkin.
+
+Har bir asyncpg query argumentlarsiz `database_query ... elapsed_ms` sifatida
+loglanadi. Pool kutishi `database_pool_acquire`, barcha connection bandligi
+`database_pool_saturated`, media/update slotlari band paytda yangi ish kelishi
+`work_queued_while_saturated` bilan ko‘rinadi. `/health` worker slotlari va
+pool’ning `size/idle/max_size` qiymatlarini ham qaytaradi.
 
 ## Keyingi bosqichlar
 

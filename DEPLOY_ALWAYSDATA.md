@@ -62,9 +62,14 @@ WEBHOOK_PATH=/replace-with-your-random-webhook-path
 WEBHOOK_HOST=::
 WEBHOOK_PORT=8300
 WEBHOOK_MAX_CONNECTIONS=2
-WEBHOOK_UPDATE_WORKERS=2
+WEBHOOK_UPDATE_WORKERS=4
 WEBHOOK_MAX_PENDING_UPDATES=500
-WORKER_CONCURRENCY=1
+WORKER_CONCURRENCY=2
+DATABASE_POOL_MIN_SIZE=2
+# 0 = media/update worker, ingress va maintenance bo‘yicha auto-size.
+DATABASE_POOL_MAX_SIZE=0
+INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS=30
+TELEGRAM_FILE_CACHE_TTL_SECONDS=86400
 STUCK_JOB_TIMEOUT_SECONDS=120
 DOWNLOAD_TIMEOUT_SECONDS=120
 UPLOAD_TIMEOUT_SECONDS=180
@@ -205,6 +210,12 @@ Service logida `/start` update ID’si yoki media job ID’si bo‘yicha qarang:
 | `stream_upload_completed elapsed_ms` | Bitta faylning manbadan o‘qilishi va Telegram tasdig‘igacha |
 | `user_tracking_completed elapsed_ms` | Foydalanuvchini qayd etish yoki RAM cache’dan tekshirish |
 | `job_admission_completed checks_ms/status_ms/admission_ms` | Limit tekshiruvlari, Telegram status xabari va atomik navbatga qabul |
+| `database_query query_id/operation/elapsed_ms` | Argumentlarni chiqarmasdan har bir asyncpg query vaqti |
+| `database_pool_acquire wait_ms` | Connection pool ichidagi ko‘rinmas kutish |
+| `database_pool_saturated` | Pool’ning barcha connection’lari band bo‘lgan payt |
+| `work_queued_while_saturated` | Media yoki update worker slotlarining hammasi band paytda yangi ish kelishi |
+| `instagram_extract_stage` | yt-dlp/retry/Instaloader/Open Graph bosqichi va alohida vaqti |
+| `telegram_file_cache_sent` | Instagram’ga bormasdan Telegram `file_id` orqali yuborish |
 
 `queue_wait_ms` transaction boshlanishida yozilgan `received_at`/`created_at`
 vaqtlarini ham qamrab olishi mumkin. Uni boshqa bosqichlar vaqtiga qo‘shib
@@ -219,26 +230,49 @@ yubormang: navbat commit’i va claim vaqti bir-birini qisman qoplaydi.
   Birinchi murojaat va username/ism o‘zgarishi darhol saqlanadi. Shuning
   uchun `last_seen_at` aniqligi shu oynada 60 soniyagacha bo‘ladi. Cache
   2048 foydalanuvchi bilan cheklangan; muvaffaqiyatsiz yozuv keshlanmaydi.
-- Faol joy va download navbati bitta PostgreSQL funksiyasida atomik
-  yoziladi. Worker faqat muvaffaqiyatli commit’dan so‘ng uyg‘otiladi.
+- `mediahub_jobs` download navbati va faol joy uchun yagona canonical yozuv.
+  Qabul bitta PostgreSQL funksiyasida atomik bajariladi; yangi job endi
+  `mediahub_active_jobs`ga takroran yozilmaydi. Eski jadval rolling upgrade
+  compatibility uchun saqlangan va legacy qatorlari yakunlash/recoveryda tozalanadi.
+  Worker faqat muvaffaqiyatli commit’dan so‘ng uyg‘otiladi.
   Javobi yo‘qolgan amal ko‘r-ko‘rona takrorlanmaydi va uning joyi
   o‘chirilmaydi; bu dublikat yoki yarim saqlangan ishlarning oldini oladi.
   Funksiya faqat uni yaratgan baza roli uchun ochiq; hostingning default
   PUBLIC/API ruxsatlari aynan shu funksiyadan olib tashlanadi.
-- Rate-limit hisoblagichlari va kanalga a’zolik qarorlari keshlanmaydi.
-  Bu cache’lar video baytlarini disk/RAM’da saqlamaydi, alohida Redis
-  serverini ham talab qilmaydi.
+- Minute+daily download limiti bitta atomik statement; minute rad etsa daily
+  kredit yozilmaydi va kompensatsion UPDATE kerak emas.
+- Force-sub a’zoligining ijobiy natijasi 60 soniya, salbiy natijasi 5 soniya
+  saqlanadi. «Tekshirish» callback’i salbiy cache’ni majburan yangilaydi;
+  admin kanalni o‘zgartirsa barcha membership shortcutlar bekor qilinadi.
+- Instagram resolve natijasi 30 soniya process-local saqlanadi va bir xil
+  parallel resolve’lar bitta requestni bo‘lishadi. Story keshlanmaydi.
+- Muvaffaqiyatli, to‘liq single-item public post/Reel Telegram `file_id`i
+  24 soat saqlanadi. Cache hit Instagram resolve/streamni butunlay chetlab
+  o‘tadi; Telegram IDni rad etsa u o‘chirilib, shu job normal oqimda davom etadi.
+  Carousel, partial va story natijalari bu fast-pathga kirmaydi. TTL’larni
+  `0` qilish tegishli cache’ni o‘chiradi. Video baytlari DB/disk/RAM cache’da
+  saqlanmaydi va alohida Redis serveri kerak emas.
 
-`database_ms` doim yuqori bo‘lsa, Supabase hududi va pool bandligini
-tekshiring. Bazani ko‘chirishdan oldin backup va migratsiya rejasi kerak;
-ushbu o‘zgarish bazani ko‘chirmaydi. Inbox kutishi katta bo‘lsa, uzoq admin
+Hozirgi deploy tekshiruvda `DATABASE_URL` hosti `eu-west-3` —
+[Supabase Paris](https://supabase.com/docs/guides/platform/regions);
+[AlwaysData infratuzilmasi](https://help.alwaysdata.com/en/docs/technical-specifications/architecture/)
+ham Paris hududida. 2026-08-31 kuni jonli
+`/health`ning besh Service → DB o‘lchovi 8–18 ms bo‘ldi. Demak aynan shu
+deployda geografik masofa asosiy bottleneck emas; `database_pool_acquire` va
+query timing loglari keyingi tekshiruv manbai. Region o‘zgarsa pooler hostname
+va Supabase Project Settings’ni yana tekshiring. Bazani ko‘chirishdan oldin
+backup va migratsiya rejasi kerak; ushbu o‘zgarish bazani ko‘chirmaydi.
+Inbox kutishi katta bo‘lsa, uzoq admin
 ishlari yoki boshqa handlerlar workerlarni band qilayotganini tekshiring.
 `media_resolved` uzoq bo‘lsa extractor/fallback loglarini, upload uzoq
 bo‘lsa fayl hajmi va tarmoqni tekshiring.
 
-AlwaysData Free hozir 256 MB RAM va ¼ CPU bilan cheklangan. Free’da
-`WORKER_CONCURRENCY=1`ni saqlang; ko‘proq worker RAM/CPU bosimini oshirib,
-sekinlikni kuchaytirishi mumkin. `POLL_INTERVAL_SECONDS`ni ko‘r-ko‘rona
+AlwaysData Free hozir 256 MB RAM va ¼ CPU bilan cheklangan. Amaliy navbat
+kutishini kamaytirish uchun standart `WORKER_CONCURRENCY=2` va
+`WEBHOOK_UPDATE_WORKERS=4`; auto pool standartda 20 connectiongacha chiqadi.
+RAM/CPU va `/health` slot/pool ko‘rsatkichlarini kuzating. OOM/SIGKILL yoki
+doimiy CPU throttling ko‘rinsa media worker’ni 1 ga qaytaring; poolni esa
+logda real kutish bo‘lmasa ko‘r-ko‘rona kattalashtirmang. `POLL_INTERVAL_SECONDS`ni
 kamaytirish ham ko‘proq baza so‘rovi beradi: yangi ish kelganda worker
 allaqachon event orqali uyg‘otiladi. [AlwaysData tariflari](https://www.alwaysdata.com/en/offers/).
 
@@ -313,9 +347,8 @@ foydalaning; avtomatik workflow uchun API konfiguratsiyasi kerak.
   uzilish xabari beriladi. Bu mutlaq exactly-once kafolati emas.
 - Ishlangan/uzilgan update’larning to‘liq JSON tanasi o‘chiriladi; dedup ID’lari
   ikki kundan so‘ng tozalanadi. Media joblarining avvalgi heartbeat himoyasi qoladi.
-- `WEBHOOK_UPDATE_WORKERS=2` — ikki async handler, ikkita Python jarayoni emas.
-  Shu sabab admin broadcast’i boshqa chatlar uchun kamida bitta handlerni
-  bo‘sh qoldiradi; bir nechta uzoq ishlar qolgan update’larni kutdirishi mumkin.
+- `WEBHOOK_UPDATE_WORKERS=4` — to‘rtta async handler, to‘rtta Python jarayoni emas.
+  Bitta chat ichidagi ordering saqlanadi; boshqa chatlar parallel yuradi.
 - Webhook video tarmoq tezligini yoki RAM limitiga sig‘ishni kafolatlamaydi.
   Python/extractor RAM ishlatadi, lekin FFmpeg va media fayl buferi yo‘q.
   Manba kodeki telefonga mos bo‘lmasa, stream uni tuzatmaydi.
@@ -324,9 +357,8 @@ foydalaning; avtomatik workflow uchun API konfiguratsiyasi kerak.
 
 1. `/health` uchun tashqi monitoring va RAM/CPU grafiklarini kuzatish.
    Hozir hech qanday monitoring/avtomatizatsiya yaratilmagan.
-2. Takror yuboriladigan **public** Reel’lar uchun Telegram `file_id` keshi:
-   keyingi safar Instagram’dan qayta stream qilish ham kerak bo‘lmaydi.
-   Story/private kontent uchun alohida ruxsat va eskirish qoidalari kerak.
+2. `database_query`, `database_pool_acquire`, worker saturation va cache-hit
+   loglarini kuzatib, real p95/p99 chegaralari uchun alert qo‘shish.
 3. Cookie, `.env`, `.env.deploy`ni maxfiy saqlash; log hajmi va Supabase
    navbatlari o‘sishini kuzatish. Parallel worker sonini faqat real
    RAM/tarmoq o‘lchovlaridan keyin oshirish.
