@@ -275,7 +275,7 @@ class InstagramDownloader:
         jar = require_story_session(self._cookie_file)
         match = STORY_PATH.fullmatch(urlparse(source_url).path)
         if not match or match.group(1) == "highlights":
-            raise UnsupportedMedia("To‘liq Instagram story havolasini yuboring.")
+            raise UnsupportedMedia("To‘liq Instagram media havolasini yuboring.")
         username, story_id = match.groups()
         try:
             canonical_url = urlparse(source_url)._replace(scheme="https", netloc="www.instagram.com").geturl()
@@ -297,22 +297,22 @@ class InstagramDownloader:
                         continue
                     url = story_item.video_url if story_item.is_video else story_item.url
                     if not url:
-                        raise MediaNotFound("Story media fayli topilmadi.")
+                        raise MediaNotFound("Media fayli topilmadi.")
                     entries.append(self._instaloader_entry(url, story_item.is_video, len(entries) + 1))
                     if story_id:
                         return entries[0]
             if not entries:
-                raise MediaNotFound("Story topilmadi: muddati tugagan, o‘chirilgan yoki bu hisobga ko‘rinmaydi.")
+                raise MediaNotFound("Kontent topilmadi: muddati tugagan, o‘chirilgan yoki bu hisobga ko‘rinmaydi.")
             return {"entries": entries}
         except instaloader.exceptions.LoginRequiredException:
             raise AuthenticationRequired("Instagram sessiyasi ishlamayapti. Cookie faylini yangilang.") from None
         except instaloader.exceptions.ConnectionException as error:
             if "429" in str(error) or "please wait" in str(error).lower():
-                raise UnsupportedMedia("Instagram story so‘rovlarini vaqtincha cheklamoqda. Birozdan keyin qayta urinib ko‘ring.") from None
-            raise AuthenticationRequired("Story sessiyasi tekshirilmadi. Cookie faylini yangilang yoki keyinroq qayta urinib ko‘ring.") from None
+                raise UnsupportedMedia("Instagram so‘rovlarni vaqtincha cheklamoqda. Birozdan keyin qayta urinib ko‘ring.") from None
+            raise AuthenticationRequired("Instagram sessiyasi tekshirilmadi. Cookie faylini yangilang yoki keyinroq qayta urinib ko‘ring.") from None
         except instaloader.exceptions.InstaloaderException:
             raise UnsupportedMedia(
-                "Story olinmadi. Cookie sessiyasi va akkauntga kirish ruxsatini tekshiring; keyinroq qayta urinib ko‘ring."
+                "Kontent olinmadi. Cookie sessiyasi va akkauntga kirish ruxsatini tekshiring; keyinroq qayta urinib ko‘ring."
             ) from None
         finally:
             loader.close()
@@ -330,7 +330,7 @@ class InstagramDownloader:
                 source_url, download=False, process=False, ie_key=InstagramStoryMediaIE.ie_key(),
             )
         if not isinstance(info, dict) or ("entries" in info and not info["entries"]):
-            raise MediaNotFound("Story topilmadi: muddati tugagan yoki bu hisobga ko‘rinmaydi.")
+            raise MediaNotFound("Kontent topilmadi: muddati tugagan yoki bu hisobga ko‘rinmaydi.")
         return info
 
     def _extract_via_instaloader(self, source_url: str) -> dict[str, Any]:

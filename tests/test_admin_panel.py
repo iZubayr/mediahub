@@ -76,13 +76,13 @@ async def test_admin_command_shows_main_menu_with_buttons(monkeypatch) -> None:
         for button in row
     ]
     assert "📊 Statistika" in button_texts
-    assert "📷 Story yuklash" in button_texts
+    assert all("story" not in text.lower() for text in button_texts)
     assert "✏️ Matnlarni tahrirlash" in button_texts
     assert "⚙️ Rate limit sozlamalari" in button_texts
 
 
 @pytest.mark.asyncio
-async def test_story_panel_clears_pending_action_and_reports_missing_cookie(monkeypatch):
+async def test_old_story_button_clears_pending_action_and_refreshes_main_menu(monkeypatch):
     from app.admin import _pending, PendingAction
 
     _pending[555] = (PendingAction.BROADCAST, None)
@@ -90,7 +90,9 @@ async def test_story_panel_clears_pending_action_and_reports_missing_cookie(monk
     bot = _make_bot()
     await dispatcher.feed_update(bot, Update(update_id=21, callback_query=_make_callback("admin:story")))
     edits = [c.args[0] for c in bot.call_args_list if c.args[0].__class__.__name__ == "EditMessageText"]
-    assert len(edits) == 1 and "cookie" in edits[0].text
+    assert len(edits) == 1 and edits[0].text == "🛠 Admin panel"
+    assert all("story" not in button.text.lower()
+               for row in edits[0].reply_markup.inline_keyboard for button in row)
     assert 555 not in _pending
 
 

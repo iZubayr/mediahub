@@ -53,7 +53,7 @@ TEXT_DEFS: list[TextDef] = [
     TextDef(
         key="invalid_instagram_url",
         label="Instagram havolasi emas",
-        default="Havola noto‘g‘ri. Instagram post yoki Reel havolasini yuboring. Story yuklash faqat adminlar uchun.",
+        default="Havola noto‘g‘ri. Instagram post yoki Reel havolasini yuboring.",
         help="URL topildi, lekin Instagram media havolasi formatiga mos kelmasa.",
     ),
     TextDef(

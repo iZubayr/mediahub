@@ -47,7 +47,6 @@ USER_COMMANDS = [
 
 ADMIN_EXTRA_COMMANDS = [
     BotCommand(command="admin", description="🛠 Admin panel"),
-    BotCommand(command="story", description="📷 Story yuklash"),
 ]
 
 
@@ -137,7 +136,7 @@ def create_dispatcher(
         text = await get_text(pool, "start")
         if message.from_user is not None and is_admin(settings, message.from_user.id):
             await message.answer(
-                text + "\n\n📷 Story yuklash: /story yoki admin paneldagi tugma.",
+                text,
                 reply_markup=admin_reply_keyboard(),
             )
         else:
@@ -174,7 +173,7 @@ def create_dispatcher(
             try:
                 # Stories need an Instagram session. Only the account owner
                 # and admins may submit them; all other users keep receiving
-                # the standard "Story not supported" validation message.
+                # a generic permission/unsupported-link validation message.
                 validated = validate_instagram_url(
                     raw_url,
                     allow_stories=is_admin(settings, user_id),

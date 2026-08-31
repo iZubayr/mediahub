@@ -75,6 +75,7 @@ async def test_help_shows_admin_overridden_limits_not_env_defaults(monkeypatch) 
 
     assert bot.called is True
     sent_request = bot.call_args.args[0]
+    assert "story" not in sent_request.text.lower()
     assert "25 ta so‘rov" in sent_request.text
     # The stale .env value (10) must NOT appear in the sent text.
     assert "10 ta so‘rov" not in sent_request.text

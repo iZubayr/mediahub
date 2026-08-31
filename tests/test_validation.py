@@ -68,7 +68,7 @@ def test_invalid_instagram_urls(value: str) -> None:
 
 
 def test_story_url_rejected_with_clear_message() -> None:
-    with pytest.raises(InvalidInstagramUrl, match="Story"):
+    with pytest.raises(InvalidInstagramUrl, match="faqat adminlar"):
         validate_instagram_url("https://www.instagram.com/stories/someone/123456/")
 
 

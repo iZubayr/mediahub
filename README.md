@@ -129,10 +129,10 @@ Docker’da worker uchun faylni read-only volume bilan ulang va konteyner
 ichidagi yo‘lni `INSTAGRAM_COOKIES_FILE` ga yozing; tekshiruv uchun bot
 konteyneriga ham shu faylni shu yo‘lda ulash kerak. Fayl image’ga kiritilmaydi.
 
-Admin paneldagi **📷 Story yuklash** yoki `/story` yo‘riqnoma va cookie
-faylining mavjudligi/muddatini ko‘rsatadi (Instagram sessiyani amalda
-qabul qilishini faqat havola yuklanayotganda tekshirish mumkin). Story uchun
-avval yt-dlp web transporti, kerak bo‘lsa Instaloader ishlatiladi. Keyin chatga havolani yuboring:
+Admin hisobidan havolani chatga to‘g‘ridan-to‘g‘ri yuboring. Cookie faylining
+mavjudligi va muddati so‘rov qabul qilinishidan oldin tekshiriladi; Instagram
+sessiyani amalda qabul qilishi esa yuklash paytida tekshiriladi. Story uchun
+avval yt-dlp web transporti, kerak bo‘lsa Instaloader ishlatiladi:
 
 - `https://www.instagram.com/stories/username/123456/` — aynan shu story;
 - `https://www.instagram.com/stories/username/` — barcha ko‘rinadigan faol storylar.
@@ -157,7 +157,6 @@ Menu’dagi taklifni tanlab, alohida Yuborish bosish kerak emas). Faqat
 adminlarga ko‘rinadi — oddiy foydalanuvchilar bu tugmani ko‘rmaydi.
 
 - **📊 Statistika** — jami/faol/so‘nggi 24 soatdagi foydalanuvchilar soni.
-- **📷 Story yuklash** — cookie holati va story havolasi bo‘yicha yo‘riqnoma.
 - **📢 Xabar yuborish** — matn so‘raladi, so‘ng barcha (bloklamagan)
   foydalanuvchilarga kichik partiyalarda, Telegram flood-limitidan pastda
   yuboriladi. `TelegramRetryAfter` chiqsa avtomatik kutib qayta urinadi,

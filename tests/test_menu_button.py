@@ -36,6 +36,7 @@ async def test_default_commands_and_menu_button_are_set(monkeypatch) -> None:
     assert "start" in command_names
     assert "help" in command_names
     assert "admin" not in command_names  # not exposed to everyone
+    assert "story" not in command_names
 
     bot.set_chat_menu_button.assert_awaited_once()
     menu_button = bot.set_chat_menu_button.call_args.kwargs["menu_button"]
@@ -60,6 +61,7 @@ async def test_each_admin_gets_admin_command_in_their_own_scope(monkeypatch) -> 
         command_names = [c.command for c in call.kwargs["commands"]]
         assert "admin" in command_names
         assert "start" in command_names  # admins still get the base commands too
+        assert "story" not in command_names
 
 
 @pytest.mark.asyncio

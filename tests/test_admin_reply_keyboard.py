@@ -109,6 +109,7 @@ async def test_start_command_sends_reply_keyboard_to_admin(monkeypatch) -> None:
 
     assert bot.called is True
     sent_request = bot.call_args.args[0]
+    assert "story" not in sent_request.text.lower()
     assert sent_request.reply_markup is not None
     button_texts = [
         button.text

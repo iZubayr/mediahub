@@ -31,7 +31,7 @@ def load_instagram_cookies(filename: str) -> MozillaCookieJar:
 def require_story_session(filename: str) -> MozillaCookieJar:
     if not filename:
         raise AuthenticationRequired(
-            "Story uchun Instagram cookie sozlanmagan. Admin INSTAGRAM_COOKIES_FILE ni sozlashi kerak."
+            "Bu kontent uchun Instagram cookie sozlanmagan. Admin INSTAGRAM_COOKIES_FILE ni sozlashi kerak."
         )
     jar = load_instagram_cookies(filename)
     if not any(c.name == "sessionid" and c.value and not c.is_expired() for c in jar):

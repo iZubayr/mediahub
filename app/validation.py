@@ -48,7 +48,7 @@ def validate_instagram_url(value: str, *, allow_stories: bool = False) -> str:
 
     if parsed.path.startswith("/stories/") and not allow_stories:
         raise InvalidInstagramUrl(
-            "Story yuklash faqat adminlar uchun ruxsat etilgan. "
+            "Bu kontentni yuklash faqat adminlar uchun ruxsat etilgan. "
             "Post yoki Reel havolasini yuboring."
         )
 
@@ -61,7 +61,7 @@ def validate_instagram_url(value: str, *, allow_stories: bool = False) -> str:
     if is_story_url(value):
         match = STORY_PATH.fullmatch(parsed.path)
         if not match or match.group(1) == "highlights":
-            raise InvalidInstagramUrl("Story havolasi noto‘g‘ri. /stories/username/123456/ ko‘rinishidagi havolani yuboring.")
+            raise InvalidInstagramUrl("Instagram media havolasi noto‘g‘ri yoki to‘liq emas. To‘liq havolani yuboring.")
     elif not re.fullmatch(r"/(?:p|reel|reels|tv)/[A-Za-z0-9_-]+/?", parsed.path):
         raise InvalidInstagramUrl("Post yoki Reel havolasi to‘liq emas.")
 
