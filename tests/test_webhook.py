@@ -1,0 +1,186 @@
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from app import webhook
+from app.config import Settings
+from app.errors import QueueFull
+
+
+def settings(**kwargs):
+    return Settings(TELEGRAM_BOT_TOKEN="123:fake", DATABASE_URL="postgresql://unused",
+                    PUBLIC_BASE_URL="https://bot.example", TELEGRAM_WEBHOOK_SECRET="s" * 32, **kwargs)
+
+
+@pytest.fixture
+def configured_app():
+    app = webhook.create_app(settings())
+    app.state.settings = settings()
+    app.state.ready = True
+    app.state.bot = MagicMock()
+    app.state.inbox = MagicMock(enqueue=AsyncMock(return_value=True))
+    app.state.tasks = []
+    app.state.revision = "test-build"
+    return app
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret,status", [(None, 403), ("wrong", 403), ("s" * 32, 200)])
+async def test_webhook_authenticates_before_persisting(configured_app, secret, status):
+    headers = {} if secret is None else {"X-Telegram-Bot-Api-Secret-Token": secret}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        response = await client.post("/telegram/webhook", headers=headers, json={"update_id": 123})
+    assert response.status_code == status
+    assert configured_app.state.inbox.enqueue.await_count == (1 if status == 200 else 0)
+
+
+@pytest.mark.asyncio
+async def test_webhook_does_not_acknowledge_until_commit(configured_app):
+    entered, commit = asyncio.Event(), asyncio.Event()
+
+    async def enqueue(update):
+        entered.set()
+        await commit.wait()
+
+    configured_app.state.inbox.enqueue.side_effect = enqueue
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        task = asyncio.create_task(client.post("/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s" * 32}, json={"update_id": 1}))
+        await entered.wait()
+        assert not task.done()
+        commit.set()
+        assert (await task).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [QueueFull("full"), RuntimeError("secret database error"), TimeoutError()])
+async def test_unpersisted_updates_return_retryable_error(configured_app, error):
+    configured_app.state.inbox.enqueue.side_effect = error
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        response = await client.post("/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s" * 32}, json={"update_id": 1})
+    assert response.status_code == 503 and "secret" not in response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body,status", [(b"broken JSON", 400), (b'{}', 400), (b"x" * 262145, 413)], ids=["bad-json", "missing-id", "oversized"])
+async def test_invalid_or_large_body_is_never_enqueued(configured_app, body, status):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        response = await client.post("/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s" * 32}, content=body)
+    assert response.status_code == status
+    configured_app.state.inbox.enqueue.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_duplicate_update_is_acknowledged_without_dispatch(configured_app):
+    configured_app.state.inbox.enqueue.return_value = False
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        response = await client.post("/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s" * 32}, json={"update_id": 1})
+    assert response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_health_fails_if_a_worker_stops(configured_app):
+    configured_app.state.tasks = [MagicMock(done=lambda: True)]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        assert (await client.get("/health")).status_code == 503
+        assert (await client.get("/live")).status_code == 200
+
+
+@pytest.mark.parametrize("overrides", [
+    {"PUBLIC_BASE_URL": "http://bot.example"}, {"PUBLIC_BASE_URL": "https://user:password@bot.example"},
+    {"PUBLIC_BASE_URL": "https://bot.example/prefix"}, {"PUBLIC_BASE_URL": "https://bot.example:8300"},
+    {"TELEGRAM_WEBHOOK_SECRET": "contains spaces secret"}, {"TELEGRAM_WEBHOOK_SECRET": "short"},
+    {"WEBHOOK_PATH": "no-leading-slash"}, {"WEBHOOK_PATH": "/health"}, {"WEBHOOK_PATH": "/hook?x=y"},
+])
+def test_invalid_webhook_settings_rejected_without_printing_values(overrides):
+    values = {"PUBLIC_BASE_URL": "https://bot.example", "TELEGRAM_WEBHOOK_SECRET": "s" * 32, **overrides}
+    errors = Settings(**values).webhook_configuration_errors()
+    assert errors and all("password" not in error for error in errors)
+
+
+def patch_lifespan(monkeypatch, *, startup_error=False):
+    events = []
+    pool = MagicMock(close=AsyncMock(side_effect=lambda: events.append("pool-close")))
+    bot = MagicMock(id=123, session=MagicMock(close=AsyncMock(side_effect=lambda: events.append("bot-close"))),
+                    set_webhook=AsyncMock(side_effect=RuntimeError("Telegram unavailable") if startup_error else None), delete_webhook=AsyncMock())
+    dispatcher = MagicMock(emit_startup=AsyncMock(), emit_shutdown=AsyncMock(), resolve_used_update_types=lambda: ["message", "callback_query"])
+
+    async def background(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            events.append("worker-stop")
+
+    monkeypatch.setattr(webhook, "configure_logging", lambda: None)
+    monkeypatch.setattr(webhook, "create_pool", AsyncMock(return_value=pool))
+    monkeypatch.setattr(webhook, "Bot", lambda **kwargs: bot)
+    monkeypatch.setattr(webhook, "create_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr(webhook, "InstagramDownloader", MagicMock())
+    monkeypatch.setattr(webhook, "DownloadQueue", lambda *args: MagicMock(recover_stuck=AsyncMock()))
+    monkeypatch.setattr(webhook, "WebhookInbox", lambda *args: MagicMock(recover=AsyncMock()))
+    monkeypatch.setattr(webhook, "setup_menu_button", AsyncMock())
+    for name in ("_supervised_worker", "inbox_worker", "stuck_job_recovery_loop", "rate_limit_cleanup_loop", "inbox_recovery_loop"):
+        monkeypatch.setattr(webhook, name, background)
+    return events, pool, bot
+
+
+@pytest.mark.asyncio
+async def test_shutdown_waits_for_all_workers_and_keeps_webhook(monkeypatch):
+    events, pool, bot = patch_lifespan(monkeypatch)
+    app = webhook.create_app(settings())
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0)
+        assert app.state.ready
+        assert len(app.state.tasks) == 6  # one media, two update, three maintenance
+    assert events.count("worker-stop") == 6
+    assert events.index("bot-close") > max(i for i, event in enumerate(events) if event == "worker-stop")
+    assert events[-1] == "pool-close"
+    bot.delete_webhook.assert_not_called()
+    kwargs = bot.set_webhook.call_args.kwargs
+    assert kwargs["max_connections"] == 2 and kwargs["drop_pending_updates"] is False
+    assert kwargs["secret_token"] == "s" * 32
+
+
+@pytest.mark.asyncio
+async def test_startup_failure_closes_resources_without_removing_webhook(monkeypatch):
+    events, pool, bot = patch_lifespan(monkeypatch, startup_error=True)
+    app = webhook.create_app(settings())
+    with pytest.raises(RuntimeError):
+        async with app.router.lifespan_context(app):
+            pytest.fail("Startup should fail")
+    pool.close.assert_awaited_once()
+    bot.session.close.assert_awaited_once()
+    bot.delete_webhook.assert_not_called()
+
+
+def test_alwaysdata_sighup_uses_graceful_sigterm(monkeypatch):
+    import signal
+    import uvicorn
+
+    callbacks = {}
+    raised = []
+    monkeypatch.setattr(signal, "SIGHUP", 1, raising=False)
+    monkeypatch.setattr(signal, "signal", lambda signum, callback: callbacks.update({signum: callback}))
+    monkeypatch.setattr(signal, "raise_signal", raised.append)
+    run = MagicMock()
+    monkeypatch.setattr(uvicorn, "run", run)
+    webhook.main()
+    callbacks[1](1, None)
+    assert raised == [signal.SIGTERM]
+    assert run.call_args.kwargs["workers"] == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_schema_migration_closes_pool(monkeypatch):
+    from app import db
+
+    conn = MagicMock(execute=AsyncMock(side_effect=RuntimeError("migration failed")))
+    pool = MagicMock(close=AsyncMock())
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(db.asyncpg, "create_pool", AsyncMock(return_value=pool))
+    with pytest.raises(RuntimeError, match="migration failed"):
+        await db.create_pool(settings())
+    pool.close.assert_awaited_once()

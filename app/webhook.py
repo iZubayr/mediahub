@@ -1,86 +1,168 @@
+"""One process: webhook ingress (via HTTPS proxy), inbox and media workers."""
+
+import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 import hashlib
 import hmac
 import logging
-from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from pathlib import Path
+import signal
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.types import Update
 from fastapi import FastAPI, HTTPException, Request
+from pydantic import ValidationError
 
 from .bot import create_dispatcher, setup_menu_button
 from .config import Settings
 from .db import acquire_with_retry, create_pool
-from .logging_config import configure_logging
-
+from .downloader import InstagramDownloader
+from .errors import QueueFull
+from .limits import RateLimiter
+from .logging_config import configure_logging, log_runtime_settings
+from .queue import DownloadQueue
+from .webhook_inbox import WebhookInbox, inbox_recovery_loop, inbox_worker
+from .worker import _supervised_worker, rate_limit_cleanup_loop, stuck_job_recovery_loop
+from .worker_state import WorkerActivityTracker
 
 logger = logging.getLogger(__name__)
-settings = Settings()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    configure_logging()
-    if not settings.telegram_bot_token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
-    if not settings.public_base_url.startswith("https://"):
-        raise RuntimeError("PUBLIC_BASE_URL must start with https:// for Telegram webhook")
-    if len(settings.telegram_webhook_secret) < 16:
-        raise RuntimeError("TELEGRAM_WEBHOOK_SECRET must contain at least 16 characters")
-
-    pool = await create_pool(settings)
-    bot = Bot(
-        token=settings.telegram_bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
-    dispatcher = create_dispatcher(settings, pool)
-    await bot.set_webhook(
-        url=settings.webhook_url,
-        secret_token=settings.telegram_webhook_secret,
-        allowed_updates=dispatcher.resolve_used_update_types(),
-    )
-    await setup_menu_button(bot, settings)
-    app.state.bot = bot
-    app.state.dispatcher = dispatcher
-    app.state.pool = pool
-    logger.info("webhook_configured url=%s", settings.webhook_url)
+def build_revision() -> str:
     try:
-        yield
-    finally:
-        await bot.delete_webhook(drop_pending_updates=False)
-        await bot.session.close()
-        await pool.close()
+        return Path(__file__).with_name("build_revision.txt").read_text().strip()[:40]
+    except OSError:
+        return "dev"
 
 
-app = FastAPI(title="MediaHub Webhook", version="0.3.0", lifespan=lifespan)
+def create_app(config: Settings | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        configure_logging()
+        settings = config if config is not None else Settings()
+        errors = settings.webhook_configuration_errors()
+        if not settings.telegram_bot_token:
+            errors.append("TELEGRAM_BOT_TOKEN is not configured")
+        if errors:
+            raise RuntimeError(" ".join(errors))
+        log_runtime_settings(settings)
+        app.state.settings = settings
+        app.state.revision = build_revision()
+        app.state.ready = False
+        async with AsyncExitStack() as stack:
+            pool = await create_pool(settings)
+            stack.push_async_callback(pool.close)
+            bot = Bot(token=settings.telegram_bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+            stack.push_async_callback(bot.session.close)
+            activity = WorkerActivityTracker()
+            downloader = InstagramDownloader(settings)
+            queue = DownloadQueue(pool, settings)
+            limiter = RateLimiter(pool, settings)
+            dispatcher = create_dispatcher(settings, pool, activity, downloader)
+            stack.push_async_callback(dispatcher.emit_shutdown, bot=bot)
+            await dispatcher.emit_startup(bot=bot)
+            inbox = WebhookInbox(pool, settings, bot.id)
+            await queue.recover_stuck()
+            await inbox.recover()
+            await setup_menu_button(bot, settings)
+            await bot.set_webhook(
+                url=settings.webhook_url,
+                secret_token=settings.telegram_webhook_secret,
+                allowed_updates=dispatcher.resolve_used_update_types(),
+                max_connections=settings.webhook_max_connections,
+                drop_pending_updates=False,
+                request_timeout=20,
+            )
+            app.state.pool, app.state.bot, app.state.inbox = pool, bot, inbox
+            tasks = [asyncio.create_task(_supervised_worker(bot, pool, queue, limiter, downloader, settings, index, activity))
+                     for index in range(settings.worker_concurrency)]
+            tasks += [asyncio.create_task(inbox_worker(inbox, dispatcher, bot)) for _ in range(settings.webhook_update_workers)]
+            tasks += [asyncio.create_task(stuck_job_recovery_loop(queue, settings)),
+                      asyncio.create_task(rate_limit_cleanup_loop(limiter)),
+                      asyncio.create_task(inbox_recovery_loop(inbox))]
+            app.state.tasks = tasks
+            app.state.ready = True
+            logger.info("webhook_ready url=%s update_workers=%s max_connections=%s revision=%s", settings.webhook_url,
+                        settings.webhook_update_workers, settings.webhook_max_connections, app.state.revision)
+            try:
+                yield
+            finally:
+                app.state.ready = False
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                # Keep the webhook registered during restarts. Telegram
+                # retries while offline; deleteWebhook would disable delivery.
+
+    app = FastAPI(title="MediaHub Webhook", version="0.4.0", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.get("/live")
+    async def live():
+        return {"status": "ok"}
+
+    @app.get("/health")
+    async def health():
+        if not getattr(app.state, "ready", False) or any(task.done() for task in app.state.tasks):
+            raise HTTPException(status_code=503, detail="Workers not ready")
+        try:
+            async with asyncio.timeout(5):
+                async with acquire_with_retry(app.state.pool) as conn:
+                    await conn.fetchval("SELECT 1")
+        except Exception:
+            raise HTTPException(status_code=503, detail="Database unavailable") from None
+        return {"status": "ok", "database": "ok", "mode": "webhook", "delivery": "stream",
+                "workers": "embedded", "revision": app.state.revision}
+
+    @app.post("/{path:path}")
+    async def telegram_webhook(request: Request, path: str):
+        if not getattr(app.state, "ready", False):
+            raise HTTPException(status_code=503, detail="Not ready")
+        settings = app.state.settings
+        if "/" + path != settings.webhook_path:
+            raise HTTPException(status_code=404, detail="Not found")
+        received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not hmac.compare_digest(hashlib.sha256(received.encode()).digest(),
+                                   hashlib.sha256(settings.telegram_webhook_secret.encode()).digest()):
+            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > settings.webhook_max_body_bytes:
+                raise HTTPException(status_code=413, detail="Update too large")
+            body.extend(chunk)
+        try:
+            update = Update.model_validate_json(body, context={"bot": app.state.bot})
+        except (ValidationError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid Telegram update") from None
+        try:
+            async with asyncio.timeout(8):
+                await app.state.inbox.enqueue(update)
+        except QueueFull:
+            raise HTTPException(status_code=503, detail="Inbox full", headers={"Retry-After": "5"}) from None
+        except Exception as error:
+            logger.warning("webhook_persist_failed error=%s", type(error).__name__)
+            raise HTTPException(status_code=503, detail="Inbox unavailable", headers={"Retry-After": "5"}) from None
+        return {"ok": True}
+
+    return app
 
 
-@app.get("/health")
-async def health() -> dict[str, str]:
-    async with acquire_with_retry(app.state.pool) as conn:
-        await conn.fetchval("SELECT 1")
-    return {"status": "ok", "database": "ok", "mode": "webhook"}
+app = create_app()
 
 
-@app.post(settings.webhook_path)
-async def telegram_webhook(request: Request) -> dict[str, bool]:
-    received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-    if not hmac.compare_digest(
-        hashlib.sha256(received_secret.encode()).digest(),
-        hashlib.sha256(settings.telegram_webhook_secret.encode()).digest(),
-    ):
-        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+def main():
+    import uvicorn
 
-    try:
-        update = Update.model_validate(
-            await request.json(),
-            context={"bot": app.state.bot},
-        )
-    except Exception as exc:
-        logger.warning("invalid_telegram_update error=%s", type(exc).__name__)
-        raise HTTPException(status_code=400, detail="Invalid Telegram update") from exc
+    settings = Settings()
+    if hasattr(signal, "SIGHUP"):
+        # AlwaysData Service restart sends SIGHUP; uvicorn handles SIGTERM
+        # gracefully but not SIGHUP. Let workers persist interruptions first.
+        signal.signal(signal.SIGHUP, lambda _signum, _frame: signal.raise_signal(signal.SIGTERM))
+    uvicorn.run("app.webhook:app", host=settings.webhook_host, port=settings.webhook_port, workers=1,
+                access_log=False, limit_concurrency=24, timeout_graceful_shutdown=30)
 
-    await app.state.dispatcher.feed_update(app.state.bot, update)
-    return {"ok": True}
+
+if __name__ == "__main__":
+    main()

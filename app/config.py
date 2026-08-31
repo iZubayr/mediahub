@@ -1,5 +1,7 @@
 from functools import lru_cache
+import re
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -29,6 +31,10 @@ class Settings(BaseSettings):
     telegram_webhook_secret: str = Field(default="", alias="TELEGRAM_WEBHOOK_SECRET")
     webhook_host: str = Field(default="0.0.0.0", alias="WEBHOOK_HOST")
     webhook_port: int = Field(default=8080, alias="WEBHOOK_PORT")
+    webhook_max_connections: int = Field(default=2, ge=1, le=20, alias="WEBHOOK_MAX_CONNECTIONS")
+    webhook_update_workers: int = Field(default=2, ge=1, le=4, alias="WEBHOOK_UPDATE_WORKERS")
+    webhook_max_pending_updates: int = Field(default=500, ge=1, le=5000, alias="WEBHOOK_MAX_PENDING_UPDATES")
+    webhook_max_body_bytes: int = Field(default=262144, ge=4096, le=1048576, alias="WEBHOOK_MAX_BODY_BYTES")
 
     max_queue_size: int = Field(default=500, alias="MAX_QUEUE_SIZE")
     worker_concurrency: int = Field(default=1, ge=1, le=16, alias="WORKER_CONCURRENCY")
@@ -85,6 +91,23 @@ class Settings(BaseSettings):
     @property
     def webhook_url(self) -> str:
         return f"{self.public_base_url.rstrip('/')}/{self.webhook_path.lstrip('/')}"
+
+    def webhook_configuration_errors(self) -> list[str]:
+        errors = []
+        try:
+            url = urlsplit(self.public_base_url)
+            valid_url = (url.scheme == "https" and url.hostname and not url.username and not url.password
+                         and url.path in {"", "/"} and not url.query and not url.fragment
+                         and url.port in {None, 443, 80, 88, 8443})
+        except ValueError:
+            valid_url = False
+        if not valid_url:
+            errors.append("PUBLIC_BASE_URL must be a public HTTPS origin without a path, query or credentials.")
+        if not re.fullmatch(r"/[A-Za-z0-9_/-]+", self.webhook_path) or self.webhook_path in {"/health", "/live"}:
+            errors.append("WEBHOOK_PATH must be an absolute path such as /telegram/webhook, distinct from /health and /live.")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,256}", self.telegram_webhook_secret):
+            errors.append("TELEGRAM_WEBHOOK_SECRET must contain 16-256 ASCII letters, digits, underscores or hyphens.")
+        return errors
 
 
 @lru_cache(maxsize=1)

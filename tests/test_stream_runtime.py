@@ -16,6 +16,7 @@ def test_missing_ffmpeg_and_unwritable_temp_do_not_block_stream_check(tmp_path, 
     target = tmp_path / "file-not-directory"
     target.write_text("keep")
     settings = Settings(TELEGRAM_BOT_TOKEN="private-token", DATABASE_URL="private-database",
+                        PUBLIC_BASE_URL="https://bot.example", TELEGRAM_WEBHOOK_SECRET="a" * 32,
                         FFMPEG_BINARY="nonexistent", FFPROBE_BINARY="nonexistent", TEMP_DIR=str(target))
     assert check_runtime(settings)
     output = capsys.readouterr().out
@@ -41,7 +42,7 @@ def test_legacy_command_defaults_to_stream_check(monkeypatch):
 
 
 def test_runtime_check_warns_about_old_server_settings(capsys):
-    assert check_runtime(Settings(TELEGRAM_BOT_TOKEN="x", DATABASE_URL="x", WORKER_CONCURRENCY=4, STUCK_JOB_TIMEOUT_SECONDS=600))
+    assert check_runtime(Settings(TELEGRAM_BOT_TOKEN="x", DATABASE_URL="x", PUBLIC_BASE_URL="https://bot.example", TELEGRAM_WEBHOOK_SECRET="a" * 32, WORKER_CONCURRENCY=4, STUCK_JOB_TIMEOUT_SECONDS=600))
     output = capsys.readouterr().out
     assert "WORKER_CONCURRENCY=1" in output and "STUCK_JOB_TIMEOUT_SECONDS=120" in output
 

@@ -4,6 +4,7 @@ from .config import STREAM_CHUNK_SIZE, Settings
 
 
 def check_runtime(settings: Settings) -> bool:
+    print("Updates: webhook; HTTP + inbox + media workers in one Python process")
     print("Delivery: stream (Instagram -> Telegram)")
     print("Disk media cache: disabled; transcoding: disabled; FFmpeg/ffprobe: not required")
     print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
@@ -15,12 +16,15 @@ def check_runtime(settings: Settings) -> bool:
     if settings.stuck_job_timeout_seconds > 120:
         print("WARNING: set STUCK_JOB_TIMEOUT_SECONDS=120 to report interrupted jobs sooner.")
     available = True
+    for error in settings.webhook_configuration_errors():
+        print(f"FAIL: {error}")
+        available = False
     for name, value in (("TELEGRAM_BOT_TOKEN", settings.telegram_bot_token), ("DATABASE_URL", settings.database_url)):
         if not value.strip():
             print(f"FAIL: {name} is not configured in .env.")
             available = False
     if available:
-        print("OK: stream configuration. Network, credentials and phone playback were not tested.")
+        print("OK: webhook + stream configuration. Network, credentials and phone playback were not tested.")
     return available
 
 

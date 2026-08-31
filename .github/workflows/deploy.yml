@@ -3,6 +3,11 @@ name: Deploy to AlwaysData
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-alwaysdata
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -15,5 +20,4 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           command_timeout: 20m
-          debug: true
           script: bash /home/zubayr/mediahub/deploy.sh

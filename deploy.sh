@@ -1,92 +1,50 @@
 #!/bin/bash
 set -uo pipefail
-# Note: intentionally NOT using `set -e` at the top level. Instead, each
-# critical step below checks its own exit code explicitly and exits with a
-# clear error message. This avoids the failure mode where a single
-# non-essential command (e.g. pkill finding no matching process, which is
-# normal and expected) silently aborts the entire deploy with no
-# indication of which step actually failed — GitHub Actions would only
-# show "exit code 1" with no further detail.
 
-# Run on the AlwaysData server by GitHub Actions over SSH after every push
-# to main. Safe to run by hand too: `bash deploy.sh`
+# Run on the SSH host. AlwaysData Services run elsewhere; do not use pkill.
+cd /home/zubayr/mediahub || { echo "FATAL: project directory not found"; exit 1; }
 
-cd /home/zubayr/mediahub || { echo "FATAL: /home/zubayr/mediahub not found"; exit 1; }
-
-echo "== Pulling latest code =="
-if ! git fetch origin main; then
-    echo "FATAL: git fetch failed"
+if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "FATAL: tracked local edits exist. Resolve them before deployment."
     exit 1
 fi
-if ! git reset --hard origin/main; then
-    echo "FATAL: git reset failed"
+if ! git fetch origin main || ! git merge --ff-only origin/main; then
+    echo "FATAL: could not fast-forward to origin/main"
     exit 1
 fi
-echo "Now at commit: $(git rev-parse --short HEAD)"
+revision=$(git rev-parse HEAD) || exit 1
 
-echo "== Checking virtual environment =="
-if [ ! -d ".venv" ]; then
-    echo ".venv not found, creating a new virtual environment..."
-    if ! python3 -m venv .venv; then
-        echo "FATAL: venv creation failed"
-        exit 1
-    fi
-fi
-
-echo "== Installing dependencies =="
-if ! .venv/bin/python -m pip install -q --upgrade pip; then
-    echo "WARNING: pip self-upgrade failed, continuing with existing pip"
+if [ ! -d .venv ]; then
+    python3 -m venv .venv || exit 1
 fi
 if ! .venv/bin/python -m pip install -q --pre -r requirements.txt; then
-    echo "FATAL: pip install -r requirements.txt failed"
-    echo "Re-running verbosely for diagnostics:"
-    .venv/bin/python -m pip install --pre -r requirements.txt
+    echo "FATAL: dependency installation failed"
     exit 1
 fi
-echo "Dependencies installed OK"
-
-echo "== Checking stream configuration (no FFmpeg needed) =="
 if ! .venv/bin/python -m app.check_runtime; then
-    echo "FATAL: stream configuration check failed. See DEPLOY_ALWAYSDATA.md section 3.1."
+    echo "FATAL: webhook configuration failed; see DEPLOY_ALWAYSDATA.md"
     exit 1
 fi
-
-echo "== Checking Instagram browser impersonation support =="
-# yt-dlp's Instagram extractor relies on curl_cffi for browser/TLS
-# impersonation. `pip install yt-dlp` alone does not install it, which causes
-# public posts to fail with "Instagram sent an empty media response" on
-# server IPs. Check the service virtual environment, not the system Python.
+if ! .venv/bin/python -m app.restart_service --check; then
+    exit 1
+fi
 if ! .venv/bin/python -m yt_dlp --list-impersonate-targets 2>&1 | grep -Eq 'curl_cffi[[:space:]]*$'; then
-    echo "FATAL: yt-dlp browser impersonation is unavailable (curl_cffi missing or unusable)"
+    echo "FATAL: Instagram browser impersonation support is missing"
     exit 1
 fi
-echo "Instagram browser impersonation support OK"
-
-echo "== Restarting standalone service (if running) =="
-# The recommended run mode: one Service running app.standalone (polling +
-# worker together, no separate webhook Site needed). AlwaysData restarts
-# Services automatically once the old process exits. pkill exits non-zero
-# when it finds no matching process (e.g. you're not using this mode yet)
-# — that's expected and not a failure, hence `|| true`.
-pkill -f "python -m app.standalone" 2>/dev/null || true
-
-echo "== Restarting webhook Site (if running) =="
-# Only relevant if you're using webhook mode instead of standalone.
-pkill -f "uvicorn app.webhook" 2>/dev/null || true
-
-echo "== Restarting worker Service (if running) =="
-# Only relevant if you're using webhook mode instead of standalone.
-pkill -f "python -m app.worker" 2>/dev/null || true
-
-echo "== Waiting for restart =="
-sleep 5
-
-echo "== Health check (webhook mode only) =="
-if curl -fsS -m 5 "https://zubayr.alwaysdata.net/health" > /dev/null 2>&1; then
-  echo "Webhook /health OK"
-else
-  echo "No webhook Site responding on /health -- this is expected if you're running standalone mode instead. Check the 'mediahub' Service logs in the AlwaysData dashboard to confirm it restarted cleanly."
+# Read once at app startup so health can distinguish an old live process.
+printf '%s\n' "$revision" > app/build_revision.txt
+if ! .venv/bin/python -m app.restart_service; then
+    exit 1
 fi
 
-echo "== Deploy complete =="
-exit 0
+# Warmup can take time on a small host. Failure must fail deployment.
+for attempt in 1 2 3 4 5 6; do
+    sleep 5
+    if .venv/bin/python -m app.check_webhook --expected-revision "$revision"; then
+        echo "Deploy complete: webhook + streaming healthy at $revision"
+        exit 0
+    fi
+done
+echo "FATAL: new webhook service did not become healthy. Inspect the AlwaysData Service and Site."
+exit 1

@@ -3,8 +3,7 @@ import logging
 
 import asyncpg
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ChatType, ParseMode
+from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandStart
 from aiogram.types import (
     BotCommand,
@@ -20,13 +19,11 @@ from aiogram.types import (
 
 from .admin import create_admin_router, is_admin
 from .config import Settings
-from .db import create_pool
 from .downloader import InstagramDownloader
 from .errors import AuthenticationRequired, InvalidInstagramUrl, QueueFull
 from .instagram_session import require_story_session
 from .force_sub import ForceSubscribeMiddleware
 from .limits import RateLimiter
-from .logging_config import configure_logging
 from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_int
@@ -90,7 +87,7 @@ def create_dispatcher(
     activity_tracker: WorkerActivityTracker | None = None,
     downloader: InstagramDownloader | None = None,
 ) -> Dispatcher:
-    """Persist every request; standalone can wake its worker pool immediately.
+    """Persist every request; the webhook server wakes its worker pool immediately.
 
     The optional downloader argument is retained for callers of the previous
     API, but the handler no longer starts untracked in-memory downloads.
@@ -281,23 +278,7 @@ def create_dispatcher(
 
 
 async def main() -> None:
-    configure_logging()
-    settings = Settings()
-    if not settings.telegram_bot_token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
-
-    pool = await create_pool(settings)
-    bot = Bot(
-        token=settings.telegram_bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
-    dispatcher = create_dispatcher(settings, pool)
-    await setup_menu_button(bot, settings)
-    try:
-        await dispatcher.start_polling(bot)
-    finally:
-        await bot.session.close()
-        await pool.close()
+    raise SystemExit("Polling is disabled. Run python -m app.webhook instead (see DEPLOY_ALWAYSDATA.md).")
 
 
 if __name__ == "__main__":

@@ -5,17 +5,13 @@ from html import escape
 import asyncpg
 import httpx
 from aiogram import Bot
-from aiogram.client.default import DefaultBotProperties
-from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
 from aiogram.types import InputFile
 
 from .config import Settings
-from .db import create_pool
 from .downloader import InstagramDownloader, MediaItem
 from .errors import MediaHubError, UnsupportedMedia
 from .limits import RateLimiter
-from .logging_config import configure_logging, log_runtime_settings
 from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
@@ -185,7 +181,7 @@ async def build_caption(pool: asyncpg.Pool, source_url: str) -> str:
     line at all) — useful if the link isn't needed for a while without
     having to clear the link-text field itself.
     Requires HTML parse mode to be set on the Bot instance sending this
-    (see standalone.py/webhook.py/worker.py's Bot(default=...) setup) —
+    (see webhook.py's Bot(default=...) setup) —
     otherwise Telegram would show the raw <a href=...> markup as text.
     """
     link_enabled, link_text, caption_text = await asyncio.gather(
@@ -448,40 +444,7 @@ async def rate_limit_cleanup_loop(limiter: RateLimiter) -> None:
 
 
 async def main() -> None:
-    configure_logging()
-    settings = Settings()
-    log_runtime_settings(settings)
-    if not settings.telegram_bot_token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured")
-
-    pool = await create_pool(settings)
-    queue = DownloadQueue(pool, settings)
-    await queue.recover_stuck()
-    limiter = RateLimiter(pool, settings)
-    downloader = InstagramDownloader(settings)
-    bot = Bot(
-        token=settings.telegram_bot_token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
-    tasks = [
-        asyncio.create_task(
-            _supervised_worker(bot, pool, queue, limiter, downloader, settings, index)
-        )
-        for index in range(settings.worker_concurrency)
-    ]
-    tasks.append(asyncio.create_task(stuck_job_recovery_loop(queue, settings)))
-    tasks.append(asyncio.create_task(rate_limit_cleanup_loop(limiter)))
-    try:
-        # return_exceptions=True: one task's unhandled exception must not
-        # cancel every other still-healthy worker task via gather's default
-        # fail-fast behavior.
-        await asyncio.gather(*tasks, return_exceptions=True)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await bot.session.close()
-        await pool.close()
+    raise SystemExit("Workers are embedded in the webhook server. Run python -m app.webhook; do not run a separate worker Service.")
 
 
 if __name__ == "__main__":

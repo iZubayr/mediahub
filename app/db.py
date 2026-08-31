@@ -11,6 +11,23 @@ from .config import Settings
 logger = logging.getLogger(__name__)
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS mediahub_webhook_updates (
+    bot_id BIGINT NOT NULL,
+    update_id BIGINT NOT NULL,
+    ordering_key TEXT NOT NULL,
+    chat_id BIGINT,
+    payload JSONB,
+    status TEXT NOT NULL DEFAULT 'queued',
+    received_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    claimed_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    PRIMARY KEY (bot_id, update_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mediahub_webhook_pending
+    ON mediahub_webhook_updates (bot_id, status, update_id);
+CREATE INDEX IF NOT EXISTS idx_mediahub_webhook_ordering
+    ON mediahub_webhook_updates (bot_id, ordering_key, status);
+
 CREATE TABLE IF NOT EXISTS mediahub_jobs (
     job_id UUID PRIMARY KEY,
     user_id BIGINT NOT NULL,
@@ -143,8 +160,12 @@ async def create_pool(settings: Settings) -> asyncpg.Pool:
         # https://magicstack.github.io/asyncpg/current/faq.html#why-am-i-getting-prepared-statement-errors
         statement_cache_size=0,
     )
-    async with pool.acquire() as conn:
-        await conn.execute(SCHEMA)
+    try:
+        async with pool.acquire() as conn:
+            await conn.execute(SCHEMA)
+    except BaseException:
+        await pool.close()
+        raise
     logger.info("database_pool_ready")
     return pool
 

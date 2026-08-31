@@ -1,3 +1,37 @@
+# Webhook migratsiyasi tekshiruvi — 2026-08-31
+
+- `python -m pytest -q`: **296 passed**. Mahalliy `.env` testlarga kiritilmagan;
+  jonli botga xabar yuborish va webhook ro‘yxatini o‘zgartirish bajarilmagan.
+- Webhook kaliti, buzilgan/katta JSON, baza/navbat xatosida 503,
+  commit tugamasidan 200 bermaslik va takroriy update’lar test qilindi.
+- Boshlangan update bekor qilinganda uzilish holatini saqlash, handlerni
+  avtomatik qayta ishlatmaslik va bir chat uchun umumiy tartib kaliti tekshirildi.
+- Bitta media worker + ikkita update handler + maintenance vazifalari
+  bir processda ishga tushishi; shutdown’da hammasi tugagach bot/baza
+  yopilishi, webhook o‘chirilmasligi test qilindi. SIGHUP SIGTERM’ga
+  yo‘naltiriladi, AlwaysData restarti uvicorn graceful shutdown’idan o‘tadi.
+- Startup/migratsiya xatosida pool/session yopilishi tekshirildi.
+- Eski polling va alohida worker buyruqlari endi ishga tushmaydi.
+- Deploy helper faqat ko‘rsatilgan, yoqilgan webhook Service’ni restart
+  qilishga ruxsat beradi. Eski build yoki noto‘g‘ri webhook URL health
+  tekshiruvini yiqitadi. Bular HTTP mocklari bilan tekshirildi.
+- PostgreSQL parseri 13 ta schema/query matnini tekshirdi. Jonli bazada
+  yangi jadval yaratilmagan; migratsiya birinchi server startup’da bajariladi.
+  Bu parser tekshiruvi jonli PostgreSQL integratsiya testi o‘rnini bosmaydi.
+- `pip check`, `compileall`, `git diff --check`, `bash -n deploy.sh` o‘tdi;
+  README’dagi 2 va deploy yo‘riqnomasidagi 5 Bash blokining sintaksisi tekshirildi.
+- Mahalliy `python -m app.check_runtime`: webhook + stream konfiguratsiyasi OK.
+  Serverdagi Service/Site konfiguratsiyasi, TLS va resurs sarfi tekshirilmagan.
+- Media oqimi, admin story, status o‘chishi va media navbati avvalgi
+  testlardan ham o‘tdi. aiohttp multipart parserining deprecation
+  ogohlantirishlari bor, test xatosi yo‘q.
+- Serverga deploy, yangi API token yaratish, jonli `setWebhook`, jonli
+  Telegram yuborish, monitoring yaratish va telefonda ijro sinovi bajarilmadi.
+
+## Avvalgi tekshiruvlar (tarixiy)
+
+Quyidagi eski rejim va test sonlari migratsiyadan oldingi holatni aks ettiradi.
+
 # Stream rejimi tekshiruvi — 2026-08-31
 
 - `python -m pytest -q`: **257 passed**. Jonli Telegram/Instagram so‘rovlari

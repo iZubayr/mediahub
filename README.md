@@ -45,7 +45,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   limit, navbat hajmi) `.env`ga tegmasdan admin panel orqali jonli
   o‘zgartiriladi;
 - **restartdan himoyalangan navbat**: har bir so‘rov avval Postgres’da
-  saqlanadi; standalone rejimda signal kutayotgan workerlarni darhol uyg‘otadi;
+  saqlanadi; webhook serveri signal kutayotgan workerlarni darhol uyg‘otadi;
 - **tezlik optimallashtirishlari**: daqiqalik va kunlik rate-limit
   tekshiruvlari ketma-ket emas, parallel (`asyncio.gather`) bajariladi;
   majburiy obuna bir nechta kanal bo‘lsa, ularning barchasi ham parallel
@@ -55,8 +55,9 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   60 soniyagacha uzaytirildi, admin tahrirlasa esa darhol (keshni
   kutmasdan) bekor qilinadi; broadcast xabarlari endi partiya ichida
   parallel yuboriladi (avval bittalab, endi 20 tadan bir vaqtda);
-- **bitta process ichida polling + worker** (`app/standalone.py`) —
-  alohida webhook Site’siz, faqat bitta Service’da to‘liq ishlaydi;
+- **bitta process ichida webhook + workerlar** (`app/webhook.py`) —
+  kiruvchi update bazaga saqlangach Telegram’ga javob qaytadi; takrorlar
+  `update_id` bo‘yicha cheklanadi. Polling olib tashlangan;
 - worker xato bo‘lsa to‘xtamaydi — har bir tsikl va har bir worker
   supervisor bilan o‘ralgan, muammo faqat log’ga yoziladi;
 - baza ulanishi Supabase pooler tomonidan uzilib qolsa, avtomatik bir marta
@@ -75,12 +76,16 @@ hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shman
 Oldingi `.env`dagi `FFMPEG_BINARY`, `FFPROBE_BINARY`, `VIDEO_*` qiymatlari
 video yuborishni o‘zgartirmaydi; ular faqat eski offline konvertatsiya
 utilitasi uchun saqlangan. Hozirgi o‘zgarish uchun Python paketlarini
-qayta o‘rnatish shart emas — yangi kod va Service restart kerak.
+qayta o‘rnatish shart emas — yangi kod, webhook sozlamalari va Service restart kerak.
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
 WORKER_CONCURRENCY=1
 STUCK_JOB_TIMEOUT_SECONDS=120
+PUBLIC_BASE_URL=https://your-domain.example
+WEBHOOK_PATH=/telegram/webhook
+# Tasodifiy kalit yaratish buyrug‘i deploy yo‘riqnomasida.
+TELEGRAM_WEBHOOK_SECRET=
 MAX_MEDIA_SIZE_MB=50
 DOWNLOAD_TIMEOUT_SECONDS=120
 UPLOAD_TIMEOUT_SECONDS=180
@@ -198,73 +203,35 @@ Panel ichidagi barcha tugmalar **shu xabarning o‘zini** (`edit_message_text`
 orqali) yangilaydi — har bosishda yangi xabar kelib, chatni to‘ldirmaydi.
 Eski `/stats` va `/channels` matn-buyruqlari ham qisqa yo‘l sifatida ishlaydi.
 
-## Ishga tushirish
+## Webhook orqali ishga tushirish
 
-1. Telegram’da bot yarating va token oling.
-2. `.env` ichidagi `TELEGRAM_BOT_TOKEN` qiymatini to‘ldiring.
-3. Servislarni ishga tushiring:
+Asosiy buyruq:
 
-```powershell
-docker compose up --build
+```bash
+python -m app.webhook
 ```
 
-Health-check:
+Python 3.12, mavjud Supabase/Postgres, public HTTPS manzil va maxfiy webhook
+kaliti kerak. `.env.example` — xavfsiz namuna; haqiqiy token/cookie Git’ga
+kiritilmaydi. `python -m app.check_runtime` sozlamalarni offline tekshiradi;
+`python -m app.check_webhook` ishga tushgan serverni faqat o‘qib tekshiradi.
 
-```text
-http://localhost:8080/health
-```
+**AlwaysData:** `/home/zubayr/mediahub`dagi kodni bitta **Advanced > Services**
+Service ishlatadi; **Web > Sites**dagi Reverse proxy HTTPS so‘rovlarini
+`http://services-zubayr.alwaysdata.net:8300`ga uzatadi. Alohida polling,
+worker yoki API process’i yo‘q. To‘liq qadamma-qadam yo‘riqnoma:
+[DEPLOY_ALWAYSDATA.md](DEPLOY_ALWAYSDATA.md).
 
-## Ishga tushirish rejimlari
+Docker’da `docker compose up --build -d --remove-orphans` bitta `bot` va lokal
+Postgres’ni ko‘taradi (oldingi worker/api konteynerlari olib tashlanadi;
+baza volume’i saqlanadi). `localhost:8080` Telegram uchun public webhook
+manzili emas; HTTPS reverse proxy yoki tunnel kerak. Supabase ishlatiladigan
+AlwaysData o‘rnatishida Docker/lokal Postgres talab qilinmaydi.
 
-Python 3.12 va Postgres (Supabase yoki lokal) kerak bo‘ladi. Redis
-umuman ishlatilmaydi.
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-### Standalone (tavsiya etiladi — bitta process, polling + worker)
-
-```powershell
-python -m app.standalone
-```
-
-Bitta process ichida bot ham xabar qabul qiladi (polling), ham
-navbatdagi yuklash vazifalarini bajaradi. Alohida webhook server yoki
-Site kerak emas — production’da ham shu rejim tavsiya etiladi (qarang:
-`DEPLOY_ALWAYSDATA.md`).
-
-### Ajratilgan polling + worker
-
-```powershell
-python -m app.bot
-python -m app.worker
-```
-
-Ikkita alohida process — bot faqat xabar qabul qilib navbatga qo‘yadi,
-worker alohida navbatni ishlaydi. Ko‘p yuklamali sozlashlarda foydali,
-lekin ikkita process’ni alohida kuzatish kerak.
-
-## Webhook rejimi
-
-Webhook uchun public HTTPS URL va maxfiy secret kerak:
-
-```env
-PUBLIC_BASE_URL=https://your-domain.example
-WEBHOOK_PATH=/telegram/webhook
-TELEGRAM_WEBHOOK_SECRET=kamida-16-belgidan-iborat-maxfiy-string
-```
-
-Ishga tushirish:
-
-```powershell
-uvicorn app.webhook:app --host 0.0.0.0 --port 8080
-python -m app.worker
-```
-
-Telegram webhook faqat HTTPS URL’ga ulanadi. AlwaysData service sozlamalari uchun [DEPLOY_ALWAYSDATA.md](DEPLOY_ALWAYSDATA.md) fayliga qarang.
+`/health` — baza va fon vazifalarining holati; `/live` — HTTP tirikligi.
+`app.bot`, `app.standalone` va alohida `app.worker` buyruqlari endi tushuntirish
+bilan to‘xtaydi; ular Telegram polling’ini yoqa olmaydi. Webhook har startup’da
+avtomatik ro‘yxatdan o‘tadi, shutdown’da o‘chirilmaydi.
 
 ## Testlar
 
@@ -274,10 +241,16 @@ pytest
 
 ## Muhim arxitektura qarori
 
-Bot process’i faqat URL’ni validatsiya qilib, job’ni Postgres jadvaliga
-qo‘shadi (`SELECT ... FOR UPDATE SKIP LOCKED` orqali). Og‘ir downloader va
-Telegram upload ishlari worker process’ida bajariladi. Bu 100 ta foydalanuvchi
-birdan link yuborganda bot update loop’ining qotib qolishining oldini oladi.
+HTTP handler maxfiy kalit va hajmni tekshirib, Telegram update’ini avval
+Postgres inbox’iga yozadi. Shundan keyin 200 qaytadi; baza/navbat muammosida
+503 Telegram’dan qayta yuborishni so‘raydi. Ikki cheklangan async handler
+inbox’ni ishlaydi; bitta chat bir vaqtda bitta handlerga beriladi.
+
+Media so‘rovi alohida durable job navbatiga o‘tadi; media worker shu Python
+jarayonida ishlaydi. Takroriy Telegram update’lari ikki kun davomida qayta
+ishlanmaydi, ishlangan payload JSON tozalanadi. Restartda boshlanmagan
+ishlar davom etadi; boshlangan handler uzilsa, yon ta’sirlar takrorlanmasligi
+uchun avtomatik replay o‘rniga uzilish bildiriladi.
 
 `StreamingInputFile` Instagram javobini HTTP oqimi sifatida ochadi va
 Telegram multipart so‘roviga kichik bo‘laklarda beradi. Telegram keyingi
