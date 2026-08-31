@@ -1,3 +1,22 @@
+# Webhook JSON tuzatishi — 2026-08-31
+
+- Production logidagi `PydanticSerializationError` mahalliy aiogram 3.31.0 /
+  Pydantic 2.13.5 bilan qayta hosil qilindi: `link_preview_options`ning
+  kelmagan maydonlariga qo‘shilgan `Default` obyektlari JSON bo‘la olmaydi.
+- Inbox endi `exclude_unset=True, by_alias=True` bilan faqat kirgan
+  maydonlarni saqlaydi. Aniq berilgan `false`/`null`, Telegram `from` aliasi,
+  noma’lum yangi JSON maydonlari va botga qayta bog‘lash saqlanadi.
+- Preview’li message/reply/callback/edited_message uchun 12 ta roundtrip
+  testi va HTTP → haqiqiy inbox → DB mock yo‘li uchun regressiya testi qo‘shildi.
+- `python -m pytest -q`: **309 passed**. `compileall` va `git diff --check` o‘tdi.
+- Jonli `check_webhook` faqat GET/health tekshiruvlarini bajardi: HTTPS,
+  embedded workerlar va ro‘yxatdan o‘tgan URL mos. Tekshiruv paytida 1 ta
+  Telegram update kutayotgan edi, oldingi delivery error qaydi mavjud.
+- Serverga kod joylashtirilmadi, webhook o‘zgartirilmadi, xabar yuborilmadi.
+  Yangi dependency, FFmpeg, secret almashtirish yoki DB migratsiyasi kerak emas.
+
+## Avvalgi tekshiruvlar
+
 # Webhook migratsiyasi tekshiruvi — 2026-08-31
 
 - `python -m pytest -q`: **296 passed**. Mahalliy `.env` testlarga kiritilmagan;

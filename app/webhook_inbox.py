@@ -33,6 +33,12 @@ class WebhookInbox:
 
     async def enqueue(self, update: Update) -> bool:
         ordering_key, chat_id = update_route(update)
+        # Incoming link_preview_options (also inside replies/callbacks) gain
+        # aiogram Default sentinels for omitted fields. They are not JSON
+        # values. Persist only fields received from Telegram, retaining wire
+        # aliases and explicitly supplied false/null values. Serialize before
+        # acquiring a database connection or the admission lock.
+        payload = update.model_dump_json(exclude_unset=True, by_alias=True)
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 # Serialize the small admission/claim transactions per bot.
@@ -45,7 +51,7 @@ class WebhookInbox:
                     raise QueueFull("Webhook inbox is full")
                 await conn.execute(
                     "INSERT INTO mediahub_webhook_updates (bot_id,update_id,ordering_key,chat_id,payload) VALUES ($1,$2,$3,$4,$5::jsonb)",
-                    self.bot_id, update.update_id, ordering_key, chat_id, update.model_dump_json(exclude_none=True),
+                    self.bot_id, update.update_id, ordering_key, chat_id, payload,
                 )
         self.activity.notify_queued()
         return True

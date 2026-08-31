@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+import json
 from unittest.mock import AsyncMock, MagicMock
 
 from aiogram.types import Update
@@ -113,3 +114,50 @@ def test_callback_and_message_from_same_chat_share_ordering_key():
     msg = Update.model_validate({"update_id": 1, "message": message})
     callback = Update.model_validate({"update_id": 2, "callback_query": {"id": "c", "chat_instance": "i", "from": message["from"], "message": message, "data": "admin:menu"}})
     assert update_route(msg) == update_route(callback) == ("chat:22", 22)
+
+
+@pytest.mark.parametrize("kind", ["message", "reply", "callback", "edited_message"])
+@pytest.mark.parametrize("preview", [{}, {"is_disabled": True}, {"is_disabled": False, "prefer_small_media": None}])
+@pytest.mark.asyncio
+async def test_link_preview_update_roundtrips_through_inbox_without_serializing_defaults(kind, preview):
+    from aiogram import Bot
+
+    message = {
+        "message_id": 7, "date": 1725091200,
+        "chat": {"id": 22, "type": "private"},
+        "from": {"id": 22, "is_bot": False, "first_name": "Sinov"},
+        "text": "https://www.instagram.com/reel/test/",
+        "link_preview_options": preview,
+        "future_telegram_field": {"value": 0, "enabled": False},
+    }
+    if kind == "callback":
+        raw = {"update_id": 33, "callback_query": {"id": "c", "chat_instance": "i", "from": message["from"], "message": message, "data": "check"}}
+    elif kind == "reply":
+        raw = {"update_id": 33, "message": {**message, "message_id": 8, "reply_to_message": message}}
+    else:
+        raw = {"update_id": 33, kind: message}
+
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[None, 0]))
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    inbox = WebhookInbox(pool_for(conn), Settings(), 123)
+    bot = Bot(token="123:synthetic-test-token")
+    dispatcher = MagicMock(feed_update=AsyncMock())
+    try:
+        update = Update.model_validate_json(json.dumps(raw), context={"bot": bot})
+        assert await inbox.enqueue(update)
+        insert = next(call for call in conn.execute.call_args_list if "INSERT INTO" in call.args[0])
+        payload = insert.args[-1]
+        stored = json.loads(payload)
+        nested = (stored["callback_query"]["message"] if kind == "callback" else
+                  stored["message"]["reply_to_message"] if kind == "reply" else stored[kind])
+        assert nested["link_preview_options"] == preview
+        assert nested["from"] == message["from"] and "from_user" not in nested
+        assert nested["future_telegram_field"] == message["future_telegram_field"]
+        assert "synthetic-test-token" not in payload
+        await process_update(inbox, dispatcher, bot, {"update_id": 33, "status": "queued", "chat_id": 22, "payload": payload})
+        restored = dispatcher.feed_update.call_args.args[1]
+        assert restored.bot is bot
+        assert restored.model_dump_json(exclude_unset=True, by_alias=True) == payload
+    finally:
+        await bot.session.close()

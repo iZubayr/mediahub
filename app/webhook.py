@@ -142,7 +142,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         except QueueFull:
             raise HTTPException(status_code=503, detail="Inbox full", headers={"Retry-After": "5"}) from None
         except Exception as error:
-            logger.warning("webhook_persist_failed error=%s", type(error).__name__)
+            logger.warning("webhook_persist_failed update_id=%s error=%s", update.update_id, type(error).__name__)
             raise HTTPException(status_code=503, detail="Inbox unavailable", headers={"Retry-After": "5"}) from None
         return {"ok": True}
 

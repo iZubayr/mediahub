@@ -80,6 +80,29 @@ async def test_duplicate_update_is_acknowledged_without_dispatch(configured_app)
 
 
 @pytest.mark.asyncio
+async def test_real_inbox_accepts_webhook_with_link_preview(configured_app):
+    from app.webhook_inbox import WebhookInbox
+
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[None, 0]))
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+    pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+    configured_app.state.inbox = WebhookInbox(pool, configured_app.state.settings, 123)
+    raw = {"update_id": 1, "message": {
+        "message_id": 2, "date": 0, "chat": {"id": 22, "type": "private"},
+        "from": {"id": 22, "is_bot": False, "first_name": "Test"},
+        "text": "https://www.instagram.com/reel/test/", "link_preview_options": {"is_disabled": False},
+    }}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        response = await client.post("/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s" * 32}, json=raw)
+    assert response.status_code == 200
+    insert = next(call for call in conn.execute.call_args_list if "INSERT INTO" in call.args[0])
+    assert '"link_preview_options":{"is_disabled":false}' in insert.args[-1]
+
+
+@pytest.mark.asyncio
 async def test_health_fails_if_a_worker_stops(configured_app):
     configured_app.state.tasks = [MagicMock(done=lambda: True)]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
