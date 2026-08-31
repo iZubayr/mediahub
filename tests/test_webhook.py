@@ -83,7 +83,7 @@ async def test_duplicate_update_is_acknowledged_without_dispatch(configured_app)
 async def test_real_inbox_accepts_webhook_with_link_preview(configured_app):
     from app.webhook_inbox import WebhookInbox
 
-    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[None, 0]))
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(return_value=1))
     conn.transaction.return_value.__aenter__ = AsyncMock()
     conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
     pool = MagicMock()
@@ -98,8 +98,8 @@ async def test_real_inbox_accepts_webhook_with_link_preview(configured_app):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
         response = await client.post("/telegram/webhook", headers={"X-Telegram-Bot-Api-Secret-Token": "s" * 32}, json=raw)
     assert response.status_code == 200
-    insert = next(call for call in conn.execute.call_args_list if "INSERT INTO" in call.args[0])
-    assert '"link_preview_options":{"is_disabled":false}' in insert.args[-1]
+    insert = conn.fetchval.call_args
+    assert '"link_preview_options":{"is_disabled":false}' in insert.args[5]
 
 
 @pytest.mark.asyncio

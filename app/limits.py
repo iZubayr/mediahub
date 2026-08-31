@@ -58,29 +58,25 @@ class RateLimiter:
 
     async def allow_daily_download(self, user_id: int) -> bool:
         limit = await get_int(self.pool, "daily_download_limit", self.settings)
+        if limit <= 0:
+            return False
         day = datetime.now(timezone.utc).date()
         async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                value = await conn.fetchval(
-                    """
-                    INSERT INTO mediahub_rate_daily (user_id, day, count)
-                    VALUES ($1, $2, 1)
-                    ON CONFLICT (user_id, day)
-                    DO UPDATE SET count = mediahub_rate_daily.count + 1
-                    RETURNING count
-                    """,
-                    user_id,
-                    day,
-                )
-                if value <= limit:
-                    return True
-                await conn.execute(
-                    "UPDATE mediahub_rate_daily SET count = count - 1 "
-                    "WHERE user_id = $1 AND day = $2",
-                    user_id,
-                    day,
-                )
-        return False
+            # PostgreSQL locks/rechecks the conflicting row atomically. A
+            # rejected request does not increment, so no rollback UPDATE or
+            # explicit transaction round trips are needed.
+            value = await conn.fetchval(
+                """
+                INSERT INTO mediahub_rate_daily (user_id, day, count)
+                VALUES ($1, $2, 1)
+                ON CONFLICT (user_id, day)
+                DO UPDATE SET count = mediahub_rate_daily.count + 1
+                WHERE mediahub_rate_daily.count < $3
+                RETURNING count
+                """,
+                user_id, day, limit,
+            )
+        return value is not None
 
     async def release_daily_download(self, user_id: int) -> None:
         """Rolls back one daily-download increment. Used when

@@ -7,6 +7,7 @@ import hmac
 import logging
 from pathlib import Path
 import signal
+from time import perf_counter
 
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
@@ -108,13 +109,15 @@ def create_app(config: Settings | None = None) -> FastAPI:
         if not getattr(app.state, "ready", False) or any(task.done() for task in app.state.tasks):
             raise HTTPException(status_code=503, detail="Workers not ready")
         try:
+            database_started = perf_counter()
             async with asyncio.timeout(5):
                 async with acquire_with_retry(app.state.pool) as conn:
                     await conn.fetchval("SELECT 1")
+            database_ms = round((perf_counter() - database_started) * 1000)
         except Exception:
             raise HTTPException(status_code=503, detail="Database unavailable") from None
         return {"status": "ok", "database": "ok", "mode": "webhook", "delivery": "stream",
-                "workers": "embedded", "revision": app.state.revision}
+                "workers": "embedded", "revision": app.state.revision, "database_ms": database_ms}
 
     @app.post("/{path:path}")
     async def telegram_webhook(request: Request, path: str):
@@ -137,13 +140,16 @@ def create_app(config: Settings | None = None) -> FastAPI:
         except (ValidationError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid Telegram update") from None
         try:
+            persisted_started = perf_counter()
             async with asyncio.timeout(8):
-                await app.state.inbox.enqueue(update)
+                admitted = await app.state.inbox.enqueue(update)
         except QueueFull:
             raise HTTPException(status_code=503, detail="Inbox full", headers={"Retry-After": "5"}) from None
         except Exception as error:
             logger.warning("webhook_persist_failed update_id=%s error=%s", update.update_id, type(error).__name__)
             raise HTTPException(status_code=503, detail="Inbox unavailable", headers={"Retry-After": "5"}) from None
+        logger.info("webhook_persisted update_id=%s new=%s elapsed_ms=%.0f",
+                    update.update_id, admitted, (perf_counter() - persisted_started) * 1000)
         return {"ok": True}
 
     return app

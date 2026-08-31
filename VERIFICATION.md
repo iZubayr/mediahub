@@ -226,3 +226,61 @@ tiklay olmaydi. Serverga kod/sozlamalar yangilangach, o‘sha havolani qayta
 yuborish kerak. RAM limiti yetishmasa, pastroq o‘lcham yoki kattaroq RAM
 kerak bo‘lishi mumkin. Low-memory rejimida oldingi SSIM taqqoslash sonlari
 aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovidir.
+
+## Webhook va `/start` kechikishi — 2026-08-31
+
+- Jonli `/live` va `/health` HTTP 200 berdi; webhook/stream/embedded holati
+  tasdiqlandi, Telegram pending update soni 0 edi. Build revision `dev`
+  bo‘lgani uchun serverdagi aniq commit aniqlanmadi. Telegram’da avvalgi
+  delivery error qaydi bor; uning hozir faol ekanligi tasdiqlanmadi.
+- Iliq HTTP ulanishida uch o‘lchov: `/live` 147/166/169 ms, `/health`
+  553/1098/623 ms. Median farq 457 ms. Bu health yo‘lining qo‘shimcha
+  kutishiga dalil, lekin tarmoq tebranishi bor va bu Service → baza uchun
+  alohida o‘lchov emas.
+- Lokal `.env` pooler hududi `ap-south-1`; workstation’dan uchta `SELECT 1`
+  409/338/340 ms oldi. Server `.env` qiymatlari o‘qilmadi. Bu sonlar
+  AlwaysData’dan bazaga kechikish sifatida talqin qilinmasligi kerak.
+- Yangi `/health`dagi `database_ms` aynan Service’da pool olish, `SELECT 1`
+  va ulanishni pool’ga qaytarish vaqtini o‘lchaydi. `app.check_webhook`
+  buni HTTPS va checker → Telegram vaqtlaridan alohida chiqaradi.
+- Inbox admission 6 → 4, bo‘sh inbox claim 4 → 1, media claim 4 → 1,
+  muvaffaqiyatli daily counter 3 → 1 SQL/transaction amaliga kamaydi.
+  Bunda `BEGIN`/`COMMIT` sanalgan, pool va protokol xarajatlari kirmagan;
+  bu serverdagi end-to-end tezlashish koeffitsiyenti emas.
+- `python -m pytest -q`: **317 passed**, aiohttp’ning mavjud 14 ta
+  `unread_data()` deprecation ogohlantirishi. Yangi testlar bo‘sh inbox
+  lock olmasligi, probe’dan keyin boshqa worker olgan ish qayta
+  berilmasligi, bir amalli claim va interruption holatini tekshiradi.
+- Production kodidan olingan SQL’lar PGlite xotira bazasida bajarildi:
+  **30 assertion** — dedup, to‘la navbatdagi duplicate, chat tartibi,
+  boshqa chat/bot, interrupted holati va kunlik limitda ortiqcha count
+  yozilmasligi. Skript: `artifacts/sql-performance/verify.mjs`.
+  PGlite bir ulanishli; ko‘p DB sessiyali race/load testi bajarilmadi.
+- 5 ta yangi SQL so‘rovi mavjud Supabase sxemasiga qarshi read-only
+  transaction ichida `prepare` qilindi: sintaksis va parametr turlari
+  qabul qilindi. INSERT/UPDATE/DELETE so‘rovlari u yerda bajarilmadi.
+- Ushbu tekshiruvda bot xabarlari yuborilmadi, webhook o‘zgartirilmadi,
+  production ma’lumotlari o‘zgartirilmadi. Kod lokalda; deploy/restart
+  bajarilmadi. End-to-end tezlikni yangi kod serverga chiqqach o‘lchash kerak.
+
+## GitHub Actions deploy tuzatishi — 2026-08-31
+
+- GitHub run `33368470550` logida pull va runtime tekshiruvi muvaffaqiyatli;
+  `.env.deploy`dagi restart sozlamalari yetishmagani/invalidligi sabab exit 1.
+  GitHub’da faqat uchta SSH secret borligi tekshirildi (qiymatlar o‘qilmadi).
+- Workflow endi testlardan keyin aynan run commitidagi `deploy.sh`ni oladi.
+  Script tanlangan SHA’ga fast-forward qilib o‘zini qayta ochadi; eski script,
+  main’dan oldinda ketgan checkout yoki boshqa commit bilan davom etmaydi.
+  Dirty checkout o‘chirilmaydi; reset/clean ishlatilmaydi.
+- Optional ALWAYSDATA GitHub Secrets qo‘llanadi, bo‘sh env qiymatlari serverdagi
+  `.env.deploy`ni to‘sib qo‘ymaydi. Xatoda faqat sozlama nomi yoki API operation
+  va HTTP status chiqadi; token va API response body chiqmaydi.
+- `grep -q`/pipefail noto‘g‘ri xatosi bartaraf qilindi; revision marker atomik
+  yoziladi va marker yozilmasa restart qilinmaydi. Shell/YAML LF bilan saqlanadi.
+- **360 test o‘tdi**, jumladan haqiqiy Bash va disposable Git repos bilan
+  18 deploy testi. Ular haqiqiy server, API yoki pip ishlatmaydi. Bash syntax
+  va `git diff --check` ham o‘tdi. aiohttp deprecation ogohlantirishlari mavjud.
+- AlwaysData panelida Service `28018` enabled va uning command’i aynan
+  `/home/zubayr/mediahub/.venv/bin/python -m app.webhook` ekanligi tasdiqlandi.
+  Token yaratishdan oldin platforma 2FA talab qildi; autentifikatsiya kodlari
+  o‘qilmadi yoki saqlanmadi.

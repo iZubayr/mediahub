@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import suppress
 import logging
+from time import perf_counter
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import Update
@@ -12,6 +13,22 @@ from .errors import QueueFull
 from .worker_state import WorkerActivityTracker
 
 logger = logging.getLogger(__name__)
+
+# Reused for the unlocked availability probe and the locked claim. The probe
+# is only a hint: eligibility is checked again after taking the admission lock.
+_NEXT_UPDATE = """
+    SELECT current.*,
+           EXTRACT(EPOCH FROM (clock_timestamp() - current.received_at)) * 1000 AS queue_wait_ms
+    FROM mediahub_webhook_updates AS current
+    WHERE current.bot_id=$1 AND current.status IN ('queued','interrupted')
+      AND NOT EXISTS (
+        SELECT 1 FROM mediahub_webhook_updates AS other
+        WHERE other.bot_id=current.bot_id AND other.ordering_key=current.ordering_key
+          AND (other.status='processing' OR
+               (other.status IN ('queued','interrupted') AND other.update_id < current.update_id))
+      )
+    ORDER BY current.update_id LIMIT 1
+"""
 
 
 def update_route(update: Update) -> tuple[str, int | None]:
@@ -44,36 +61,49 @@ class WebhookInbox:
                 # Serialize the small admission/claim transactions per bot.
                 # Unlike row-only locks, this also protects an empty queue.
                 await conn.execute("SELECT pg_advisory_xact_lock($1)", self.bot_id)
-                if await conn.fetchval("SELECT 1 FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2", self.bot_id, update.update_id):
-                    return False
-                count = await conn.fetchval("SELECT count(*) FROM mediahub_webhook_updates WHERE bot_id=$1 AND status IN ('queued','processing','interrupted')", self.bot_id)
-                if count >= self.settings.webhook_max_pending_updates:
-                    raise QueueFull("Webhook inbox is full")
-                await conn.execute(
-                    "INSERT INTO mediahub_webhook_updates (bot_id,update_id,ordering_key,chat_id,payload) VALUES ($1,$2,$3,$4,$5::jsonb)",
-                    self.bot_id, update.update_id, ordering_key, chat_id, payload,
+                # Check deduplication/capacity and insert in one round trip.
+                # Keep the lock in a PREVIOUS statement: taking it inside a
+                # CTE could leave this statement using a pre-lock snapshot.
+                admitted = await conn.fetchval("""
+                    WITH existing AS (
+                        SELECT 1 FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2
+                    ), inserted AS (
+                        INSERT INTO mediahub_webhook_updates (bot_id,update_id,ordering_key,chat_id,payload)
+                        SELECT $1,$2,$3,$4,$5::jsonb
+                        WHERE NOT EXISTS (SELECT 1 FROM existing)
+                          AND (SELECT count(*) FROM mediahub_webhook_updates
+                               WHERE bot_id=$1 AND status IN ('queued','processing','interrupted')) < $6
+                        RETURNING 1
+                    )
+                    SELECT CASE WHEN EXISTS (SELECT 1 FROM existing) THEN 0
+                                WHEN EXISTS (SELECT 1 FROM inserted) THEN 1 ELSE -1 END
+                """, self.bot_id, update.update_id, ordering_key, chat_id, payload,
+                    self.settings.webhook_max_pending_updates,
                 )
+                if admitted == 0:
+                    return False
+                if admitted == -1:
+                    raise QueueFull("Webhook inbox is full")
         self.activity.notify_queued()
         return True
 
     async def claim(self):
         async with self.pool.acquire() as conn:
+            # Empty/blocked queues used to take the same global lock as an
+            # incoming /start, holding it across several network round trips.
+            # Idle workers now do one unlocked read; no admission lock or
+            # explicit BEGIN/COMMIT until there is work they can process.
+            if not await conn.fetchval("SELECT EXISTS (" + _NEXT_UPDATE + ")", self.bot_id):
+                return None
             async with conn.transaction():
                 await conn.execute("SELECT pg_advisory_xact_lock($1)", self.bot_id)
-                row = await conn.fetchrow("""
-                    SELECT current.* FROM mediahub_webhook_updates AS current
-                    WHERE current.bot_id=$1 AND current.status IN ('queued','interrupted')
-                      AND NOT EXISTS (
-                        SELECT 1 FROM mediahub_webhook_updates AS other
-                        WHERE other.bot_id=current.bot_id AND other.ordering_key=current.ordering_key
-                          AND (other.status='processing' OR
-                               (other.status IN ('queued','interrupted') AND other.update_id < current.update_id))
-                      )
-                    ORDER BY current.update_id LIMIT 1 FOR UPDATE OF current
+                return await conn.fetchrow("WITH candidate AS (" + _NEXT_UPDATE + " FOR UPDATE OF current)" + """
+                    UPDATE mediahub_webhook_updates AS claimed
+                    SET status='processing',claimed_at=now()
+                    FROM candidate
+                    WHERE claimed.bot_id=candidate.bot_id AND claimed.update_id=candidate.update_id
+                    RETURNING candidate.*
                 """, self.bot_id)
-                if row is not None:
-                    await conn.execute("UPDATE mediahub_webhook_updates SET status='processing',claimed_at=now() WHERE bot_id=$1 AND update_id=$2", self.bot_id, row["update_id"])
-                return row
 
     async def touch(self, update_id: int):
         async with self.pool.acquire() as conn:
@@ -110,6 +140,8 @@ async def _heartbeat(inbox: WebhookInbox, update_id: int):
 
 async def process_update(inbox: WebhookInbox, dispatcher: Dispatcher, bot: Bot, row):
     update_id = row["update_id"]
+    started = perf_counter()
+    logger.info("webhook_update_started update_id=%s queue_wait_ms=%s", update_id, row.get("queue_wait_ms"))
     heartbeat = asyncio.create_task(_heartbeat(inbox, update_id))
     try:
         if row["status"] == "interrupted":
@@ -134,6 +166,7 @@ async def process_update(inbox: WebhookInbox, dispatcher: Dispatcher, bot: Bot, 
     finally:
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
+        logger.info("webhook_update_finished update_id=%s elapsed_ms=%.0f", update_id, (perf_counter() - started) * 1000)
 
 
 async def inbox_worker(inbox: WebhookInbox, dispatcher: Dispatcher, bot: Bot):

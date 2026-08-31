@@ -160,6 +160,63 @@ Birinchi startup yangi `mediahub_webhook_updates` jadvali va indekslarini
 avtomatik yaratadi; mavjud baza jadvallari o‘chirilmaydi. Baza foydalanuvchisida
 CREATE TABLE/INDEX huquqi bo‘lishi kerak.
 
+### `/start` ham sekin bo‘lsa
+
+Webhook faqat update kelish usulini o‘zgartiradi. `/start` javobi ham
+Supabase inbox’i, worker claim’i, foydalanuvchi yozuvi va matn/obuna
+tekshiruvlaridan o‘tadi. Baza bilan har bir ketma-ket aloqa uzoq davom etsa,
+webhook’ka o‘tishning o‘zi bu kutishni yo‘qotmaydi. Media uchun bunga
+Instagram’dan manzilni topish va Instagram → Service → Telegram oqimi ham
+qo‘shiladi.
+
+Navbat optimizatsiyasidan keyin bo‘sh inbox worker’i admission lock’ini
+egallamaydi; bitta o‘qish yetadi. Update’ni qabul qilish 6 o‘rniga 4 ta,
+media job’ini olish 4 o‘rniga 1 ta SQL/transaction amalida bajariladi
+(`BEGIN`/`COMMIT` ham sanalgan; pool ulanish/reset xarajatlari kirmaydi).
+Dedup, chat ichidagi tartib va bazaga saqlangandan keyin HTTP 200 berish
+qoidalari o‘zgarmagan. Bu umumiy javob vaqtining shuncha marta tezlashishi
+degani emas.
+
+Yangi kod deploy qilingach, serverda shu tekshiruvni bajaring:
+
+```bash
+cd /home/zubayr/mediahub
+.venv/bin/python -m app.check_webhook
+```
+
+- `Service -> database (pool + SELECT 1)` — aynan ishlayotgan Service’dan
+  bazaga borib kelish va pool kutish vaqti. Bu `/health`ning `database_ms`
+  maydoni; kompyuteringizdan Supabase’ga o‘lchov emas.
+- `HTTPS health round trip` — checker’dan HTTPS saytga to‘liq vaqt;
+  yuqoridagi baza tekshiruvini ham o‘z ichiga oladi.
+- `This checker -> Telegram round trip` — buyruq ishlagan hostdan
+  Telegram’ga vaqt. AlwaysData SSH va Service hostlari turlicha bo‘lishi
+  mumkin; bu botdan xabar yuborishning aniq o‘lchovi emas.
+
+Service logida `/start` update ID’si yoki media job ID’si bo‘yicha qarang:
+
+| Log | Nimani o‘lchaydi |
+|---|---|
+| `webhook_persisted elapsed_ms` | Update’ni bazaga qabul qilish |
+| `webhook_update_started queue_wait_ms` | Bazaga kelganidan claim olinguncha kutish |
+| `webhook_update_finished elapsed_ms` | Handler va inbox yakunlash vaqti |
+| `job_claimed queue_wait_ms` | Media job’ining navbatda kutishi |
+| `media_resolved elapsed_ms` | Instagram’dan media manzilini aniqlash |
+| `stream_upload_completed elapsed_ms` | Bitta faylning manbadan o‘qilishi va Telegram tasdig‘igacha |
+
+`database_ms` doim yuqori bo‘lsa, Supabase hududi va pool bandligini
+tekshiring. Bazani ko‘chirishdan oldin backup va migratsiya rejasi kerak;
+ushbu o‘zgarish bazani ko‘chirmaydi. Inbox kutishi katta bo‘lsa, uzoq admin
+ishlari yoki boshqa handlerlar workerlarni band qilayotganini tekshiring.
+`media_resolved` uzoq bo‘lsa extractor/fallback loglarini, upload uzoq
+bo‘lsa fayl hajmi va tarmoqni tekshiring.
+
+AlwaysData Free hozir 256 MB RAM va ¼ CPU bilan cheklangan. Free’da
+`WORKER_CONCURRENCY=1`ni saqlang; ko‘proq worker RAM/CPU bosimini oshirib,
+sekinlikni kuchaytirishi mumkin. `POLL_INTERVAL_SECONDS`ni ko‘r-ko‘rona
+kamaytirish ham ko‘proq baza so‘rovi beradi: yangi ish kelganda worker
+allaqachon event orqali uyg‘otiladi. [AlwaysData tariflari](https://www.alwaysdata.com/en/offers/).
+
 ## 6. GitHub Actions orqali keyingi deploylar
 
 Eski `pkill` yo‘li olib tashlandi. SSH serveridan boshqa hostdagi Service’ni
@@ -176,6 +233,8 @@ ALWAYSDATA_SERVICE_ID=paneldagi_mediahub_service_id
 
 Tokenni imkon qadar faqat kerakli Service uchun huquqlar bilan cheklang.
 Service ID — Site ID emas. `.env.deploy` Git’ga kirmaydi, uni ulashmang.
+AlwaysData token yaratishdan oldin Profile → Authentication’da 2FA yoqishni
+talab qiladi; QR/OTP va recovery kodlarni faqat o‘zingiz saqlang.
 
 ```bash
 chmod 600 /home/zubayr/mediahub/.env.deploy
@@ -185,9 +244,25 @@ bash deploy.sh
 ```
 
 GitHub repository secrets: `SSH_HOST`, `SSH_USER`, `SSH_PRIVATE_KEY`.
-Workflow `main`ga push bo‘lganda yoki qo‘lda `workflow_dispatch` orqali ishlaydi.
-Deploy ketma-ket bajariladi; lokal tracked o‘zgarishlar bo‘lsa script ularni
-o‘chirib yubormaydi, xato bilan to‘xtaydi.
+Restart uchun yuqoridagi `.env.deploy` **yoki** GitHub repository secrets’da
+`ALWAYSDATA_API_TOKEN`, `ALWAYSDATA_ACCOUNT`, `ALWAYSDATA_SERVICE_ID` ham
+bo‘lishi shart. GitHub varianti tanlansa, ular faqat SSH deploy jarayoniga
+beriladi, repo fayliga yozilmaydi. Bo‘sh optional Secrets mavjud `.env.deploy`
+qiymatlarini bekor qilmaydi. Kalitlarni workflow YAML yoki chatga yozmang.
+
+Workflow `main`ga push bo‘lganda yoki shu branch uchun qo‘lda
+`workflow_dispatch` orqali ishlaydi. Avval Python 3.12’da testlar va Bash
+sintaksisi tekshiriladi; testlar o‘tmasa deploy boshlanmaydi. Serverdagi eski
+`deploy.sh`ni ishga tushirish o‘rniga workflow o‘z commitidagi scriptni Git’dan
+oladi. Script aynan shu revision’ga fast-forward qilib, yangilangan scriptni
+qayta ochadi. Server checkout’i oldinda yoki diverged bo‘lsa, yoxud tracked
+o‘zgarishlar bo‘lsa, avtomatik reset/clean qilmaydi — xato bilan to‘xtaydi.
+Deploylar ketma-ket bajariladi.
+
+`FAIL: missing or invalid deployment settings: ALWAYSDATA_...` xabari SSH
+ulanishidagi xato emas: restart konfiguratsiyasi yetishmayapti. Git pull
+muvaffaqiyatli bo‘lsa ham Service restart qilinmaguncha eski jarayon qoladi.
+Faqat ko‘rsatilgan sozlamalarni to‘ldiring va workflow’ni qayta ishga tushiring.
 
 Script paket/config tekshiruvi → aynan ko‘rsatilgan webhook Service’ni API
 orqali restart → yangi commit revision’i bilan HTTPS health tekshiruvini

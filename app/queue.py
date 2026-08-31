@@ -61,23 +61,26 @@ class DownloadQueue:
 
     async def claim(self) -> DownloadJob | None:
         async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                row = await conn.fetchrow(
-                    """
+            # One atomic statement replaces BEGIN, SELECT, UPDATE, COMMIT.
+            # RETURNING candidate.* retains the pre-claim interrupted status
+            # so an uncertain upload is reported instead of being replayed.
+            row = await conn.fetchrow("""
+                WITH candidate AS (
                     SELECT * FROM mediahub_jobs
                     WHERE status IN ('queued', 'interrupted')
                     ORDER BY created_at
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
-                    """
                 )
-                if row is None:
-                    return None
-                await conn.execute(
-                    "UPDATE mediahub_jobs SET status = 'processing', claimed_at = now() "
-                    "WHERE job_id = $1",
-                    row["job_id"],
-                )
+                UPDATE mediahub_jobs AS claimed
+                SET status = 'processing', claimed_at = now()
+                FROM candidate WHERE claimed.job_id = candidate.job_id
+                RETURNING candidate.*,
+                    EXTRACT(EPOCH FROM (clock_timestamp() - candidate.created_at)) * 1000 AS queue_wait_ms
+            """)
+        if row is None:
+            return None
+        logger.info("job_claimed job_id=%s queue_wait_ms=%s", row["job_id"], row.get("queue_wait_ms"))
         return DownloadJob.from_row(row)
 
     async def acknowledge(self, job: DownloadJob) -> None:

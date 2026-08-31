@@ -1,6 +1,7 @@
 .env
 .env.deploy
 app/build_revision.txt
+app/.build_revision.*
 .venv/
 __pycache__/
 *.py[cod]

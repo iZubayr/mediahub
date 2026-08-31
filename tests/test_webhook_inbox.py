@@ -33,16 +33,16 @@ async def test_concurrent_duplicate_delivery_is_stored_once_and_wakes_after_comm
             pending.clear()
 
     async def fetchval(sql, *args):
-        if "SELECT 1" in sql:
-            return 1 if (args[0], args[1]) in stored else None
-        return len(stored)
-
-    async def execute(sql, *args):
-        if "INSERT INTO" in sql:
-            pending.add((args[0], args[1]))
+        key = (args[0], args[1])
+        if key in stored:
+            return 0
+        if len(stored) >= args[5]:
+            return -1
+        pending.add(key)
+        return 1
 
     conn.transaction = transaction
-    conn.execute = AsyncMock(side_effect=execute)
+    conn.execute = AsyncMock()
     conn.fetchval = AsyncMock(side_effect=fetchval)
     inbox = WebhookInbox(pool_for(conn), Settings(), 123)
     inbox.activity.notify_queued = MagicMock(side_effect=lambda: assert_committed(stored, pending))
@@ -58,7 +58,7 @@ def assert_committed(stored, pending):
 
 @pytest.mark.asyncio
 async def test_full_inbox_rejects_new_update_but_acknowledges_existing_one():
-    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[None, 1, 1]))
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[-1, 0]))
     conn.transaction.return_value.__aenter__ = AsyncMock()
     conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
     inbox = WebhookInbox(pool_for(conn), Settings(WEBHOOK_MAX_PENDING_UPDATES=1), 123)
@@ -137,7 +137,7 @@ async def test_link_preview_update_roundtrips_through_inbox_without_serializing_
     else:
         raw = {"update_id": 33, kind: message}
 
-    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[None, 0]))
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(return_value=1))
     conn.transaction.return_value.__aenter__ = AsyncMock()
     conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
     inbox = WebhookInbox(pool_for(conn), Settings(), 123)
@@ -146,8 +146,8 @@ async def test_link_preview_update_roundtrips_through_inbox_without_serializing_
     try:
         update = Update.model_validate_json(json.dumps(raw), context={"bot": bot})
         assert await inbox.enqueue(update)
-        insert = next(call for call in conn.execute.call_args_list if "INSERT INTO" in call.args[0])
-        payload = insert.args[-1]
+        insert = conn.fetchval.call_args
+        payload = insert.args[5]
         stored = json.loads(payload)
         nested = (stored["callback_query"]["message"] if kind == "callback" else
                   stored["message"]["reply_to_message"] if kind == "reply" else stored[kind])

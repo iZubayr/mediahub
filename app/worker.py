@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from html import escape
+from time import perf_counter
 
 import asyncpg
 import httpx
@@ -217,10 +218,12 @@ async def send_item(
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
                 for attempt in range(settings.retry_attempts + 1):
                     direct_file = StreamingInputFile(item, settings, client)
+                    upload_started = perf_counter()
                     logger.info("stream_upload_started job_id=%s index=%s type=%s attempt=%s", job.job_id, index, item.media_type, attempt + 1)
                     try:
                         await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
-                        logger.info("stream_upload_completed job_id=%s index=%s bytes=%s", job.job_id, index, direct_file.bytes_sent)
+                        logger.info("stream_upload_completed job_id=%s index=%s bytes=%s elapsed_ms=%.0f",
+                                    job.job_id, index, direct_file.bytes_sent, (perf_counter() - upload_started) * 1000)
                         return
                     except TelegramRetryAfter as error:
                         if attempt >= settings.retry_attempts:
@@ -284,6 +287,7 @@ async def process_job(
     media_type: str | None = None
     item_count = 0
     cancelled = False
+    job_started = perf_counter()
     lease_task = asyncio.create_task(_keep_job_alive(queue, job))
     try:
         if job.interrupted:
@@ -295,7 +299,9 @@ async def process_job(
         # enqueueing, or a job may have bypassed the message router.
         validate_instagram_url(job.source_url, allow_stories=job.user_id in settings.admin_id_set)
         notify_status_text(bot, job, pool, "checking")
+        resolve_started = perf_counter()
         result = await downloader.resolve(job.source_url)
+        logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
         items = result.items
         total = len(items)
         item_count = total
@@ -309,7 +315,8 @@ async def process_job(
             status = "partial"
         elif not await delete_status(bot, job):
             await update_status(bot, job, await get_text(pool, "done"))
-        logger.info("job_completed job_id=%s items=%s partial=%s", job.job_id, total, result.partial)
+        logger.info("job_completed job_id=%s items=%s partial=%s elapsed_ms=%.0f",
+                    job.job_id, total, result.partial, (perf_counter() - job_started) * 1000)
     except asyncio.CancelledError:
         cancelled = True
         raise

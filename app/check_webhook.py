@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from time import perf_counter
 import httpx
 
 from .config import Settings
@@ -13,9 +14,18 @@ async def check_webhook(settings: Settings, expected_revision: str | None = None
         return False
     try:
         async with httpx.AsyncClient(timeout=15) as client:
+            started = perf_counter()
             response = await client.get(settings.public_base_url.rstrip("/") + "/health")
             response.raise_for_status()
             health = response.json()
+            print(f"HTTPS health round trip: {(perf_counter() - started) * 1000:.0f} ms")
+            database_ms = health.get("database_ms")
+            if isinstance(database_ms, (int, float)) and not isinstance(database_ms, bool):
+                print(f"Service -> database (pool + SELECT 1): {database_ms:.0f} ms")
+                if database_ms >= 200:
+                    print("WARNING: database round trips are slow. Check database region and pool load; /start also uses the database.")
+            else:
+                print("Database timing unavailable: deploy the timing-enabled build to measure it on the Service.")
             if not (health.get("status") == "ok" and health.get("mode") == "webhook"
                     and health.get("delivery") == "stream" and health.get("workers") == "embedded"):
                 print("FAIL: /health is not the integrated webhook + stream application.")
@@ -23,6 +33,7 @@ async def check_webhook(settings: Settings, expected_revision: str | None = None
             if expected_revision and health.get("revision") != expected_revision:
                 print("FAIL: /health reports an older/different build. Restart the correct Service.")
                 return False
+            started = perf_counter()
             response = await client.get(f"https://api.telegram.org/bot{settings.telegram_bot_token}/getWebhookInfo")
             response.raise_for_status()
             result = response.json()
@@ -30,6 +41,7 @@ async def check_webhook(settings: Settings, expected_revision: str | None = None
                 print("FAIL: Telegram rejected getWebhookInfo; verify the token.")
                 return False
             info = result["result"]
+            print(f"This checker -> Telegram round trip: {(perf_counter() - started) * 1000:.0f} ms")
             if info.get("url") != settings.webhook_url:
                 print("FAIL: Telegram webhook URL does not match PUBLIC_BASE_URL + WEBHOOK_PATH.")
                 return False
