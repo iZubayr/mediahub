@@ -1,3 +1,33 @@
+# Concurrency, DB va cache optimizatsiyasi — 2026-09-01
+
+- Standart media workerlar `1 → 2`, webhook update workerlar `2 → 4` qilindi.
+  Pool barcha parallel manbalarni hisoblab avtomatik o‘lchanadi; mahalliy
+  konfiguratsiyada `min=2, max=20`.
+- Minute/daily limitlar bitta atomik DB chaqiruviga birlashtirildi;
+  `mediahub_jobs` aktiv slotlar uchun canonical jadval bo‘ldi. User upsert
+  faqat ma'lumot o‘zgarganda yozadi, queue count uchun to‘liq qatorlar
+  Python’ga olib chiqilmaydi.
+- Force-sub a'zolik natijasi qisqa TTL bilan, Instagram resolve natijasi
+  single-flight bilan, muvaffaqiyatli bitta media esa Telegram `file_id`
+  bilan keshlanadi. Noto‘g‘ri `file_id` avtomatik o‘chirilib oddiy
+  resolve/upload yo‘liga qaytadi.
+- Pool kutishi/saturation, worker saturation, resolve bosqichlari va cache
+  hitlar loglanadi. Sekin/xatoli DB querylar doim ko‘rinadi; barcha querylarni
+  INFO’da o‘lchash faqat vaqtinchalik `DATABASE_QUERY_LOG_ALL=true` bilan
+  yoqiladi, aks holda idle polling log diskini to‘ldirmaydi.
+- `.venv\\Scripts\\python.exe -m pytest -q`: **444 passed, 23 skipped**.
+  `compileall`, `pip check`, `app.check_runtime` va `git diff --check` o‘tdi.
+- Supabase hostname `eu-west-3` (Paris) poolerini ko‘rsatadi; AlwaysData ham
+  Paris infratuzilmasida. Shu joylashuv bo‘yicha katta mintaqalararo RTT
+  ehtimoli tasdiqlanmadi.
+- GitHub Actions `2020189` uchun test va deploy’ni muvaffaqiyatli tugatgan,
+  lekin 2026-09-01 yakuniy tekshiruvda jonli `/health` va `/live` ikkalasi
+  ham Apache `503` qaytardi. AlwaysData umumiy statusi sog‘lom; Service
+  logisiz aniq sababni aytib bo‘lmaydi. Server restart qilinmadi va yangi
+  mahalliy tuzatishlar avtomatik deploy qilinmadi.
+
+## Avvalgi tekshiruvlar
+
 # Webhook JSON tuzatishi — 2026-08-31
 
 - Production logidagi `PydanticSerializationError` mahalliy aiogram 3.31.0 /
