@@ -231,8 +231,12 @@ ALWAYSDATA_ACCOUNT=zubayr
 ALWAYSDATA_SERVICE_ID=paneldagi_mediahub_service_id
 ```
 
-Tokenni imkon qadar faqat kerakli Service uchun huquqlar bilan cheklang.
 Service ID — Site ID emas. `.env.deploy` Git’ga kirmaydi, uni ulashmang.
+AlwaysData tokeni bog‘langan profilning huquqlarini oladi; token formasida
+uni faqat bitta Service restartiga cheklash yo‘q. Imkon bo‘lsa cheklangan
+huquqli alohida profil ishlating, aks holda kalitning kengroq huquqlarini
+hisobga oling. IP allowlist ham mavjud, lekin uni SSH hostining haqiqiy
+chiqish IP manzili bilan sozlash kerak. [Token huquqlari](https://help.alwaysdata.com/en/docs/admin-billing/profile/tokens/).
 AlwaysData token yaratishdan oldin Profile → Authentication’da 2FA yoqishni
 talab qiladi; QR/OTP va recovery kodlarni faqat o‘zingiz saqlang.
 
