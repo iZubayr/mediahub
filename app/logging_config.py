@@ -17,12 +17,12 @@ def current_rss_mb() -> float | None:
 
 def log_runtime_settings(settings) -> None:
     logging.getLogger(__name__).info(
-        "runtime_settings delivery=stream disk_cache=False transcode=False workers=%s chunk_kib=%s recovery_seconds=%s python_rss_mb=%s",
-        settings.worker_concurrency, STREAM_CHUNK_SIZE // 1024,
+        "runtime_settings delivery=stream disk_cache=False transcode=False media_workers=%s update_workers=%s db_pool_min=%s db_pool_max=%s chunk_kib=%s recovery_seconds=%s python_rss_mb=%s",
+        settings.worker_concurrency, settings.webhook_update_workers,
+        settings.effective_database_pool_min_size, settings.effective_database_pool_max_size,
+        STREAM_CHUNK_SIZE // 1024,
         settings.stuck_job_timeout_seconds, current_rss_mb(),
     )
-    if settings.worker_concurrency > 1:
-        logging.getLogger(__name__).warning("multiple_workers_configured workers=%s; use WORKER_CONCURRENCY=1 on AlwaysData Free", settings.worker_concurrency)
 
 
 def configure_logging() -> None:

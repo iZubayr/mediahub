@@ -31,15 +31,18 @@ def job():
 
 @pytest.mark.asyncio
 async def test_stale_jobs_keep_message_ids_and_do_not_return_to_upload_queue():
-    conn = MagicMock(execute=AsyncMock(side_effect=["UPDATE 2", "DELETE 1"]))
+    conn = MagicMock(
+        fetchrow=AsyncMock(return_value={"interrupted_count": 2, "released_slot_count": 1}),
+        execute=AsyncMock(),
+    )
     queue = DownloadQueue(fake_pool(conn), Settings(STUCK_JOB_TIMEOUT_SECONDS=120))
     assert await queue.recover_stuck() == 2
-    query, threshold = conn.execute.await_args_list[0].args
-    assert "SET status = 'interrupted'" in query and "DELETE" not in query
+    query, threshold = conn.fetchrow.await_args.args
+    assert "SET status = 'interrupted'" in query
     assert "WHERE status = 'processing'" in query and "claimed_at <" in query
     assert threshold == 120
-    orphan_query = conn.execute.await_args_list[1].args[0]
-    assert "NOT EXISTS" in orphan_query and "active.created_at <" in orphan_query
+    assert "NOT EXISTS" in query and "active.created_at <" in query
+    conn.execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -78,7 +81,7 @@ async def test_interrupted_upload_gets_final_warning_without_redownload(delivery
     assert "server uzilishi" in warning["text"] and warning["text"].startswith("❌")
     bot.delete_message.assert_not_awaited()
     queue.acknowledge.assert_awaited_once_with(original)
-    limiter.release_job_slot.assert_awaited_once()
+    limiter.release_job_slot.assert_not_awaited()
     assert history.await_args.args[-1] == "failed"
 
 

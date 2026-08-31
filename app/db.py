@@ -1,6 +1,9 @@
 import asyncio
+import hashlib
 import logging
+import re
 from contextlib import asynccontextmanager
+from time import perf_counter
 from typing import AsyncIterator
 
 import asyncpg
@@ -9,6 +12,117 @@ from .config import Settings
 
 
 logger = logging.getLogger(__name__)
+
+
+def _query_summary(query: str) -> tuple[str, str, str]:
+    """Return a stable, argument-free identity for an asyncpg query."""
+    normalized = " ".join(query.split())
+    operation = (re.search(r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DO|BEGIN|COMMIT|ROLLBACK)\b", normalized, re.I)
+                 or re.match(r"\S+", normalized))
+    operation_name = operation.group(0).upper() if operation else "UNKNOWN"
+    query_id = hashlib.sha256(normalized.encode()).hexdigest()[:12]
+    # SQL in this project uses placeholders for values. A short normalized
+    # prefix identifies the call site while never logging query arguments
+    # such as user IDs, captions, or signed Instagram URLs.
+    statement = normalized[:160]
+    return query_id, operation_name, statement
+
+
+def _log_query(record, slow_query_ms: float) -> None:
+    query_id, operation, statement = _query_summary(record.query)
+    elapsed_ms = record.elapsed * 1000
+    error = type(record.exception).__name__ if record.exception is not None else "none"
+    level = logging.WARNING if record.exception is not None or elapsed_ms >= slow_query_ms else logging.INFO
+    logger.log(
+        level,
+        "database_query query_id=%s operation=%s elapsed_ms=%.1f error=%s statement=%r",
+        query_id,
+        operation,
+        elapsed_ms,
+        error,
+        statement,
+    )
+
+
+def _connection_initializer(settings: Settings):
+    async def initialize(conn: asyncpg.Connection) -> None:
+        conn.add_query_logger(lambda record: _log_query(record, settings.database_slow_query_ms))
+
+    return initialize
+
+
+class _ObservedAcquireContext:
+    """Measure the wait asyncpg otherwise hides inside ``pool.acquire``."""
+
+    def __init__(self, owner: "ObservedPool", timeout: float | None) -> None:
+        self._owner = owner
+        self._inner = owner.raw_pool.acquire(timeout=timeout)
+
+    async def _acquire(self, *, as_context: bool):
+        size = self._owner.metric("get_size")
+        idle = self._owner.metric("get_idle_size")
+        maximum = self._owner.metric("get_max_size")
+        saturated = size is not None and idle == 0 and maximum is not None and size >= maximum
+        if saturated:
+            logger.warning("database_pool_saturated size=%s idle=%s max_size=%s", size, idle, maximum)
+        started = perf_counter()
+        error: BaseException | None = None
+        try:
+            if as_context:
+                return await self._inner.__aenter__()
+            return await self._inner
+        except BaseException as caught:
+            error = caught
+            raise
+        finally:
+            elapsed_ms = (perf_counter() - started) * 1000
+            level = (
+                logging.WARNING
+                if error is not None
+                else logging.INFO
+                if saturated or elapsed_ms >= self._owner.wait_log_ms
+                else logging.DEBUG
+            )
+            logger.log(
+                level,
+                "database_pool_acquire wait_ms=%.1f saturated=%s size=%s idle=%s max_size=%s error=%s",
+                elapsed_ms,
+                saturated,
+                size,
+                idle,
+                maximum,
+                type(error).__name__ if error is not None else "none",
+            )
+
+    async def __aenter__(self):
+        return await self._acquire(as_context=True)
+
+    async def __aexit__(self, *exc_info):
+        return await self._inner.__aexit__(*exc_info)
+
+    def __await__(self):
+        return self._acquire(as_context=False).__await__()
+
+
+class ObservedPool:
+    """Transparent asyncpg pool facade with acquisition-wait telemetry."""
+
+    def __init__(self, raw_pool: asyncpg.Pool, wait_log_ms: float) -> None:
+        self.raw_pool = raw_pool
+        self.wait_log_ms = wait_log_ms
+
+    def acquire(self, *, timeout: float | None = None) -> _ObservedAcquireContext:
+        return _ObservedAcquireContext(self, timeout)
+
+    def metric(self, method_name: str) -> int | None:
+        try:
+            value = getattr(self.raw_pool, method_name)()
+        except (AttributeError, TypeError):
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def __getattr__(self, name: str):
+        return getattr(self.raw_pool, name)
 
 # The two-integer advisory-lock namespace is separate from the bigint keys
 # used by the webhook inbox. All writers admitting media jobs share this gate.
@@ -46,6 +160,9 @@ CREATE TABLE IF NOT EXISTS mediahub_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_status_created
     ON mediahub_jobs (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_user_active
+    ON mediahub_jobs (user_id, job_id)
+    WHERE status IN ('queued', 'processing', 'interrupted');
 
 CREATE TABLE IF NOT EXISTS mediahub_active_jobs (
     user_id BIGINT NOT NULL,
@@ -175,8 +292,26 @@ BEGIN
 
     -- Keep these reads in statements AFTER the lock, not inside its CTE.
     -- A single gate also protects the initially empty tables across processes.
+    -- mediahub_jobs is the canonical active-job record.  Include unmatched
+    -- rows from the old reservation table so rolling upgrades and legacy
+    -- acquire_job_slot callers retain their slots without double-counting
+    -- rows written by an older application version.
     SELECT count(*) INTO active_count
-        FROM mediahub_active_jobs WHERE user_id = p_user_id;
+    FROM (
+        SELECT job.job_id
+        FROM mediahub_jobs AS job
+        WHERE job.user_id = p_user_id
+          AND job.status IN ('queued', 'processing', 'interrupted')
+        UNION ALL
+        SELECT active.job_id
+        FROM mediahub_active_jobs AS active
+        WHERE active.user_id = p_user_id
+          AND NOT EXISTS (
+              SELECT FROM mediahub_jobs AS job
+              WHERE job.job_id = active.job_id
+          )
+        LIMIT GREATEST(p_max_active_jobs, 0)
+    ) AS current_jobs;
     IF active_count >= p_max_active_jobs THEN
         RETURN QUERY SELECT 'active_limit'::TEXT, NULL::BIGINT;
         RETURN;
@@ -187,9 +322,9 @@ BEGIN
         RETURN;
     END IF;
 
-    -- A failure of either insert rolls back both. Do not swallow conflicts:
-    -- silently ignoring one could leave a queued job without its active slot.
-    INSERT INTO mediahub_active_jobs (user_id, job_id) VALUES (p_user_id, p_job_id);
+    -- The durable queue row is also the active-slot record.  Older releases
+    -- duplicated user_id/job_id in mediahub_active_jobs; retaining that table
+    -- only for unmatched legacy reservations makes this admission one write.
     INSERT INTO mediahub_jobs
         (job_id, user_id, chat_id, status_message_id, source_url, status)
         VALUES (p_job_id, p_user_id, p_chat_id, p_status_message_id, p_source_url, 'queued');
@@ -254,14 +389,25 @@ $admission_acl$;
 """
 
 
-async def create_pool(settings: Settings) -> asyncpg.Pool:
+async def create_pool(settings: Settings) -> ObservedPool:
     if not settings.database_url:
         raise RuntimeError("DATABASE_URL is not configured")
-    pool = await asyncpg.create_pool(
+    configured_max = settings.effective_database_pool_max_size
+    if settings.database_pool_max_size and configured_max < (
+        settings.worker_concurrency + settings.webhook_update_workers + 4
+    ):
+        logger.warning(
+            "database_pool_below_worker_demand max_size=%s media_workers=%s update_workers=%s",
+            configured_max,
+            settings.worker_concurrency,
+            settings.webhook_update_workers,
+        )
+    raw_pool = await asyncpg.create_pool(
         settings.database_url,
-        min_size=1,
-        max_size=max(settings.worker_concurrency + 2, 5),
+        min_size=settings.effective_database_pool_min_size,
+        max_size=configured_max,
         command_timeout=30,
+        init=_connection_initializer(settings),
         # Recycle connections that have sat idle for a while. Supabase's
         # pooler (and network paths in general) can silently drop
         # long-idle connections; without this, asyncpg only discovers a
@@ -278,13 +424,20 @@ async def create_pool(settings: Settings) -> asyncpg.Pool:
         # https://magicstack.github.io/asyncpg/current/faq.html#why-am-i-getting-prepared-statement-errors
         statement_cache_size=0,
     )
+    pool = ObservedPool(raw_pool, settings.database_pool_wait_log_ms)
     try:
         async with pool.acquire() as conn:
             await conn.execute(SCHEMA)
     except BaseException:
         await pool.close()
         raise
-    logger.info("database_pool_ready")
+    logger.info(
+        "database_pool_ready min_size=%s max_size=%s media_workers=%s update_workers=%s",
+        settings.effective_database_pool_min_size,
+        configured_max,
+        settings.worker_concurrency,
+        settings.webhook_update_workers,
+    )
     return pool
 
 

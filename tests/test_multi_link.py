@@ -44,8 +44,9 @@ def _patch_common(monkeypatch):
     monkeypatch.setattr("app.bot.get_text", _fake_get_text)
     monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
     monkeypatch.setattr("app.bot.upsert_user", AsyncMock(return_value=None))
-    monkeypatch.setattr("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True))
-    monkeypatch.setattr("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        "app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))
+    )
 
 
 @pytest.mark.asyncio
@@ -152,14 +153,14 @@ async def test_story_link_remains_rejected_for_a_regular_user(monkeypatch) -> No
 async def test_admin_without_cookie_is_rejected_before_limits_and_queue(monkeypatch):
     settings = _settings(monkeypatch, ADMIN_IDS="555")
     enqueue = AsyncMock(return_value=True)
-    allow_request = AsyncMock()
+    allow_download = AsyncMock()
     monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)
-    monkeypatch.setattr("app.limits.RateLimiter.allow_request", allow_request)
+    monkeypatch.setattr("app.limits.RateLimiter.allow_download", allow_download)
     dispatcher = create_dispatcher(settings, MagicMock())
     bot = _make_bot()
     await dispatcher.feed_update(bot, Update(update_id=6, message=_make_message("https://instagram.com/stories/person/123/", user_id=555)))
     enqueue.assert_not_awaited()
-    allow_request.assert_not_awaited()
+    allow_download.assert_not_awaited()
     assert "cookie" in bot.call_args.args[0].text
 
 

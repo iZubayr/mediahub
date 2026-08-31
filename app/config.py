@@ -32,12 +32,19 @@ class Settings(BaseSettings):
     webhook_host: str = Field(default="0.0.0.0", alias="WEBHOOK_HOST")
     webhook_port: int = Field(default=8080, alias="WEBHOOK_PORT")
     webhook_max_connections: int = Field(default=2, ge=1, le=20, alias="WEBHOOK_MAX_CONNECTIONS")
-    webhook_update_workers: int = Field(default=2, ge=1, le=4, alias="WEBHOOK_UPDATE_WORKERS")
+    webhook_update_workers: int = Field(default=4, ge=1, le=8, alias="WEBHOOK_UPDATE_WORKERS")
     webhook_max_pending_updates: int = Field(default=500, ge=1, le=5000, alias="WEBHOOK_MAX_PENDING_UPDATES")
     webhook_max_body_bytes: int = Field(default=262144, ge=4096, le=1048576, alias="WEBHOOK_MAX_BODY_BYTES")
 
     max_queue_size: int = Field(default=500, alias="MAX_QUEUE_SIZE")
-    worker_concurrency: int = Field(default=1, ge=1, le=16, alias="WORKER_CONCURRENCY")
+    worker_concurrency: int = Field(default=2, ge=1, le=16, alias="WORKER_CONCURRENCY")
+    # Zero derives the pool ceiling from every source of concurrent database
+    # work. Set a positive value only when the database plan imposes a lower
+    # hard client limit; too small a value moves the queue inside asyncpg.
+    database_pool_max_size: int = Field(default=0, ge=0, le=100, alias="DATABASE_POOL_MAX_SIZE")
+    database_pool_min_size: int = Field(default=2, ge=1, le=20, alias="DATABASE_POOL_MIN_SIZE")
+    database_pool_wait_log_ms: float = Field(default=25, ge=0, alias="DATABASE_POOL_WAIT_LOG_MS")
+    database_slow_query_ms: float = Field(default=250, ge=0, alias="DATABASE_SLOW_QUERY_MS")
     # How long a worker sleeps between polls when the queue is empty. Since
     # Postgres has no native BRPOPLPUSH-style blocking pop, workers poll on
     # an interval instead of blocking on Redis.
@@ -70,6 +77,24 @@ class Settings(BaseSettings):
     # This is only needed for posts that Instagram lets a logged-in account
     # view but deliberately hides from anonymous server requests.
     instagram_cookies_file: str = Field(default="", alias="INSTAGRAM_COOKIES_FILE")
+    # Resolved Instagram CDN URLs are signed, so keep this deliberately
+    # short. Zero disables the process-local resolve cache/single-flight
+    # result reuse (single-flight itself remains unnecessary in that mode).
+    instagram_resolve_cache_ttl_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        le=300,
+        alias="INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS",
+    )
+    # Telegram file_ids are durable, but the source post may later disappear
+    # or become private. Revalidate through Instagram after this age instead
+    # of serving a cached Telegram copy indefinitely. Zero disables it.
+    telegram_file_cache_ttl_seconds: int = Field(
+        default=86400,
+        ge=0,
+        le=604800,
+        alias="TELEGRAM_FILE_CACHE_TTL_SECONDS",
+    )
 
     # Admin panel: comma-separated Telegram numeric user IDs, e.g. "111,222".
     # These are the only accounts allowed to use /admin, /broadcast, /stats,
@@ -87,6 +112,30 @@ class Settings(BaseSettings):
     @property
     def max_media_size_bytes(self) -> int:
         return self.max_media_size_mb * 1024 * 1024
+
+    @property
+    def effective_database_pool_max_size(self) -> int:
+        """Connections needed without hiding runnable work inside asyncpg.
+
+        A media worker can briefly finalize three independent DB operations
+        in parallel. An update worker runs two rate-limit operations in
+        parallel on the legacy/admin paths. Webhook ingress has its own
+        Telegram connections, while three maintenance loops plus /health
+        account for the final four slots.
+        """
+        if self.database_pool_max_size:
+            return self.database_pool_max_size
+        return max(
+            8,
+            self.worker_concurrency * 3
+            + self.webhook_update_workers * 2
+            + self.webhook_max_connections
+            + 4,
+        )
+
+    @property
+    def effective_database_pool_min_size(self) -> int:
+        return min(self.database_pool_min_size, self.effective_database_pool_max_size)
 
     @property
     def webhook_url(self) -> str:

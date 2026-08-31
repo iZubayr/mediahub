@@ -330,9 +330,9 @@ async def process_job(
         lease_task.cancel()
         await asyncio.gather(lease_task, return_exceptions=True)
         await _stop_status_updates(job)
-        # These steps are independent of each other (a rate-limit slot
-        # release, temp-file cleanup, marking the job done in Postgres, and
-        # a watch-list history write) — running them concurrently instead
+        # These steps are independent of each other (temp-file cleanup,
+        # atomically acknowledging the job/legacy slot in Postgres, and a
+        # watch-list history write) — running them concurrently instead
         # of one after another shaves a bit more off the tail of every job.
         # record_download_if_watched is a single query that only writes if
         # the user is on the watch list, so it's essentially free for the
@@ -345,9 +345,8 @@ async def process_job(
                 queue.interrupt(job), downloader.cleanup(str(job.job_id)), return_exceptions=True,
             )
         else:
-            operations = ("release", "cleanup", "acknowledge", "history")
+            operations = ("cleanup", "acknowledge", "history")
             results = await asyncio.gather(
-                limiter.release_job_slot(job.user_id, job.job_id),
                 downloader.cleanup(str(job.job_id)),
                 queue.acknowledge(job),
                 record_download_if_watched(

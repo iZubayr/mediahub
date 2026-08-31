@@ -1,11 +1,13 @@
 import asyncio
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass, field, replace
 from html import unescape
 import logging
 import math
 from pathlib import Path
 import re
 import time
+from time import monotonic, perf_counter
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -24,7 +26,7 @@ from .errors import (
 )
 from .instagram_session import load_instagram_cookies, require_story_session
 from .story_extractor import InstagramStoryMediaIE
-from .validation import STORY_PATH, is_story_url
+from .validation import ALLOWED_HOSTS, STORY_PATH, is_story_url
 
 
 logger = logging.getLogger(__name__)
@@ -66,6 +68,8 @@ EMPTY_RESPONSE_ERROR_MARKERS = (
 # Keeps a transient Instagram refusal from occupying an AlwaysData worker slot
 # for several seconds before the independent fallbacks get a chance to run.
 EMPTY_RESPONSE_RETRY_DELAY_SECONDS = 0.5
+DEFAULT_RESOLVE_CACHE_TTL_SECONDS = 30.0
+RESOLVE_CACHE_MAX_ENTRIES = 128
 
 
 @dataclass(slots=True)
@@ -109,7 +113,74 @@ class InstagramDownloader:
             self._cookie_file = str(cookie_path)
             logger.warning("instagram_cookie_auth_enabled")
 
+        # Instagram CDN URLs are signed and eventually expire, so this is a
+        # deliberately short, process-local cache rather than durable state.
+        # It mainly helps when the same public Reel is submitted repeatedly
+        # within a burst. Concurrent identical requests also share one live
+        # extraction (single-flight), which avoids multiplying Instagram
+        # requests while all media workers are busy with the same URL.
+        configured_ttl = getattr(
+            settings,
+            "instagram_resolve_cache_ttl_seconds",
+            DEFAULT_RESOLVE_CACHE_TTL_SECONDS,
+        )
+        self._resolve_cache_ttl = (
+            float(configured_ttl)
+            if isinstance(configured_ttl, (int, float))
+            else DEFAULT_RESOLVE_CACHE_TTL_SECONDS
+        )
+        self._resolve_cache: OrderedDict[str, tuple[float, ResolveResult]] = OrderedDict()
+        self._resolve_inflight: dict[str, asyncio.Task[ResolveResult]] = {}
+
     async def resolve(self, source_url: str) -> ResolveResult:
+        cache_key = self._resolve_cache_key(source_url)
+        if cache_key is None or self._resolve_cache_ttl <= 0:
+            return await self._resolve_uncached(source_url)
+
+        now = monotonic()
+        cached = self._resolve_cache.get(cache_key)
+        if cached is not None:
+            cached_at, result = cached
+            age = now - cached_at
+            if age <= self._resolve_cache_ttl:
+                self._resolve_cache.move_to_end(cache_key)
+                logger.info(
+                    "media_resolve_cache_hit key=%s age_ms=%.0f",
+                    cache_key,
+                    age * 1000,
+                )
+                return self._clone_result(result)
+            self._resolve_cache.pop(cache_key, None)
+
+        task = self._resolve_inflight.get(cache_key)
+        if task is None:
+            task = asyncio.create_task(self._resolve_uncached(source_url))
+            self._resolve_inflight[cache_key] = task
+
+            def _finished(completed: asyncio.Task[ResolveResult]) -> None:
+                if self._resolve_inflight.get(cache_key) is completed:
+                    self._resolve_inflight.pop(cache_key, None)
+                # Retrieve an exception even if every waiter was cancelled,
+                # avoiding an unhandled-task warning. Awaiting callers still
+                # receive the same exception normally.
+                if not completed.cancelled():
+                    completed.exception()
+
+            task.add_done_callback(_finished)
+        else:
+            logger.info("media_resolve_singleflight_join key=%s", cache_key)
+
+        # A cancelled webhook/job must not cancel the shared extraction for
+        # another waiter. The underlying asyncio.to_thread call cannot be
+        # force-stopped safely anyway; each network stage has its own bound.
+        result = await asyncio.shield(task)
+        self._resolve_cache[cache_key] = (monotonic(), self._clone_result(result))
+        self._resolve_cache.move_to_end(cache_key)
+        while len(self._resolve_cache) > RESOLVE_CACHE_MAX_ENTRIES:
+            self._resolve_cache.popitem(last=False)
+        return self._clone_result(result)
+
+    async def _resolve_uncached(self, source_url: str) -> ResolveResult:
         try:
             info, partial = await asyncio.to_thread(self._extract_info, source_url)
         except DownloadError as exc:
@@ -155,9 +226,33 @@ class InstagramDownloader:
             raise MediaNotFound("Media topilmadi.")
         return ResolveResult(items=items, partial=partial and len(items) == 1)
 
+    @staticmethod
+    def _resolve_cache_key(source_url: str) -> str | None:
+        """Return a non-sensitive stable key for public post-like URLs.
+
+        Stories are intentionally excluded because their visibility and CDN
+        URLs are short-lived. Instagram shortcodes are case-sensitive, so the
+        captured value must not be lowercased.
+        """
+        if is_story_url(source_url):
+            return None
+        parsed = urlparse(source_url)
+        if (parsed.hostname or "").lower().rstrip(".") not in ALLOWED_HOSTS:
+            return None
+        shortcode = InstagramDownloader._extract_shortcode(source_url)
+        return f"shortcode:{shortcode}" if shortcode else None
+
+    @staticmethod
+    def _clone_result(result: ResolveResult) -> ResolveResult:
+        return ResolveResult(
+            items=[replace(item, headers=dict(item.headers)) for item in result.items],
+            partial=result.partial,
+        )
+
     def _extract_info(self, source_url: str) -> tuple[dict[str, Any], bool]:
         if is_story_url(source_url):
             return self._extract_story(source_url), False
+        chain_started = perf_counter()
         options = {
             "quiet": True,
             "no_warnings": True,
@@ -211,8 +306,19 @@ class InstagramDownloader:
                 for cookie in load_instagram_cookies(self._cookie_file):
                     ydl.cookiejar.set_cookie(cookie)
             try:
+                stage_started = perf_counter()
                 info = ydl.extract_info(source_url, download=False)
+                logger.info(
+                    "instagram_extract_stage stage=ytdlp outcome=success elapsed_ms=%.0f total_ms=%.0f",
+                    (perf_counter() - stage_started) * 1000,
+                    (perf_counter() - chain_started) * 1000,
+                )
             except DownloadError as exc:
+                logger.info(
+                    "instagram_extract_stage stage=ytdlp outcome=failed elapsed_ms=%.0f error=%s",
+                    (perf_counter() - stage_started) * 1000,
+                    type(exc).__name__,
+                )
                 message = str(exc).lower()
                 # With ignore_no_formats_error=True, a single-image post
                 # (no playlist at all) still raises here in some yt-dlp
@@ -235,37 +341,69 @@ class InstagramDownloader:
                     # extraction method.
                     logger.info("empty_response_retrying url=%s", source_url)
                     time.sleep(EMPTY_RESPONSE_RETRY_DELAY_SECONDS)
+                    retry_started = perf_counter()
                     try:
                         info = ydl.extract_info(source_url, download=False)
+                        logger.info(
+                            "instagram_extract_stage stage=ytdlp_retry outcome=success elapsed_ms=%.0f total_ms=%.0f",
+                            (perf_counter() - retry_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                        )
                         return info, False
                     except DownloadError as retry_exc:
                         logger.warning(
-                            "empty_response_retry_failed url=%s error=%s",
-                            source_url,
-                            retry_exc,
+                            "instagram_extract_stage stage=ytdlp_retry outcome=failed elapsed_ms=%.0f total_ms=%.0f error=%s",
+                            (perf_counter() - retry_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                            type(retry_exc).__name__,
                         )
 
                 if is_no_video or is_empty_response:
                     logger.info("trying_instaloader_fallback url=%s", source_url)
+                    fallback_started = perf_counter()
                     try:
                         result = self._extract_via_instaloader(source_url)
                         entry_count = len(result.get("entries", [result]))
                         logger.info(
-                            "instaloader_succeeded url=%s entries=%s", source_url, entry_count
+                            "instagram_extract_stage stage=instaloader outcome=success elapsed_ms=%.0f total_ms=%.0f entries=%s",
+                            (perf_counter() - fallback_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                            entry_count,
                         )
                         return result, False
-                    except UnsupportedMedia:
-                        pass
+                    except UnsupportedMedia as fallback_error:
+                        logger.warning(
+                            "instagram_extract_stage stage=instaloader outcome=failed elapsed_ms=%.0f total_ms=%.0f error=%s",
+                            (perf_counter() - fallback_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                            type(fallback_error).__name__,
+                        )
                     logger.warning(
                         "instaloader_failed_trying_open_graph url=%s "
                         "(carousel posts will only recover 1 image via this path)",
                         source_url,
                     )
+                    fallback_started = perf_counter()
                     try:
-                        return self._extract_open_graph(source_url), True
-                    except UnsupportedMedia:
-                        pass
-                    logger.error("all_fallbacks_exhausted url=%s", source_url)
+                        result = self._extract_open_graph(source_url)
+                        logger.info(
+                            "instagram_extract_stage stage=open_graph outcome=success elapsed_ms=%.0f total_ms=%.0f",
+                            (perf_counter() - fallback_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                        )
+                        return result, True
+                    except UnsupportedMedia as fallback_error:
+                        logger.warning(
+                            "instagram_extract_stage stage=open_graph outcome=failed elapsed_ms=%.0f total_ms=%.0f error=%s",
+                            (perf_counter() - fallback_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                            type(fallback_error).__name__,
+                        )
+                    logger.error(
+                        "all_fallbacks_exhausted url=%s total_ms=%.0f",
+                        source_url,
+                        (perf_counter() - chain_started) * 1000,
+                    )
                 raise
         if not isinstance(info, dict):
             raise MediaNotFound("Media ma’lumotlari topilmadi.")

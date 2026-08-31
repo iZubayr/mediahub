@@ -60,7 +60,7 @@ async def test_status_deleted_only_after_every_upload_and_pending_progress_stops
 
     bot.delete_message.assert_awaited_once_with(chat_id=2, message_id=42)
     queue.acknowledge.assert_awaited_once_with(job)
-    limiter.release_job_slot.assert_awaited_once_with(job.user_id, job.job_id)
+    limiter.release_job_slot.assert_not_awaited()
     downloader.cleanup.assert_awaited_once_with(str(job.job_id))
     assert history.await_args.args[-1] == "completed"
 

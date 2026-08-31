@@ -125,4 +125,4 @@ async def test_worker_rechecks_admin_permission_before_resolving_story():
         await process_job(MagicMock(), MagicMock(), queue, limiter, downloader, Settings(ADMIN_IDS="5"), job)
     downloader.resolve.assert_not_awaited()
     assert "admin" in status.call_args.args[-1].lower()
-    limiter.release_job_slot.assert_awaited_once()
+    limiter.release_job_slot.assert_not_awaited()

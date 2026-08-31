@@ -86,8 +86,8 @@ async def test_notify_status_text_does_not_block_caller() -> None:
 
 @pytest.mark.asyncio
 async def test_process_job_cleanup_runs_concurrently() -> None:
-    """Regression test: the three cleanup steps in process_job's finally
-    block (release_job_slot, downloader.cleanup, queue.acknowledge) must
+    """Regression test: the finalization steps in process_job's finally
+    block (downloader.cleanup and atomic queue.acknowledge) must
     run concurrently via asyncio.gather, not sequentially."""
     from app import worker as worker_module
 
@@ -101,11 +101,6 @@ async def test_process_job_cleanup_runs_concurrently() -> None:
 
     call_order = []
 
-    async def fake_release_job_slot(user_id, job_id):
-        call_order.append("release_start")
-        await asyncio.sleep(0.02)
-        call_order.append("release_end")
-
     async def fake_cleanup(job_id):
         call_order.append("cleanup_start")
         await asyncio.sleep(0.02)
@@ -116,7 +111,6 @@ async def test_process_job_cleanup_runs_concurrently() -> None:
         await asyncio.sleep(0.02)
         call_order.append("ack_end")
 
-    limiter.release_job_slot = fake_release_job_slot
     downloader.cleanup = fake_cleanup
     queue.acknowledge = fake_acknowledge
     downloader.resolve = AsyncMock(
@@ -131,9 +125,9 @@ async def test_process_job_cleanup_runs_concurrently() -> None:
     ):
         await worker_module.process_job(bot, pool, queue, limiter, downloader, settings, job)
 
-    # If the three cleanup calls ran sequentially, we'd see each one fully
+    # If the cleanup calls ran sequentially, we'd see each one fully
     # start-then-end before the next starts. Running concurrently means all
-    # three "_start" markers appear before any "_end" marker.
+    # both "_start" markers appear before any "_end" marker.
     starts = [event for event in call_order if event.endswith("_start")]
     first_end_index = next(i for i, event in enumerate(call_order) if event.endswith("_end"))
     assert all(call_order.index(s) < first_end_index for s in starts)
@@ -155,7 +149,6 @@ async def test_process_job_records_history_with_failed_status_on_error() -> None
     downloader = MagicMock()
     settings = MagicMock()
 
-    limiter.release_job_slot = AsyncMock()
     downloader.cleanup = AsyncMock()
     queue.acknowledge = AsyncMock()
     downloader.resolve = AsyncMock(side_effect=Exception("boom"))

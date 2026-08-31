@@ -46,7 +46,7 @@ def update_route(update: Update) -> tuple[str, int | None]:
 class WebhookInbox:
     def __init__(self, pool, settings: Settings, bot_id: int):
         self.pool, self.settings, self.bot_id = pool, settings, bot_id
-        self.activity = WorkerActivityTracker()
+        self.activity = WorkerActivityTracker(settings.webhook_update_workers, "webhook_update")
 
     async def enqueue(self, update: Update) -> bool:
         ordering_key, chat_id = update_route(update)
@@ -176,7 +176,11 @@ async def inbox_worker(inbox: WebhookInbox, dispatcher: Dispatcher, bot: Bot):
             if row is None:
                 await inbox.activity.wait_for_work(inbox.settings.poll_interval_seconds)
             else:
-                await process_update(inbox, dispatcher, bot, row)
+                await inbox.activity.enter()
+                try:
+                    await process_update(inbox, dispatcher, bot, row)
+                finally:
+                    await inbox.activity.exit()
         except asyncio.CancelledError:
             raise
         except Exception as error:

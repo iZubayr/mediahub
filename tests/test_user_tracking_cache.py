@@ -141,7 +141,7 @@ async def test_separate_trackers_never_share_activity_cache(clock):
 
 
 @pytest.mark.asyncio
-async def test_direct_upsert_still_persists_every_call():
+async def test_direct_upsert_has_database_side_write_debounce():
     execute = AsyncMock()
 
     class Pool:
@@ -158,6 +158,10 @@ async def test_direct_upsert_still_persists_every_call():
     await users.upsert_user(pool, 1, "user", "User")
     await users.upsert_user(pool, 1, "user", "User")
     assert execute.await_count == 2
+    query = execute.await_args.args[0]
+    assert "IS DISTINCT FROM" in query
+    assert "last_seen_at <= now() - interval '1 minute'" in query
+    assert "is_blocked = false" in query
 
 
 @pytest.mark.asyncio

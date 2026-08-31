@@ -20,6 +20,7 @@ import pytest_asyncio
 from app.config import Settings
 from app.db import DOWNLOAD_ADMISSION_LOCK_KEY, DOWNLOAD_ADMISSION_LOCK_NAMESPACE, SCHEMA
 from app.errors import QueueFull
+from app.limits import RateLimiter
 from app.models import DownloadJob
 from app.queue import DownloadQueue
 
@@ -68,6 +69,43 @@ async def test_atomic_admission_binds_fields_and_uses_one_database_call(monkeypa
     assert arguments == [job.job_id, job.user_id, job.chat_id, job.status_message_id, job.source_url, 2, 25]
     conn.transaction.assert_not_called()
     conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_legacy_enqueue_reuses_one_call_atomic_admission(monkeypatch):
+    queue, conn = mock_queue(monkeypatch, {"outcome": "accepted", "queue_size": 1})
+    job = make_job()
+
+    await queue.enqueue(job)
+
+    conn.fetchrow.assert_awaited_once()
+    query, *arguments = conn.fetchrow.await_args.args
+    assert "mediahub_enqueue_download" in query
+    assert arguments[:5] == [
+        job.job_id,
+        job.user_id,
+        job.chat_id,
+        job.status_message_id,
+        job.source_url,
+    ]
+    assert arguments[-2:] == [2_147_483_647, 25]
+    conn.transaction.assert_not_called()
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_acknowledge_removes_job_and_legacy_slot_in_one_call(monkeypatch):
+    queue, conn = mock_queue(monkeypatch)
+    job = make_job()
+
+    await queue.acknowledge(job)
+
+    conn.execute.assert_awaited_once()
+    query, job_id, user_id = conn.execute.await_args.args
+    assert "DELETE FROM mediahub_jobs" in query
+    assert "DELETE FROM mediahub_active_jobs" in query
+    assert (job_id, user_id) == (job.job_id, job.user_id)
+    conn.fetchrow.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -139,10 +177,12 @@ class AdmissionDatabase:
 
     async def assert_consistent(self, expected: int):
         jobs, slots = await self.rows()
-        assert len(jobs) == len(slots) == expected
-        assert {(row["job_id"], row["user_id"]) for row in jobs} == {
-            (row["job_id"], row["user_id"]) for row in slots
-        }
+        assert len(jobs) == expected
+        # New admissions use the durable job row as the slot.  During a
+        # rolling upgrade, old duplicate slot rows may still exist, but every
+        # such row must correspond to the same persisted job.
+        job_pairs = {(row["job_id"], row["user_id"]) for row in jobs}
+        assert {(row["job_id"], row["user_id"]) for row in slots} <= job_pairs
 
 
 @pytest_asyncio.fixture
@@ -242,6 +282,64 @@ async def assert_admission_owner_only(conn):
         "SELECT pg_catalog.has_function_privilege('public', $1::oid, 'EXECUTE')",
         function["oid"],
     ) is False
+
+
+@pytest.mark.asyncio
+async def test_postgres_combined_rate_limits_are_atomic_under_concurrency(admission_db):
+    limiter = RateLimiter(
+        admission_db.pool,
+        Settings(_env_file=None, REQUESTS_PER_MINUTE=3, DAILY_DOWNLOAD_LIMIT=2),
+    )
+
+    decisions = await asyncio.gather(*(limiter.allow_download(123) for _ in range(10)))
+
+    assert decisions.count((True, True)) == 2
+    assert decisions.count((True, False)) == 1
+    assert decisions.count((False, False)) == 7
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT count FROM mediahub_rate_minute WHERE user_id = 123"
+        ) == 10
+        assert await conn.fetchval(
+            "SELECT count FROM mediahub_rate_daily WHERE user_id = 123"
+        ) == 2
+
+
+@pytest.mark.asyncio
+async def test_postgres_minute_rejection_never_consumes_daily_credit(admission_db):
+    limiter = RateLimiter(
+        admission_db.pool,
+        Settings(_env_file=None, REQUESTS_PER_MINUTE=0, DAILY_DOWNLOAD_LIMIT=100),
+    )
+
+    assert await limiter.allow_download(123) == (False, False)
+
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT count FROM mediahub_rate_minute WHERE user_id = 123"
+        ) == 1
+        assert await conn.fetchval(
+            "SELECT count(*) FROM mediahub_rate_daily WHERE user_id = 123"
+        ) == 0
+
+
+@pytest.mark.asyncio
+async def test_postgres_legacy_slot_acquisition_is_atomic_when_empty(admission_db):
+    limiter = RateLimiter(
+        admission_db.pool,
+        Settings(_env_file=None, MAX_ACTIVE_JOBS_PER_USER=2),
+    )
+
+    results = await asyncio.gather(
+        *(limiter.acquire_job_slot(123, uuid4()) for _ in range(12))
+    )
+
+    assert results.count(True) == 2
+    assert results.count(False) == 10
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval(
+            "SELECT count(*) FROM mediahub_active_jobs WHERE user_id = 123"
+        ) == 2
 
 
 @pytest.mark.asyncio
@@ -390,6 +488,8 @@ async def test_postgres_admits_exact_queue_capacity_across_different_users(admis
     assert sum(result is True for result in results) == 3
     assert sum(isinstance(result, QueueFull) for result in results) == 9
     await admission_db.assert_consistent(3)
+    _, legacy_slots = await admission_db.rows()
+    assert legacy_slots == []
 
 
 @pytest.mark.asyncio
@@ -399,6 +499,23 @@ async def test_postgres_admits_exact_active_limit_from_empty_tables(admission_db
     assert results.count(True) == 2
     assert results.count(False) == 10
     await admission_db.assert_consistent(2)
+
+
+@pytest.mark.asyncio
+async def test_postgres_admission_honors_unmatched_legacy_reservations(admission_db):
+    legacy_job_id = uuid4()
+    async with admission_db.pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO mediahub_active_jobs (user_id, job_id) VALUES ($1, $2)",
+            1,
+            legacy_job_id,
+        )
+
+    assert await admission_db.queue(active_limit=1).enqueue_with_slot(make_job(1)) is False
+
+    jobs, slots = await admission_db.rows()
+    assert jobs == []
+    assert [(row["user_id"], row["job_id"]) for row in slots] == [(1, legacy_job_id)]
 
 
 @pytest.mark.asyncio

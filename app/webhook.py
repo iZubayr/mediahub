@@ -57,7 +57,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             stack.push_async_callback(pool.close)
             bot = Bot(token=settings.telegram_bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
             stack.push_async_callback(bot.session.close)
-            activity = WorkerActivityTracker()
+            activity = WorkerActivityTracker(settings.worker_concurrency, "media")
             downloader = InstagramDownloader(settings)
             queue = DownloadQueue(pool, settings)
             limiter = RateLimiter(pool, settings)
@@ -77,6 +77,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 request_timeout=20,
             )
             app.state.pool, app.state.bot, app.state.inbox = pool, bot, inbox
+            app.state.media_activity = activity
             tasks = [asyncio.create_task(_supervised_worker(bot, pool, queue, limiter, downloader, settings, index, activity))
                      for index in range(settings.worker_concurrency)]
             tasks += [asyncio.create_task(inbox_worker(inbox, dispatcher, bot)) for _ in range(settings.webhook_update_workers)]
@@ -116,8 +117,30 @@ def create_app(config: Settings | None = None) -> FastAPI:
             database_ms = round((perf_counter() - database_started) * 1000)
         except Exception:
             raise HTTPException(status_code=503, detail="Database unavailable") from None
-        return {"status": "ok", "database": "ok", "mode": "webhook", "delivery": "stream",
-                "workers": "embedded", "revision": app.state.revision, "database_ms": database_ms}
+        media_activity = app.state.media_activity
+        inbox_activity = app.state.inbox.activity
+        return {
+            "status": "ok",
+            "database": "ok",
+            "mode": "webhook",
+            "delivery": "stream",
+            "workers": "embedded",
+            "media_worker_slots": {
+                "active": media_activity.active_count,
+                "capacity": media_activity.capacity,
+            },
+            "update_worker_slots": {
+                "active": inbox_activity.active_count,
+                "capacity": inbox_activity.capacity,
+            },
+            "database_pool": {
+                "size": app.state.pool.metric("get_size"),
+                "idle": app.state.pool.metric("get_idle_size"),
+                "max_size": app.state.pool.metric("get_max_size"),
+            },
+            "revision": app.state.revision,
+            "database_ms": database_ms,
+        }
 
     @app.post("/{path:path}")
     async def telegram_webhook(request: Request, path: str):

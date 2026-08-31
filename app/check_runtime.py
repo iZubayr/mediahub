@@ -8,11 +8,15 @@ def check_runtime(settings: Settings) -> bool:
     print("Delivery: stream (Instagram -> Telegram)")
     print("Disk media cache: disabled; transcoding: disabled; FFmpeg/ffprobe: not required")
     print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
-    print(f"Workers: {settings.worker_concurrency}; at most 2 concurrent media uploads per worker")
+    print(f"Media workers: {settings.worker_concurrency}; at most 2 concurrent media uploads per worker")
+    print(f"Webhook update workers: {settings.webhook_update_workers}")
+    print(
+        "Database pool: "
+        f"min={settings.effective_database_pool_min_size}, "
+        f"max={settings.effective_database_pool_max_size}"
+    )
     print(f"Upload deadline including retries: {settings.upload_timeout_seconds}s per media")
     print(f"Interrupted-job detection: {settings.stuck_job_timeout_seconds}s without heartbeat; checks every 30s")
-    if settings.worker_concurrency > 1:
-        print("WARNING: set WORKER_CONCURRENCY=1 in .env for AlwaysData Free.")
     if settings.stuck_job_timeout_seconds > 120:
         print("WARNING: set STUCK_JOB_TIMEOUT_SECONDS=120 to report interrupted jobs sooner.")
     available = True

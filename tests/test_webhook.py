@@ -156,8 +156,9 @@ async def test_shutdown_waits_for_all_workers_and_keeps_webhook(monkeypatch):
     async with app.router.lifespan_context(app):
         await asyncio.sleep(0)
         assert app.state.ready
-        assert len(app.state.tasks) == 6  # one media, two update, three maintenance
-    assert events.count("worker-stop") == 6
+        expected_tasks = settings().worker_concurrency + settings().webhook_update_workers + 3
+        assert len(app.state.tasks) == expected_tasks
+    assert events.count("worker-stop") == expected_tasks
     assert events.index("bot-close") > max(i for i, event in enumerate(events) if event == "worker-stop")
     assert events[-1] == "pool-close"
     bot.delete_webhook.assert_not_called()

@@ -74,3 +74,31 @@ async def test_daily_limit_does_not_need_increment_then_undo(monkeypatch, value,
     conn.fetchval.assert_awaited_once()
     conn.execute.assert_not_awaited()
     conn.transaction.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "row,expected",
+    [
+        ({"allowed_per_minute": True, "allowed_per_day": True}, (True, True)),
+        ({"allowed_per_minute": True, "allowed_per_day": False}, (True, False)),
+        ({"allowed_per_minute": False, "allowed_per_day": False}, (False, False)),
+    ],
+)
+async def test_combined_limits_use_one_atomic_database_call(monkeypatch, row, expected):
+    async def get_limit(pool, key, settings):
+        return {"requests_per_minute": 10, "daily_download_limit": 100}[key]
+
+    monkeypatch.setattr("app.limits.get_int", get_limit)
+    conn = MagicMock(fetchrow=AsyncMock(return_value=row), execute=AsyncMock())
+
+    assert await RateLimiter(pool_for(conn), Settings()).allow_download(123) == expected
+
+    conn.fetchrow.assert_awaited_once()
+    query, user_id, _bucket, minute_limit, _day, daily_limit = conn.fetchrow.await_args.args
+    assert "INSERT INTO mediahub_rate_minute" in query
+    assert "INSERT INTO mediahub_rate_daily" in query
+    assert "FROM minute_counter" in query
+    assert (user_id, minute_limit, daily_limit) == (123, 10, 100)
+    conn.execute.assert_not_awaited()
+    conn.transaction.assert_not_called()

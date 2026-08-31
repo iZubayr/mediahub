@@ -43,10 +43,11 @@ def test_empty_media_response_retries_and_succeeds() -> None:
     assert partial is False
 
 
-def test_empty_media_response_falls_through_to_instaloader_when_retry_fails() -> None:
+def test_empty_media_response_falls_through_to_instaloader_when_retry_fails(caplog) -> None:
     """If the retry ALSO fails, the fallback chain (instaloader, then Open
     Graph) must still be tried, exactly as it is for the "no video
     formats" error."""
+    caplog.set_level("INFO", logger="app.downloader")
     downloader = _downloader()
 
     def always_fails(self, url, download=False):
@@ -67,6 +68,11 @@ def test_empty_media_response_falls_through_to_instaloader_when_retry_fails() ->
         info, partial = downloader._extract_info("https://www.instagram.com/p/ABC123/")
 
     assert info["url"] == "https://x/recovered.jpg"
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("stage=ytdlp outcome=failed" in message for message in messages)
+    assert any("stage=ytdlp_retry outcome=failed" in message for message in messages)
+    assert any("stage=instaloader outcome=success" in message for message in messages)
+    assert all("elapsed_ms=" in message for message in messages if "instagram_extract_stage" in message)
 
 
 def test_empty_media_response_maps_to_actionable_error_when_all_fallbacks_fail() -> None:

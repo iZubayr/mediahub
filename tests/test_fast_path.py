@@ -64,8 +64,7 @@ async def test_idle_tracker_persists_job_before_waking_bounded_workers(monkeypat
     downloader = MagicMock()
 
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(return_value=True)) as enqueue_mock,
         patch("app.worker.process_job", AsyncMock()) as process_job_mock,
     ):
@@ -93,8 +92,7 @@ async def test_busy_tracker_falls_back_to_queue(monkeypatch) -> None:
     downloader = MagicMock()
 
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(return_value=True)) as enqueue_mock,
         patch("app.worker.process_job", AsyncMock()) as process_job_mock,
     ):
@@ -119,8 +117,7 @@ async def test_webhook_mode_without_tracker_always_uses_queue(monkeypatch) -> No
         pass
 
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(return_value=True)) as enqueue_mock,
     ):
         dispatcher = create_dispatcher(settings, FakePool())  # no tracker/downloader
@@ -141,8 +138,7 @@ async def test_rejected_or_uncertain_admission_never_releases_or_retries_a_slot(
     tracker.notify_queued = MagicMock()
     admission = AsyncMock(side_effect=outcome) if isinstance(outcome, Exception) else AsyncMock(return_value=outcome)
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", admission),
         patch("app.limits.RateLimiter.release_job_slot", AsyncMock()) as release,
     ):
@@ -168,8 +164,7 @@ async def test_worker_is_not_woken_before_atomic_admission_commits(monkeypatch):
         return True
 
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(side_effect=admission)),
     ):
         dispatcher = create_dispatcher(settings, object(), tracker)
@@ -198,8 +193,7 @@ async def test_uncertain_admission_asks_user_to_wait_without_retry_or_slot_relea
     tracker.notify_queued = MagicMock()
     admission = AsyncMock(side_effect=error)
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", admission),
         patch("app.limits.RateLimiter.release_job_slot", AsyncMock()) as release,
     ):
@@ -225,8 +219,7 @@ async def test_committed_job_survives_response_loss_even_if_worker_deleted_progr
         raise ConnectionResetError("commit response lost")
 
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(side_effect=admission)) as enqueue,
         patch("app.limits.RateLimiter.release_job_slot", AsyncMock()) as release,
     ):
@@ -258,8 +251,7 @@ async def test_uncertain_notice_survives_a_text_cache_refresh_failure(monkeypatc
 
     monkeypatch.setattr("app.bot.get_text", get_text)
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(side_effect=TimeoutError())),
     ):
         dispatcher = create_dispatcher(settings, object())
@@ -282,8 +274,7 @@ async def test_cancelled_admission_does_not_release_retry_notify_or_edit_status(
         return True
 
     with (
-        patch("app.limits.RateLimiter.allow_request", AsyncMock(return_value=True)),
-        patch("app.limits.RateLimiter.allow_daily_download", AsyncMock(return_value=True)),
+        patch("app.limits.RateLimiter.allow_download", AsyncMock(return_value=(True, True))),
         patch("app.queue.DownloadQueue.enqueue_with_slot", AsyncMock(side_effect=admission)) as enqueue,
         patch("app.limits.RateLimiter.release_job_slot", AsyncMock()) as release,
     ):

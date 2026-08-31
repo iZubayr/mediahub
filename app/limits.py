@@ -1,3 +1,4 @@
+import asyncio
 import time
 from datetime import datetime, timezone
 from uuid import UUID
@@ -5,6 +6,7 @@ from uuid import UUID
 import asyncpg
 
 from .config import Settings
+from .db import DOWNLOAD_ADMISSION_LOCK_KEY, DOWNLOAD_ADMISSION_LOCK_NAMESPACE
 from .runtime_settings import get_int
 
 
@@ -25,6 +27,57 @@ class RateLimiter:
     def __init__(self, pool: asyncpg.Pool, settings: Settings) -> None:
         self.pool = pool
         self.settings = settings
+
+    async def allow_download(self, user_id: int) -> tuple[bool, bool]:
+        """Apply the minute and daily limits in one atomic database call.
+
+        The minute counter records every valid download request.  The daily
+        counter is consumed only when the minute check succeeds, which is the
+        same final state as the old parallel checks followed by a compensating
+        ``release_daily_download`` call, without exposing that compensation to
+        a connection failure.
+        """
+        minute_limit, daily_limit = await asyncio.gather(
+            get_int(self.pool, "requests_per_minute", self.settings),
+            get_int(self.pool, "daily_download_limit", self.settings),
+        )
+        bucket = int(time.time() // 60)
+        day = datetime.now(timezone.utc).date()
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                WITH minute_counter AS (
+                    INSERT INTO mediahub_rate_minute (user_id, bucket, count)
+                    VALUES ($1, $2, 1)
+                    ON CONFLICT (user_id, bucket)
+                    DO UPDATE SET count = mediahub_rate_minute.count + 1
+                    RETURNING count <= $3 AS allowed
+                ),
+                daily_counter AS (
+                    INSERT INTO mediahub_rate_daily (user_id, day, count)
+                    SELECT $1, $4::date, 1
+                    FROM minute_counter
+                    WHERE allowed AND $5 > 0
+                    ON CONFLICT (user_id, day)
+                    DO UPDATE SET count = mediahub_rate_daily.count + 1
+                    WHERE mediahub_rate_daily.count < $5
+                    RETURNING true AS allowed
+                )
+                SELECT
+                    minute_counter.allowed AS allowed_per_minute,
+                    minute_counter.allowed
+                        AND EXISTS (SELECT FROM daily_counter) AS allowed_per_day
+                FROM minute_counter
+                """,
+                user_id,
+                bucket,
+                minute_limit,
+                day,
+                daily_limit,
+            )
+        if row is None:
+            raise RuntimeError("Rate-limit statement returned no decision")
+        return bool(row["allowed_per_minute"]), bool(row["allowed_per_day"])
 
     async def allow_request(self, user_id: int) -> bool:
         limit = await get_int(self.pool, "requests_per_minute", self.settings)
@@ -94,17 +147,48 @@ class RateLimiter:
             )
 
     async def acquire_job_slot(self, user_id: int, job_id: UUID) -> bool:
+        """Reserve a legacy standalone slot.
+
+        New downloads use ``DownloadQueue.enqueue_with_slot`` and need no
+        duplicate slot row.  This method remains for compatibility with old
+        callers and participates in the same admission lock as the queue.
+        """
         limit = await get_int(self.pool, "max_active_jobs_per_user", self.settings)
+        if limit <= 0:
+            return False
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                # Postgres disallows FOR UPDATE combined with an aggregate
-                # like count(*), so lock the matching rows and count them in
-                # Python instead of in SQL.
-                rows = await conn.fetch(
-                    "SELECT 1 FROM mediahub_active_jobs WHERE user_id = $1 FOR UPDATE",
-                    user_id,
+                # A stable advisory lock also protects the initially-empty
+                # case, which row locks alone cannot serialize.  The bounded
+                # aggregate avoids transferring every matching row to Python.
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock($1, $2)",
+                    DOWNLOAD_ADMISSION_LOCK_NAMESPACE,
+                    DOWNLOAD_ADMISSION_LOCK_KEY,
                 )
-                if len(rows) >= limit:
+                at_limit = await conn.fetchval(
+                    """
+                    SELECT count(*) >= $2
+                    FROM (
+                        SELECT job.job_id
+                        FROM mediahub_jobs AS job
+                        WHERE job.user_id = $1
+                          AND job.status IN ('queued', 'processing', 'interrupted')
+                        UNION ALL
+                        SELECT active.job_id
+                        FROM mediahub_active_jobs AS active
+                        WHERE active.user_id = $1
+                          AND NOT EXISTS (
+                              SELECT FROM mediahub_jobs AS job
+                              WHERE job.job_id = active.job_id
+                          )
+                        LIMIT $2
+                    ) AS current_jobs
+                    """,
+                    user_id,
+                    limit,
+                )
+                if at_limit:
                     return False
                 await conn.execute(
                     "INSERT INTO mediahub_active_jobs (user_id, job_id) VALUES ($1, $2) "

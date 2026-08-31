@@ -21,9 +21,11 @@ def _reset_force_sub_channel_cache():
 
     force_sub_module._cached_channels = []
     force_sub_module._cache_expires_at = 0.0
+    force_sub_module._membership_cache.clear()
     yield
     force_sub_module._cached_channels = []
     force_sub_module._cache_expires_at = 0.0
+    force_sub_module._membership_cache.clear()
 
 
 @pytest.fixture(autouse=True)

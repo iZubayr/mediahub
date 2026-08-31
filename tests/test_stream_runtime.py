@@ -41,10 +41,13 @@ def test_legacy_command_defaults_to_stream_check(monkeypatch):
     forbidden.assert_not_called()
 
 
-def test_runtime_check_warns_about_old_server_settings(capsys):
+def test_runtime_check_reports_concurrency_and_warns_about_stale_recovery(capsys):
     assert check_runtime(Settings(TELEGRAM_BOT_TOKEN="x", DATABASE_URL="x", PUBLIC_BASE_URL="https://bot.example", TELEGRAM_WEBHOOK_SECRET="a" * 32, WORKER_CONCURRENCY=4, STUCK_JOB_TIMEOUT_SECONDS=600))
     output = capsys.readouterr().out
-    assert "WORKER_CONCURRENCY=1" in output and "STUCK_JOB_TIMEOUT_SECONDS=120" in output
+    assert "Media workers: 4" in output
+    assert "Webhook update workers:" in output
+    assert "Database pool:" in output
+    assert "STUCK_JOB_TIMEOUT_SECONDS=120" in output
 
 
 def test_runtime_check_rejects_missing_required_config(capsys):

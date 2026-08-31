@@ -4,7 +4,6 @@ import logging
 import asyncpg
 
 from .config import Settings
-from .db import DOWNLOAD_ADMISSION_LOCK_KEY, DOWNLOAD_ADMISSION_LOCK_NAMESPACE
 from .errors import QueueFull
 from .models import DownloadJob
 from .runtime_settings import get_int
@@ -38,35 +37,25 @@ class DownloadQueue:
         """Legacy queue-only admission; production uses enqueue_with_slot."""
         limit = await get_int(self.pool, "max_queue_size", self.settings)
         async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                # Legacy queue-only callers must not bypass the capacity gate
-                # shared with atomic slot + queue admission.
-                await conn.execute(
-                    "SELECT pg_advisory_xact_lock($1, $2)",
-                    DOWNLOAD_ADMISSION_LOCK_NAMESPACE, DOWNLOAD_ADMISSION_LOCK_KEY,
-                )
-                # Postgres disallows FOR UPDATE combined with an aggregate
-                # like count(*), so lock the matching rows and count them in
-                # Python instead of in SQL.
-                rows = await conn.fetch(
-                    "SELECT 1 FROM mediahub_jobs WHERE status = 'queued' FOR UPDATE"
-                )
-                current_size = len(rows)
-                if current_size >= limit:
-                    raise QueueFull("Download queue is full")
-                await conn.execute(
-                    """
-                    INSERT INTO mediahub_jobs
-                        (job_id, user_id, chat_id, status_message_id, source_url, status)
-                    VALUES ($1, $2, $3, $4, $5, 'queued')
-                    """,
-                    job.job_id,
-                    job.user_id,
-                    job.chat_id,
-                    job.status_message_id,
-                    job.source_url,
-                )
-        logger.info("job_enqueued job_id=%s queue_size=%s", job.job_id, current_size + 1)
+            # Reuse the server-side admission gate with an effectively
+            # unbounded per-user limit.  This replaces BEGIN + lock + full-row
+            # fetch + INSERT + COMMIT with one database round trip.
+            row = await conn.fetchrow(
+                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
+                job.job_id,
+                job.user_id,
+                job.chat_id,
+                job.status_message_id,
+                job.source_url,
+                2_147_483_647,
+                limit,
+            )
+        outcome = row["outcome"] if row is not None else None
+        if outcome == "queue_full":
+            raise QueueFull("Download queue is full")
+        if outcome != "accepted":
+            raise RuntimeError("Unexpected database download-admission outcome")
+        logger.info("job_enqueued job_id=%s queue_size=%s", job.job_id, row["queue_size"])
 
     async def enqueue_with_slot(self, job: DownloadJob) -> bool:
         """Atomically reserve a user slot and persist its job before returning.
@@ -124,7 +113,16 @@ class DownloadQueue:
     async def acknowledge(self, job: DownloadJob) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                "DELETE FROM mediahub_jobs WHERE job_id = $1", job.job_id
+                """
+                WITH acknowledged AS (
+                    DELETE FROM mediahub_jobs WHERE job_id = $1
+                    RETURNING job_id
+                )
+                DELETE FROM mediahub_active_jobs
+                WHERE user_id = $2 AND job_id = $1
+                """,
+                job.job_id,
+                job.user_id,
             )
 
     async def touch(self, job: DownloadJob) -> None:
@@ -149,26 +147,31 @@ class DownloadQueue:
         crash a small host on the same video. Report failure instead of retrying.
         """
         async with self.pool.acquire() as conn:
-            result = await conn.execute(
+            row = await conn.fetchrow(
                 """
-                UPDATE mediahub_jobs
-                SET status = 'interrupted', claimed_at = NULL
-                WHERE status = 'processing'
-                  AND claimed_at < now() - $1 * interval '1 second'
+                WITH interrupted AS (
+                    UPDATE mediahub_jobs
+                    SET status = 'interrupted', claimed_at = NULL
+                    WHERE status = 'processing'
+                      AND claimed_at < now() - $1 * interval '1 second'
+                    RETURNING 1
+                ),
+                released_legacy_slots AS (
+                    DELETE FROM mediahub_active_jobs AS active
+                    WHERE active.created_at < now() - $1 * interval '1 second'
+                      AND NOT EXISTS (
+                          SELECT FROM mediahub_jobs AS job
+                          WHERE job.job_id = active.job_id
+                      )
+                    RETURNING 1
+                )
+                SELECT
+                    (SELECT count(*) FROM interrupted) AS interrupted_count,
+                    (SELECT count(*) FROM released_legacy_slots) AS released_slot_count
                 """,
                 self.settings.stuck_job_timeout_seconds,
             )
-            # Legacy in-memory jobs have no queue row or recoverable message
-            # ID. Release their orphaned rate-limit slots, never valid jobs.
-            await conn.execute(
-                """
-                DELETE FROM mediahub_active_jobs AS active
-                WHERE active.created_at < now() - $1 * interval '1 second'
-                  AND NOT EXISTS (SELECT 1 FROM mediahub_jobs AS job WHERE job.job_id = active.job_id)
-                """,
-                self.settings.stuck_job_timeout_seconds,
-            )
-        count = int(result.split()[-1]) if result else 0
+        count = int(row["interrupted_count"]) if row is not None else 0
         if count:
             logger.warning("interrupted_jobs_detected count=%s", count)
         return count

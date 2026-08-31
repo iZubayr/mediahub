@@ -228,19 +228,13 @@ def create_dispatcher(
 
         try:
             checks_started = perf_counter()
-            allowed_per_minute, allowed_per_day, queued_text = await asyncio.gather(
-                limiter.allow_request(user_id),
-                limiter.allow_daily_download(user_id),
+            rate_decision, queued_text = await asyncio.gather(
+                limiter.allow_download(user_id),
                 get_text(pool, "queued"),
             )
+            allowed_per_minute, allowed_per_day = rate_decision
             checks_ms = (perf_counter() - checks_started) * 1000
             if not allowed_per_minute:
-                if allowed_per_day:
-                    # The daily counter was incremented in parallel above,
-                    # but this request is being rejected on the per-minute
-                    # limit — undo that increment so a per-minute rejection
-                    # never silently burns a daily download credit.
-                    await limiter.release_daily_download(user_id)
                 await message.answer(await get_text(pool, "rate_limited"))
                 return
             if not allowed_per_day:

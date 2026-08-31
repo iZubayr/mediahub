@@ -11,14 +11,28 @@ import asyncpg
 async def upsert_user(
     pool: asyncpg.Pool, user_id: int, username: str | None, first_name: str | None = None
 ) -> None:
-    """Persists a user interaction immediately, without caching or queuing."""
+    """Persist a new/profile-changed user and periodically refresh activity.
+
+    ``UserTracker`` removes the round trip in the common single-process case.
+    The predicate below is a database-side backstop for restarts or multiple
+    dispatchers: identical interactions within a minute do not create another
+    physical UPDATE/WAL write.
+    """
     async with pool.acquire() as conn:
         await conn.execute(
             """
             INSERT INTO mediahub_users (user_id, username, first_name, first_seen_at, last_seen_at)
             VALUES ($1, $2, $3, now(), now())
             ON CONFLICT (user_id)
-            DO UPDATE SET username = $2, first_name = $3, last_seen_at = now()
+            DO UPDATE SET
+                username = EXCLUDED.username,
+                first_name = EXCLUDED.first_name,
+                last_seen_at = now(),
+                is_blocked = false
+            WHERE mediahub_users.username IS DISTINCT FROM EXCLUDED.username
+               OR mediahub_users.first_name IS DISTINCT FROM EXCLUDED.first_name
+               OR mediahub_users.is_blocked
+               OR mediahub_users.last_seen_at <= now() - interval '1 minute'
             """,
             user_id,
             username,
