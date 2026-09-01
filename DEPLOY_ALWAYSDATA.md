@@ -45,10 +45,10 @@ git pull --ff-only
 .venv/bin/python -m pip install --pre -r requirements.txt
 ```
 
-`.venv`ni o‘chirib qayta yaratish shart emas. Paketlar avval o‘rnatilgan
-bo‘lsa, ushbu migratsiya uchun yangi dependency qo‘shilmagan. FFmpeg
-arxivini yuklamang. Birinchi o‘rnatishda Python 3.12 muhiti va
-`python3 -m venv .venv` kerak bo‘ladi.
+`.venv`ni o‘chirib qayta yaratish shart emas, lekin yuqoridagi `pip install`
+buyrug‘i majburiy: u buzilgan eski `yt-dlp 2026.07.04`ni logged-in Instagram
+tuzatmasi bor pinlangan `2026.08.19`ga almashtiradi. FFmpeg arxivini yuklamang.
+Birinchi o‘rnatishda Python 3.12 muhiti va `python3 -m venv .venv` kerak bo‘ladi.
 
 ## 2. `.env`ni sozlang
 

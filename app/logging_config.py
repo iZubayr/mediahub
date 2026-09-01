@@ -2,6 +2,8 @@ import logging
 from pathlib import Path
 import sys
 
+from yt_dlp.version import __version__ as yt_dlp_version
+
 from .config import STREAM_CHUNK_SIZE
 
 def current_rss_mb() -> float | None:
@@ -17,7 +19,8 @@ def current_rss_mb() -> float | None:
 
 def log_runtime_settings(settings) -> None:
     logging.getLogger(__name__).info(
-        "runtime_settings delivery=stream disk_cache=False transcode=False media_workers=%s update_workers=%s db_pool_min=%s db_pool_max=%s db_slow_query_ms=%s db_query_log_all=%s chunk_kib=%s recovery_seconds=%s python_rss_mb=%s",
+        "runtime_settings delivery=stream disk_cache=False transcode=False yt_dlp=%s media_workers=%s update_workers=%s db_pool_min=%s db_pool_max=%s db_slow_query_ms=%s db_query_log_all=%s chunk_kib=%s recovery_seconds=%s python_rss_mb=%s",
+        yt_dlp_version,
         settings.worker_concurrency, settings.webhook_update_workers,
         settings.effective_database_pool_min_size, settings.effective_database_pool_max_size,
         settings.database_slow_query_ms, settings.database_query_log_all,

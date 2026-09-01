@@ -11,9 +11,9 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   bir slaydni alohida qayta ishlaydi; format topilmagan (rasm) slaydlar
   yt-dlp’ning o‘z `thumbnails` ma’lumotidan tiklanadi — carousel’ning
   **barcha** elementlari (Instagram’ning tashqi GraphQL’iga
-  murojaat qilmasdan) qaytariladi. Faqat yagona-rasmli post uchun (yt-dlp
-  o‘zi "video yo‘q" deb butun so‘rovni rad etganda) `instaloader`, so‘ng
-  Open Graph scrape ikkinchi darajali fallback sifatida ishlatiladi;
+  murojaat qilmasdan) qaytariladi. Yagona-rasmli post rad etilganda yoki
+  cookie bilan authenticated API `400` qaytarganda, avval fresh cookie’siz
+  `yt-dlp`, keyin `instaloader` va Open Graph scrape fallback sifatida ishlatiladi;
 - har bir yuborilgan media’ning tagyozuvi (caption) ikki qismli: original
   postga yashiringan havola (matni tahrirlanadi, admin panel orqali
   butunlay yoqib/o‘chirib qo‘yish ham mumkin) + pastda oddiy caption matni;
@@ -83,8 +83,9 @@ hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shman
 **FFmpeg va ffprobe kerak emas.** Bot doim stream rejimida ishlaydi.
 Oldingi `.env`dagi `FFMPEG_BINARY`, `FFPROBE_BINARY`, `VIDEO_*` qiymatlari
 video yuborishni o‘zgartirmaydi; ular faqat eski offline konvertatsiya
-utilitasi uchun saqlangan. Hozirgi o‘zgarish uchun Python paketlarini
-qayta o‘rnatish shart emas — yangi kod, webhook sozlamalari va Service restart kerak.
+utilitasi uchun saqlangan. Deploy paytida `pip install -r requirements.txt`
+albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
+`yt-dlp 2026.08.19` o‘rnatiladi. Keyin Service restart qilinadi.
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
@@ -127,8 +128,8 @@ faylni konvertatsiya qilmaydi. Telefonga mos kelmaydigan manbani ushbu
 rejim tuzata olmaydi. Yuqori sifatli alohida DASH video/ovoz oqimlari
 serverda birlashtirilmaydi; tayyor, to‘liq MP4 afzal ko‘riladi.
 Server logida `delivery=stream disk_cache=False transcode=False
-media_workers=2 update_workers=4 db_pool_min=2 db_pool_max=20` va media uchun
-`stream_upload_started` / `stream_upload_completed` chiqadi.
+yt_dlp=2026.08.19 media_workers=2 update_workers=4 db_pool_min=2 db_pool_max=20`
+va media uchun `stream_upload_started` / `stream_upload_completed` chiqadi.
 
 Worker har 20 soniyada ish tirikligini bazaga yozadi. Heartbeat 120 soniya
 kelmasa (sozlanadi), har 30 soniyalik tekshiruv uni `interrupted` deb belgilaydi.

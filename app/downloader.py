@@ -65,6 +65,16 @@ EMPTY_RESPONSE_ERROR_MARKERS = (
     "instagram sent an empty media response",
 )
 
+# yt-dlp uses the authenticated ``/media/{id}/info/`` API whenever a
+# ``sessionid`` cookie is present. A stale/rejected session, or an older
+# yt-dlp using Instagram's former API host, can make that endpoint return a
+# direct 400 instead of redirecting to the login page. yt-dlp only clears
+# cookies for the redirect case, so retry public media once in a fresh,
+# cookie-less client before using the independent fallbacks.
+AUTHENTICATED_API_ERROR_MARKERS = (
+    "video info extraction failed: http error 400",
+)
+
 # Keeps a transient Instagram refusal from occupying an AlwaysData worker slot
 # for several seconds before the independent fallbacks get a chance to run.
 EMPTY_RESPONSE_RETRY_DELAY_SECONDS = 0.5
@@ -298,7 +308,9 @@ class InstagramDownloader:
             # capacity for other users for minutes.
             "socket_timeout": 15,
         }
-        with YoutubeDL(options) as ydl:
+        # YoutubeDL keeps and mutates the params mapping it receives. Always
+        # pass a copy so a later cookie-less client starts with clean options.
+        with YoutubeDL(options.copy()) as ydl:
             if self._cookie_file:
                 # cookiefile makes yt-dlp write the jar on close. Separate
                 # in-memory jars avoid concurrent writes and support a
@@ -329,8 +341,43 @@ class InstagramDownloader:
                 # with something that would just fail again confusingly.
                 is_no_video = any(marker in message for marker in NO_VIDEO_ERROR_MARKERS)
                 is_empty_response = any(marker in message for marker in EMPTY_RESPONSE_ERROR_MARKERS)
+                is_authenticated_api_error = bool(self._cookie_file) and any(
+                    marker in message for marker in AUTHENTICATED_API_ERROR_MARKERS
+                )
 
-                if is_empty_response:
+                if is_authenticated_api_error:
+                    # Do not reuse ``ydl`` here: its in-memory jar contains the
+                    # same rejected session and would repeat the failing API
+                    # request. Public posts can still be resolved anonymously;
+                    # stories use the separate authenticated path above.
+                    anonymous_started = perf_counter()
+                    try:
+                        with YoutubeDL(options.copy()) as anonymous_ydl:
+                            info = anonymous_ydl.extract_info(source_url, download=False)
+                        logger.info(
+                            "instagram_extract_stage stage=ytdlp_anonymous outcome=success "
+                            "elapsed_ms=%.0f total_ms=%.0f",
+                            (perf_counter() - anonymous_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                        )
+                        return info, False
+                    except DownloadError as anonymous_exc:
+                        logger.warning(
+                            "instagram_extract_stage stage=ytdlp_anonymous outcome=failed "
+                            "elapsed_ms=%.0f total_ms=%.0f error=%s",
+                            (perf_counter() - anonymous_started) * 1000,
+                            (perf_counter() - chain_started) * 1000,
+                            type(anonymous_exc).__name__,
+                        )
+                        anonymous_message = str(anonymous_exc).lower()
+                        is_no_video = is_no_video or any(
+                            marker in anonymous_message for marker in NO_VIDEO_ERROR_MARKERS
+                        )
+                        is_empty_response = is_empty_response or any(
+                            marker in anonymous_message for marker in EMPTY_RESPONSE_ERROR_MARKERS
+                        )
+
+                if is_empty_response and not is_authenticated_api_error:
                     # This specific error has been observed to be
                     # intermittent — Instagram's anti-bot check on the
                     # anonymous request sometimes passes on a retry a few
@@ -358,7 +405,7 @@ class InstagramDownloader:
                             type(retry_exc).__name__,
                         )
 
-                if is_no_video or is_empty_response:
+                if is_no_video or is_empty_response or is_authenticated_api_error:
                     logger.info("trying_instaloader_fallback url=%s", source_url)
                     fallback_started = perf_counter()
                     try:
@@ -730,6 +777,11 @@ class InstagramDownloader:
     @staticmethod
     def _map_download_error(exc: DownloadError) -> Exception:
         message = str(exc).lower()
+        if any(marker in message for marker in AUTHENTICATED_API_ERROR_MARKERS):
+            return AuthenticationRequired(
+                "Instagram cookie sessiyasini qabul qilmadi. "
+                "Admin cookie faylini yangilashi kerak."
+            )
         if any(word in message for word in ("you need to log in", "login required", "sign in")):
             return PrivateMedia("Bu kontentga kirish uchun Instagram login talab qilinmoqda.")
         if "private" in message:
