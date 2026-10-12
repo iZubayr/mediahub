@@ -93,6 +93,9 @@ async def store_cached_media(
             WITH pruned AS (
                 DELETE FROM mediahub_telegram_file_cache
                 WHERE updated_at < now() - $4 * interval '1 second'
+                  -- A data-modifying CTE must not also delete the row
+                  -- that its sibling upsert is refreshing.
+                  AND source_key <> $1
             ), upserted AS (
                 INSERT INTO mediahub_telegram_file_cache
                     (source_key, file_id, media_type, updated_at)

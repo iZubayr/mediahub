@@ -26,6 +26,31 @@ async def test_live_check_is_read_only_and_rejects_old_build_or_wrong_webhook(mo
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["health", "telegram", "webhook_info"])
+@pytest.mark.parametrize("body", [None, [], "private-response-body", 42])
+async def test_live_check_handles_unexpected_json_without_leaking_details(monkeypatch, capsys, stage, body):
+    def respond(request):
+        if request.url.path == "/health":
+            data = body if stage == "health" else {
+                "status": "ok", "mode": "webhook", "delivery": "stream", "workers": "embedded",
+            }
+        else:
+            data = body if stage == "telegram" else {"ok": True, "result": body}
+        import json
+        return httpx.Response(200, content=json.dumps(data))
+
+    cls = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: cls(transport=httpx.MockTransport(respond), **kwargs))
+    settings = Settings(TELEGRAM_BOT_TOKEN="123:private-token", PUBLIC_BASE_URL="https://bot.example",
+                        TELEGRAM_WEBHOOK_SECRET="s" * 32)
+    assert await check_webhook(settings) is False
+    output = capsys.readouterr().out
+    assert "FAIL:" in output
+    assert "private-token" not in output
+    assert "private-response-body" not in output
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command,disabled,expected", [
     ("/venv/python -m app.webhook", False, True),
     ('"/home/example/my venv/bin/python3.12" -u -X dev -W ignore -m app.webhook', False, True),

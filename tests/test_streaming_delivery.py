@@ -76,6 +76,23 @@ async def test_stream_starts_before_source_finishes_and_preserves_bytes():
     assert requests[0].headers["accept-encoding"] == "identity"
 
 
+@pytest.mark.parametrize("header_name", ["accept-encoding", "ACCEPT-ENCODING", "Accept-Encoding"])
+@pytest.mark.asyncio
+async def test_source_identity_encoding_overrides_extractor_headers_case_insensitively(header_name):
+    source = SourceStream()
+    item = make_item()
+    item.headers[header_name] = "gzip, deflate"
+
+    def respond(request):
+        assert request.headers.get_list("accept-encoding") == ["identity"]
+        return httpx.Response(200, stream=source)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        file = StreamingInputFile(item, Settings(), client)
+        assert b"".join([chunk async for chunk in file.read(MagicMock())]) == b"video"
+    assert item.headers[header_name] == "gzip, deflate"
+
+
 @pytest.mark.parametrize("body,headers,status,error", [
     (b"", {}, 200, UnsupportedMedia),
     (b"<html>login</html>", {"content-type": "text/html"}, 200, UnsupportedMedia),

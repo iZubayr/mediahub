@@ -61,6 +61,29 @@ async def test_search_by_username_uses_ilike() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["", "@", "9223372036854775808", "9" * 5000])
+async def test_empty_or_out_of_range_user_search_does_not_query_database(query) -> None:
+    pool, conn = _fake_pool_with_fetch([])
+    assert await search_users(pool, query) == []
+    conn.fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["--1", "²"])
+async def test_non_integer_search_does_not_crash(query) -> None:
+    pool, conn = _fake_pool_with_fetch([])
+    assert await search_users(pool, query) == []
+    assert "ILIKE" in conn.fetch.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_username_underscore_is_searched_literally() -> None:
+    pool, conn = _fake_pool_with_fetch([])
+    await search_users(pool, "@some_user")
+    assert conn.fetch.call_args.args[1] == r"%some\_user%"
+
+
+@pytest.mark.asyncio
 async def test_add_watched_user_returns_false_when_already_present() -> None:
     pool, conn = _fake_pool_with_fetch([])
     conn.execute = AsyncMock(return_value="INSERT 0 0")  # ON CONFLICT DO NOTHING, no row inserted

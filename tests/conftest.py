@@ -11,21 +11,12 @@ def _isolate_local_secrets(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_force_sub_channel_cache():
-    """The force-sub channel cache is module-level (not per-instance) so
-    that admin.py's invalidate_channel_cache() can clear it after an
-    add/remove regardless of which ForceSubscribeMiddleware instance is
-    running in the single standalone process. That global state must be
-    reset between tests to keep them isolated from each other, since
-    otherwise a channel list cached by one test could leak into the next."""
+    """Keep process-level, pool-scoped subscription caches isolated."""
     import app.force_sub as force_sub_module
 
-    force_sub_module._cached_channels = []
-    force_sub_module._cache_expires_at = 0.0
-    force_sub_module._membership_cache.clear()
+    force_sub_module._cache_states.clear()
     yield
-    force_sub_module._cached_channels = []
-    force_sub_module._cache_expires_at = 0.0
-    force_sub_module._membership_cache.clear()
+    force_sub_module._cache_states.clear()
 
 
 @pytest.fixture(autouse=True)

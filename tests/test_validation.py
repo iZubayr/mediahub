@@ -60,6 +60,8 @@ def test_valid_instagram_media_urls(value: str) -> None:
         "https://www.instagram.com/username/",
         "https://www.instagram.com/stories/user/123/",
         "not-a-url",
+        "https://[instagram.com/p/ABC123/",
+        "https://instagram.com：443/p/ABC123/",
     ],
 )
 def test_invalid_instagram_urls(value: str) -> None:

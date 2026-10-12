@@ -110,6 +110,32 @@ async def test_health_fails_if_a_worker_stops(configured_app):
         assert (await client.get("/live")).status_code == 200
 
 
+@pytest.mark.asyncio
+async def test_health_recovers_from_a_connection_lost_during_query(configured_app):
+    from contextlib import asynccontextmanager
+    import asyncpg
+    from app.db import ObservedPool
+
+    stale = MagicMock(fetchval=AsyncMock(side_effect=asyncpg.ConnectionDoesNotExistError("stale")))
+    healthy = MagicMock(fetchval=AsyncMock(return_value=1))
+    connections = iter((stale, healthy))
+
+    @asynccontextmanager
+    async def acquire(**kwargs):
+        yield next(connections)
+
+    configured_app.state.pool = ObservedPool(MagicMock(acquire=acquire), 25)
+    configured_app.state.media_activity = MagicMock(active_count=0, capacity=2)
+    configured_app.state.inbox.activity = MagicMock(active_count=0, capacity=4)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url="http://local") as client:
+        response = await client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["database"] == "ok"
+    stale.fetchval.assert_awaited_once_with("SELECT 1")
+    healthy.fetchval.assert_awaited_once_with("SELECT 1")
+
+
 @pytest.mark.parametrize("overrides", [
     {"PUBLIC_BASE_URL": "http://bot.example"}, {"PUBLIC_BASE_URL": "https://user:password@bot.example"},
     {"PUBLIC_BASE_URL": "https://bot.example/prefix"}, {"PUBLIC_BASE_URL": "https://bot.example:8300"},

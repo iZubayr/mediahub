@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import re
 
 import asyncpg
 
@@ -28,12 +29,14 @@ def normalize_chat_ref(raw: str) -> str | None:
 
     if value.startswith("@"):
         username = value[1:]
-        if username and all(ch.isalnum() or ch == "_" for ch in username):
+        if re.fullmatch(r"[A-Za-z0-9_]+", username):
             return "@" + username
         return None
 
-    if value.lstrip("-").isdigit():
-        return value
+    if re.fullmatch(r"-?[0-9]{1,19}", value):
+        chat_id = int(value)
+        if -(2**63) <= chat_id <= 2**63 - 1 and chat_id != 0:
+            return str(chat_id)
 
     return None
 
@@ -94,6 +97,24 @@ async def remove_channel(pool: asyncpg.Pool, chat_ref: str) -> bool:
             chat_ref,
         )
     return result.split()[-1] != "0"
+
+
+async def remove_channel_by_id(pool: asyncpg.Pool, channel_id: int) -> ForceSubChannel | None:
+    """Delete the exact row represented by an inline button, even in an old panel."""
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "DELETE FROM mediahub_force_sub_channels WHERE channel_id = $1 RETURNING *",
+            channel_id,
+        )
+    if row is None:
+        return None
+    return ForceSubChannel(
+        channel_id=row["channel_id"],
+        chat_ref=row["chat_ref"],
+        title=row["title"],
+        invite_link=row["invite_link"],
+        added_by=row["added_by"],
+    )
 
 
 async def remove_channel_by_index(pool: asyncpg.Pool, index: int) -> ForceSubChannel | None:

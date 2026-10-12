@@ -82,6 +82,23 @@ DEFAULT_RESOLVE_CACHE_TTL_SECONDS = 30.0
 RESOLVE_CACHE_MAX_ENTRIES = 128
 
 
+class _SafeExtractorLogger:
+    """Library diagnostics may contain cookie values or signed media URLs."""
+
+    def debug(self, message: str) -> None:
+        pass
+
+    def warning(self, message: str) -> None:
+        logger.warning("instagram_extractor_warning backend=ytdlp")
+
+    def error(self, message: str) -> None:
+        logger.warning("instagram_extractor_error backend=ytdlp")
+
+
+def _instaloader_error(message: str, repeat_at_end: bool = True) -> None:
+    logger.warning("instagram_extractor_warning backend=instaloader")
+
+
 @dataclass(slots=True)
 class MediaItem:
     url: str
@@ -194,10 +211,13 @@ class InstagramDownloader:
         try:
             info, partial = await asyncio.to_thread(self._extract_info, source_url)
         except DownloadError as exc:
-            raise self._map_download_error(exc) from exc
+            raise self._map_download_error(exc) from None
 
-        entries = info.get("entries") if isinstance(info, dict) else None
-        if entries:
+        if not isinstance(info, dict):
+            raise MediaNotFound("Media ma’lumotlari topilmadi.")
+
+        if "entries" in info:
+            entries = info.get("entries") or []
             raw_entries = [entry for entry in entries if entry]
         else:
             raw_entries = [info]
@@ -234,7 +254,10 @@ class InstagramDownloader:
 
         if not items:
             raise MediaNotFound("Media topilmadi.")
-        return ResolveResult(items=items, partial=partial and len(items) == 1)
+        return ResolveResult(
+            items=items,
+            partial=partial and len(items) == 1 and urlparse(source_url).path.startswith("/p/"),
+        )
 
     @staticmethod
     def _resolve_cache_key(source_url: str) -> str | None:
@@ -264,6 +287,7 @@ class InstagramDownloader:
             return self._extract_story(source_url), False
         chain_started = perf_counter()
         options = {
+            "logger": _SafeExtractorLogger(),
             "quiet": True,
             "no_warnings": True,
             "skip_download": True,
@@ -470,6 +494,7 @@ class InstagramDownloader:
             # Never log cookies or the raw authentication response.
             logger.info("story_trying_instaloader_fallback")
         loader = instaloader.Instaloader(quiet=True, max_connection_attempts=1, request_timeout=20)
+        loader.context.error = _instaloader_error
         try:
             session_data = {c.name: c.value for c in jar}
             session_data.setdefault("csrftoken", "")
@@ -504,6 +529,7 @@ class InstagramDownloader:
 
     def _extract_story_ytdlp(self, source_url: str) -> dict[str, Any]:
         options = {
+            "logger": _SafeExtractorLogger(),
             "quiet": True, "no_warnings": True, "skip_download": True, "cachedir": False,
             "noplaylist": True, "getcomments": False, "socket_timeout": 15,
         }
@@ -542,32 +568,15 @@ class InstagramDownloader:
             max_connection_attempts=1,
             request_timeout=20,
         )
+        loader.context.error = _instaloader_error
         try:
-            try:
-                post = instaloader.Post.from_shortcode(loader.context, shortcode)
-            except Exception as exc:
-                # instaloader raises several different exception types for
-                # "not found", "login required", "rate limited" etc. — all of
-                # them just mean "this path didn't work", so the caller falls
-                # through to the next fallback rather than needing to know
-                # instaloader's specific exception hierarchy. Logged at warning
-                # level (not silently swallowed) so a systematic failure — e.g.
-                # Instagram blocking this server's IP — is visible in production
-                # logs instead of just quietly degrading to single-image results.
-                logger.warning(
-                    "instaloader_extraction_failed shortcode=%s error=%s: %s",
-                    shortcode,
-                    type(exc).__name__,
-                    exc,
-                )
-                raise UnsupportedMedia("instaloader orqali post o‘qib bo‘lmadi.") from exc
-
+            post = instaloader.Post.from_shortcode(loader.context, shortcode)
             entries: list[dict[str, Any]] = []
             if post.typename == "GraphSidecar":
                 for index, node in enumerate(post.get_sidecar_nodes(), start=1):
                     media_url = node.video_url if node.is_video else node.display_url
                     if not media_url:
-                        continue
+                        raise UnsupportedMedia("Postning ayrim media fayllari topilmadi.")
                     entries.append(self._instaloader_entry(media_url, node.is_video, index))
             else:
                 media_url = post.video_url if post.is_video else post.url
@@ -577,6 +586,18 @@ class InstagramDownloader:
             if not entries:
                 raise UnsupportedMedia("instaloader orqali media topilmadi.")
             return entries[0] if len(entries) == 1 else {"entries": entries}
+        except UnsupportedMedia:
+            raise
+        except Exception as exc:
+            # Instaloader also fetches metadata lazily while reading properties
+            # and iterating sidecars. All of these failures must reach the next
+            # fallback; raw diagnostics can include signed URLs or credentials.
+            logger.warning(
+                "instaloader_extraction_failed shortcode=%s error=%s",
+                shortcode,
+                type(exc).__name__,
+            )
+            raise UnsupportedMedia("instaloader orqali post o‘qib bo‘lmadi.") from None
         finally:
             loader.close()
 
@@ -611,8 +632,8 @@ class InstagramDownloader:
             ) as client:
                 response = client.get(source_url)
                 response.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise UnsupportedMedia("Instagram post sahifasini ochib bo‘lmadi.") from exc
+        except httpx.HTTPError:
+            raise UnsupportedMedia("Instagram post sahifasini ochib bo‘lmadi.") from None
 
         values: dict[str, list[str]] = {}
         for tag in META_TAG_PATTERN.findall(response.text):
@@ -634,25 +655,25 @@ class InstagramDownloader:
             }:
                 values.setdefault(property_name, []).append(unescape(content))
 
-        media_urls: list[tuple[str, str]] = []
-        for key in ("og:video", "og:video:secure_url", "twitter:player:stream"):
-            media_urls.extend((url, "video") for url in values.get(key, []))
-        for key in (
-            "og:image",
-            "og:image:url",
-            "og:image:secure_url",
-            "twitter:image",
-            "twitter:image:src",
-        ):
-            media_urls.extend((url, "photo") for url in values.get(key, []))
-
+        # OG/Twitter tags describe alternate representations of the same
+        # media. In particular, og:image on a video is its preview, not an
+        # extra carousel slide. Prefer one usable metadata group.
         unique_media: list[tuple[str, str]] = []
-        seen: set[str] = set()
-        for media_url, media_type in media_urls:
-            media_url = urljoin(source_url, media_url)
-            if media_url and media_url not in seen:
-                unique_media.append((media_url, media_type))
-                seen.add(media_url)
+        for keys, media_type in (
+            (("og:video:secure_url", "og:video", "twitter:player:stream"), "video"),
+            (("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src"), "photo"),
+        ):
+            for key in keys:
+                seen: set[str] = set()
+                for value in values.get(key, []):
+                    media_url = urljoin(str(response.url), value)
+                    if self._is_direct_media({"url": media_url}) and media_url not in seen:
+                        unique_media.append((media_url, media_type))
+                        seen.add(media_url)
+                if unique_media:
+                    break
+            if unique_media:
+                break
 
         if not unique_media:
             raise UnsupportedMedia(
@@ -678,22 +699,33 @@ class InstagramDownloader:
         # A high-resolution video-only DASH track must not beat a complete
         # progressive MP4, otherwise the bot can send a silent/broken file.
         media_url = entry.get("url") if self._is_direct_media(entry) else None
-        if not media_url:
-            formats = [
-                item for item in (entry.get("formats") or [])
-                if self._is_direct_media(item) and item.get("vcodec") != "none"
-            ]
+        formats = [
+            item for item in (entry.get("formats") or [])
+            if self._is_direct_media(item) and item.get("vcodec") != "none"
+        ]
+        if not media_url or (
+            entry.get("acodec") == "none"
+            and any(item.get("acodec") != "none" for item in formats)
+        ):
             if formats:
                 selected = max(
                     formats,
                     key=lambda item: (
                         item.get("acodec") != "none",
                         item.get("ext") == "mp4",
-                        int(item.get("height") or 0),
-                        float(item.get("tbr") or 0),
+                        self._positive_dimension(item.get("height")) or 0,
+                        self._positive_dimension(item.get("tbr")) or 0,
                     ),
                 )
-                entry = {**entry, **selected, "http_headers": {**(entry.get("http_headers") or {}), **(selected.get("http_headers") or {})}}
+                # Parent fields describe the previously selected rendition.
+                # Its size/dimensions/codecs must not leak into a different
+                # direct file when that file has no corresponding metadata.
+                format_fields = {
+                    "url", "ext", "filesize", "filesize_approx", "width", "height",
+                    "vcodec", "acodec", "protocol", "fragments", "manifest_url",
+                }
+                metadata = {key: value for key, value in entry.items() if key not in format_fields}
+                entry = {**metadata, **selected, "http_headers": {**(entry.get("http_headers") or {}), **(selected.get("http_headers") or {})}}
                 media_url = entry["url"]
         if not media_url:
             raise UnsupportedMedia("Media uchun to‘g‘ridan-to‘g‘ri URL topilmadi.")
@@ -726,13 +758,19 @@ class InstagramDownloader:
     @staticmethod
     def _is_direct_media(entry: dict[str, Any]) -> bool:
         url = entry.get("url")
-        if not isinstance(url, str) or urlparse(url).scheme not in {"http", "https"}:
+        if not isinstance(url, str):
+            return False
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             return False
         protocol = entry.get("protocol") or ""
         return not (
             entry.get("fragments") or entry.get("manifest_url")
             or protocol.startswith(("m3u8", "http_dash", "dash"))
-            or urlparse(url).path.lower().endswith((".m3u8", ".mpd"))
+            or parsed.path.lower().endswith((".m3u8", ".mpd"))
         )
 
     @staticmethod

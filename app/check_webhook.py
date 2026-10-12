@@ -18,6 +18,8 @@ async def check_webhook(settings: Settings, expected_revision: str | None = None
             response = await client.get(settings.public_base_url.rstrip("/") + "/health")
             response.raise_for_status()
             health = response.json()
+            if not isinstance(health, dict):
+                raise ValueError("Invalid health response")
             print(f"HTTPS health round trip: {(perf_counter() - started) * 1000:.0f} ms")
             database_ms = health.get("database_ms")
             if isinstance(database_ms, (int, float)) and not isinstance(database_ms, bool):
@@ -37,10 +39,14 @@ async def check_webhook(settings: Settings, expected_revision: str | None = None
             response = await client.get(f"https://api.telegram.org/bot{settings.telegram_bot_token}/getWebhookInfo")
             response.raise_for_status()
             result = response.json()
+            if not isinstance(result, dict):
+                raise ValueError("Invalid Telegram response")
             if not result.get("ok"):
                 print("FAIL: Telegram rejected getWebhookInfo; verify the token.")
                 return False
             info = result["result"]
+            if not isinstance(info, dict):
+                raise ValueError("Invalid webhook information")
             print(f"This checker -> Telegram round trip: {(perf_counter() - started) * 1000:.0f} ms")
             if info.get("url") != settings.webhook_url:
                 print("FAIL: Telegram webhook URL does not match PUBLIC_BASE_URL + WEBHOOK_PATH.")

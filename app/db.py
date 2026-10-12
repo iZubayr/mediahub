@@ -479,21 +479,26 @@ _TRANSIENT_CONNECTION_ERRORS = (
 async def acquire_with_retry(
     pool: asyncpg.Pool, attempts: int = 2, backoff_seconds: float = 0.5
 ) -> AsyncIterator[asyncpg.pool.PoolConnectionProxy]:
-    """Like `pool.acquire()`, but transparently retries once if the pooled
-    connection turns out to be stale (Supabase's Session pooler can drop an
-    idle connection without asyncpg noticing until the next query runs on
-    it). Use this in places doing a single, retry-safe read; for multi-step
-    transactions, catching _TRANSIENT_CONNECTION_ERRORS around the whole
-    `async with pool.acquire()` block at the call site is more appropriate,
-    since a transaction can't be transparently resumed mid-way.
+    """Retry connection acquisition only, never the caller's context body.
+
+    An async context manager cannot replay the code after its yield. Retrying
+    there yields twice and replaces the real error with a contextlib error.
+    Use ``fetchval_with_retry`` for a read that may encounter a stale connection
+    while executing; uncertain writes must not be replayed automatically.
     """
+    if attempts < 1 or backoff_seconds < 0:
+        raise ValueError("Retry attempts must be positive and backoff nonnegative")
     last_error: Exception | None = None
     for attempt in range(attempts):
+        acquired = False
         try:
             async with pool.acquire() as conn:
+                acquired = True
                 yield conn
                 return
         except _TRANSIENT_CONNECTION_ERRORS as exc:
+            if acquired:
+                raise
             last_error = exc
             logger.warning(
                 "db_connection_retry attempt=%s/%s error=%s",
@@ -505,3 +510,29 @@ async def acquire_with_retry(
                 await asyncio.sleep(backoff_seconds)
     assert last_error is not None
     raise last_error
+
+
+async def fetchval_with_retry(
+    pool: asyncpg.Pool, query: str, *args,
+    attempts: int = 2, backoff_seconds: float = 0.5,
+):
+    """Retry an explicitly retry-safe scalar read on a fresh connection.
+
+    Callers must supply a read without side effects. Keeping the whole read
+    inside this function allows connection failures during the query to be
+    retried, unlike a context manager yielding control to its caller.
+    """
+    if attempts < 1 or backoff_seconds < 0:
+        raise ValueError("Retry attempts must be positive and backoff nonnegative")
+    for attempt in range(attempts):
+        try:
+            async with pool.acquire() as conn:
+                return await conn.fetchval(query, *args)
+        except _TRANSIENT_CONNECTION_ERRORS as exc:
+            if attempt + 1 == attempts:
+                raise
+            logger.warning(
+                "db_read_retry attempt=%s/%s error=%s",
+                attempt + 1, attempts, type(exc).__name__,
+            )
+            await asyncio.sleep(backoff_seconds)

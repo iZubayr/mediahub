@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import re
 from enum import Enum, auto
+from html import escape
 
 import asyncpg
 from aiogram import Bot, F, Router
@@ -8,7 +10,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.filters import Command, CommandObject
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from .channels import add_channel, list_channels, normalize_chat_ref, remove_channel_by_index
+from .channels import add_channel, list_channels, normalize_chat_ref, remove_channel_by_id
 from .config import Settings
 from .force_sub import invalidate_channel_cache
 from .runtime_settings import (
@@ -20,7 +22,7 @@ from .runtime_settings import (
     set_bool,
     set_int,
 )
-from .texts import TEXT_DEFS, get_text, reset_text, set_text
+from .texts import TEXT_DEFS, TEXT_DEFS_BY_KEY, get_text, reset_text, set_text
 from .ui_constants import ADMIN_PANEL_BUTTON_TEXT
 from .users import (
     count_users,
@@ -119,7 +121,7 @@ def _channels_markup(channels: list) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton(
                 text=f"🗑 {index}. {channel.title or channel.chat_ref}",
-                callback_data=f"admin:rmchannel:{index}",
+                callback_data=f"admin:rmchannelid:{channel.channel_id}",
             )
         ]
         for index, channel in enumerate(channels, start=1)
@@ -212,7 +214,11 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
     # ---- Entry point -----------------------------------------------------
 
     def _is_admin_user(message: Message) -> bool:
-        return message.from_user is not None and is_admin(settings, message.from_user.id)
+        return (
+            message.chat.type == "private"
+            and message.from_user is not None
+            and is_admin(settings, message.from_user.id)
+        )
 
     # An old cached shortcut opens the clean panel and clears pending input;
     # it must not fall through into a pending broadcast or text edit.
@@ -228,14 +234,16 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
     # Keep the old text commands working too, as shortcuts.
     @router.message(Command("stats"))
     async def stats_command(message: Message) -> None:
-        if message.from_user is None or not is_admin(settings, message.from_user.id):
+        if not _is_admin_user(message):
             return
+        _pending.pop(message.from_user.id, None)
         await message.answer(await _stats_text(pool))
 
     @router.message(Command("channels"))
     async def channels_command(message: Message) -> None:
-        if message.from_user is None or not is_admin(settings, message.from_user.id):
+        if not _is_admin_user(message):
             return
+        _pending.pop(message.from_user.id, None)
         channels = await list_channels(pool)
         await message.answer(await _channels_text(channels), reply_markup=_channels_markup(channels))
 
@@ -246,7 +254,8 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
         if (
             callback.from_user is None
             or not is_admin(settings, callback.from_user.id)
-            or callback.message is None
+            or not isinstance(callback.message, Message)
+            or callback.message.chat.type != "private"
             or callback.data is None
         ):
             await callback.answer()
@@ -254,6 +263,29 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
 
         action = callback.data.removeprefix("admin:")
         admin_id = callback.from_user.id
+
+        operation, _, argument = action.partition(":")
+        if operation in {"edittext", "dotext", "resettext"}:
+            valid_argument = argument in TEXT_DEFS_BY_KEY
+        elif operation in {"editlimit", "dolimit", "resetlimit"}:
+            valid_argument = argument in RATE_LIMIT_DEFS_BY_KEY
+        elif operation in {"rmchannel", "rmchannelid", "viewuser", "watchuser", "unwatchuser", "userhistory"}:
+            valid_argument = (
+                re.fullmatch(r"[0-9]{1,19}", argument) is not None
+                and 0 < int(argument) < 2**63
+            )
+        else:
+            valid_argument = action in {
+                "home", "story", "stats", "channels", "addchannel", "broadcast", "texts",
+                "togglecaptionlink", "limits", "users", "searchuser", "watchedusers",
+            }
+        if not valid_argument:
+            await callback.answer("Bu tugma eskirgan. /admin orqali panelni qayta oching.")
+            return
+
+        # Navigating away, including a detail view's Back button, cancels
+        # the old prompt. Input actions below explicitly start a new one.
+        _pending.pop(admin_id, None)
 
         # Old inline buttons may remain in chat history after deployment.
         # Refresh that message with the current menu instead of old help.
@@ -278,13 +310,16 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
                 reply_markup=_back_markup("admin:channels"),
             )
 
-        elif action.startswith("rmchannel:"):
-            index = int(action.split(":", 1)[1])
-            removed = await remove_channel_by_index(pool, index)
+        elif action.startswith(("rmchannelid:", "rmchannel:")):
+            # Legacy buttons store a list position, which may now name a
+            # different channel. Refresh them without deleting anything.
+            removed = None
+            if operation == "rmchannelid":
+                removed = await remove_channel_by_id(pool, int(argument))
             if removed is not None:
                 invalidate_channel_cache()
             channels = await list_channels(pool)
-            prefix = f"🗑 O‘chirildi: {removed.title or removed.chat_ref}\n\n" if removed else ""
+            prefix = f"🗑 O‘chirildi: {escape(removed.title or removed.chat_ref)}\n\n" if removed else ""
             await callback.message.edit_text(
                 prefix + await _channels_text(channels), reply_markup=_channels_markup(channels)
             )
@@ -314,8 +349,6 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
         elif action.startswith("dotext:"):
             key = action.split(":", 1)[1]
             _pending[admin_id] = (PendingAction.EDIT_TEXT, key)
-            from .texts import TEXT_DEFS_BY_KEY
-
             text_def = TEXT_DEFS_BY_KEY[key]
             await callback.message.edit_text(
                 f"«{text_def.label}» uchun yangi matn yuboring.\n"
@@ -435,7 +468,7 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
 
     @router.message(Command("cancel"))
     async def cancel_command(message: Message) -> None:
-        if message.from_user is None:
+        if not _is_admin_user(message):
             return
         if _pending.pop(message.from_user.id, None) is not None:
             await message.answer("Bekor qilindi.")
@@ -443,7 +476,14 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
     # ---- Pending text capture (broadcast / add channel / edit text) -------
 
     def _has_pending(message: Message) -> bool:
-        return _is_admin_user(message) and message.from_user.id in _pending
+        if not _is_admin_user(message):
+            return False
+        if message.text and message.text.startswith("/"):
+            # /start and /help are handled in the next router. They must
+            # never become broadcast content or overwrite an editable text.
+            _pending.pop(message.from_user.id, None)
+            return False
+        return message.from_user.id in _pending
 
     @router.message(F.text, _has_pending)
     async def pending_text_capture(message: Message, bot: Bot) -> None:
@@ -465,11 +505,13 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
         elif action is PendingAction.EDIT_LIMIT and extra is not None:
             limit_def = RATE_LIMIT_DEFS_BY_KEY[extra]
             raw = message.text.strip()
-            if not raw.lstrip("-").isdigit():
+            if re.fullmatch(r"-?[0-9]{1,19}", raw) is None:
+                _pending[admin_id] = (action, extra)
                 await message.answer("Faqat butun son yuboring, masalan: 20")
                 return
             value = int(raw)
             if not (limit_def.min_value <= value <= limit_def.max_value):
+                _pending[admin_id] = (action, extra)
                 await message.answer(
                     f"Qiymat {limit_def.min_value}–{limit_def.max_value} oralig‘ida bo‘lishi kerak."
                 )
@@ -511,7 +553,7 @@ async def _channels_text(channels: list) -> str:
     if not channels:
         return "Majburiy obuna kanallari yo‘q — hozircha bot cheklovsiz ishlaydi."
     lines = [
-        f"{index}. {channel.title or channel.chat_ref} ({channel.chat_ref})"
+        f"{index}. {escape(channel.title or channel.chat_ref)} ({escape(channel.chat_ref)})"
         for index, channel in enumerate(channels, start=1)
     ]
     return "Majburiy obuna kanallari:\n\n" + "\n".join(lines)
@@ -524,7 +566,7 @@ async def _text_detail_text(pool: asyncpg.Pool, key: str) -> str:
     current = await get_text(pool, key)
     customized = key in await get_customized_keys(pool)
     status = "✏️ tahrirlangan" if customized else "standart"
-    text = f"«{text_def.label}» ({status}):\n\n{current}"
+    text = f"«{text_def.label}» ({status}):\n\n{escape(current)}"
     if key == "media_caption_link_text":
         link_enabled = await get_bool(pool, "caption_link_enabled", True)
         state = "🟢 Yoqilgan" if link_enabled else "🔴 O‘chirilgan"
@@ -551,8 +593,8 @@ async def _user_detail_text(pool: asyncpg.Pool, user_id: int) -> str:
     username_line = f"@{user.username}" if user.username else "(username yo‘q)"
     watched_line = "⭐ Ro‘yxatda" if user.is_watched else "Ro‘yxatda emas"
     return (
-        f"👤 {name_line}\n"
-        f"{username_line}\n"
+        f"👤 {escape(name_line)}\n"
+        f"{escape(username_line)}\n"
         f"ID: {user.user_id}\n\n"
         f"{watched_line}"
     )
@@ -567,7 +609,7 @@ async def _user_history_text(pool: asyncpg.Pool, user_id: int) -> str:
     for entry in entries:
         icon = status_icons.get(entry.status, "•")
         date_part = entry.created_at.split("T")[0]
-        lines.append(f"{icon} {date_part} — {entry.source_url}")
+        lines.append(f"{icon} {escape(date_part)} — {escape(entry.source_url)}")
     return "\n".join(lines)
 
 
@@ -587,9 +629,9 @@ async def _handle_add_channel(message: Message, bot: Bot, pool: asyncpg.Pool, ad
     try:
         chat = await bot.get_chat(chat_ref)
         bot_member = await bot.get_chat_member(chat_id=chat_ref, user_id=bot.id)
-    except TelegramBadRequest as error:
+    except (TelegramBadRequest, TelegramForbiddenError) as error:
         await message.answer(
-            f"❌ Botga bu kanalni topib bo‘lmadi: {error.message}\n"
+            f"❌ Botga bu kanalni topib bo‘lmadi: {escape(error.message)}\n"
             "Botni kanalga admin qilib qo‘shganingizni tekshiring."
         )
         return
@@ -602,14 +644,26 @@ async def _handle_add_channel(message: Message, bot: Bot, pool: asyncpg.Pool, ad
         return
 
     invite_link = chat.invite_link
+    username = getattr(chat, "username", None)
+    if not invite_link and isinstance(username, str) and username:
+        # Numeric references can still identify public channels, whose public
+        # link requires no permission to create private invitation links.
+        invite_link = f"https://t.me/{username}"
     if invite_link is None and not chat_ref.startswith("@"):
         try:
             created = await bot.create_chat_invite_link(chat_id=chat_ref)
             invite_link = created.invite_link
-        except TelegramBadRequest as error:
+        except (TelegramBadRequest, TelegramForbiddenError) as error:
             logger.warning(
                 "invite_link_creation_failed channel=%s error=%s", chat_ref, error.message
             )
+
+    if not invite_link and not chat_ref.startswith("@"):
+        await message.answer(
+            "❌ Yopiq kanal uchun taklif havolasi yaratilmadi. Botga foydalanuvchilarni "
+            "taklif qilish huquqini bering, so‘ng qaytadan urinib ko‘ring."
+        )
+        return
 
     added = await add_channel(
         pool,
@@ -625,7 +679,7 @@ async def _handle_add_channel(message: Message, bot: Bot, pool: asyncpg.Pool, ad
     invalidate_channel_cache()
     channels = await list_channels(pool)
     await message.answer(
-        f"✅ Qo‘shildi: {chat.title or chat_ref} ({chat_ref})\n\n" + await _channels_text(channels),
+        f"✅ Qo‘shildi: {escape(chat.title or chat_ref)} ({escape(chat_ref)})\n\n" + await _channels_text(channels),
         reply_markup=_channels_markup(channels),
     )
 

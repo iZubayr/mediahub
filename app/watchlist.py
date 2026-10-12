@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import re
 
 import asyncpg
 
@@ -28,8 +29,15 @@ async def search_users(pool: asyncpg.Pool, query: str, limit: int = 10) -> list[
     there get their downloads recorded.
     """
     query = query.strip()
+    if not query or not query.lstrip("@"):
+        return []
+    numeric_query = re.fullmatch(r"-?[0-9]+", query) is not None
+    if numeric_query and (len(query.lstrip("-")) > 19 or not -(2**63) <= int(query) < 2**63):
+        # Telegram input is untrusted; asyncpg cannot encode a bigint outside
+        # PostgreSQL's range, and there can be no matching stored user.
+        return []
     async with pool.acquire() as conn:
-        if query.lstrip("-").isdigit():
+        if numeric_query:
             rows = await conn.fetch(
                 """
                 SELECT u.user_id, u.username, u.first_name,
@@ -43,7 +51,8 @@ async def search_users(pool: asyncpg.Pool, query: str, limit: int = 10) -> list[
                 limit,
             )
         else:
-            pattern = f"%{query.lstrip('@')}%"
+            name = query.lstrip("@").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{name}%"
             rows = await conn.fetch(
                 """
                 SELECT u.user_id, u.username, u.first_name,

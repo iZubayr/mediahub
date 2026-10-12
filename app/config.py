@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     webhook_path: str = Field(default="/telegram/webhook", alias="WEBHOOK_PATH")
     telegram_webhook_secret: str = Field(default="", alias="TELEGRAM_WEBHOOK_SECRET")
     webhook_host: str = Field(default="0.0.0.0", alias="WEBHOOK_HOST")
-    webhook_port: int = Field(default=8080, alias="WEBHOOK_PORT")
+    webhook_port: int = Field(default=8080, ge=1, le=65535, alias="WEBHOOK_PORT")
     webhook_max_connections: int = Field(default=2, ge=1, le=20, alias="WEBHOOK_MAX_CONNECTIONS")
     webhook_update_workers: int = Field(default=4, ge=1, le=8, alias="WEBHOOK_UPDATE_WORKERS")
     webhook_max_pending_updates: int = Field(default=500, ge=1, le=5000, alias="WEBHOOK_MAX_PENDING_UPDATES")
@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     # How long a worker sleeps between polls when the queue is empty. Since
     # Postgres has no native BRPOPLPUSH-style blocking pop, workers poll on
     # an interval instead of blocking on Redis.
-    poll_interval_seconds: float = Field(default=1.5, alias="POLL_INTERVAL_SECONDS")
+    poll_interval_seconds: float = Field(default=1.5, gt=0, allow_inf_nan=False, alias="POLL_INTERVAL_SECONDS")
     # Missing heartbeats mark a job interrupted. The next worker reports
     # failure rather than repeating an uncertain Telegram upload.
     stuck_job_timeout_seconds: int = Field(default=120, ge=60, alias="STUCK_JOB_TIMEOUT_SECONDS")
@@ -110,7 +110,7 @@ class Settings(BaseSettings):
         return {
             int(part.strip())
             for part in self.admin_ids.split(",")
-            if part.strip().lstrip("-").isdigit()
+            if re.fullmatch(r"[0-9]{1,19}", part.strip()) and 0 < int(part.strip()) < 2**63
         }
 
     @property

@@ -54,7 +54,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   majburiy obuna bir nechta kanal bo‘lsa, ularning barchasi ham parallel
   tekshiriladi (avval ketma-ket, har biri alohida Telegram so‘rovi edi);
   rate-limit jadvalini tozalash endi har bir xabarda emas, background
-  tsiklda (2 daqiqada bir marta) bajariladi; matn/limit/kanal keshlari
+  tsiklda (2 daqiqada bir marta) bajariladi; kunlik hisoblagichlardan joriy
+  UTC kuni va oldingi ikki kun saqlanadi, eskilari o‘chiriladi; matn/limit/kanal keshlari
   60 soniyagacha uzaytirildi, admin tahrirlasa esa darhol (keshni
   kutmasdan) bekor qilinadi; kanal a’zoligining ijobiy natijasi ham 60
   soniya saqlanadi, «Tekshirish» esa eski salbiy natijani chetlab o‘tadi;
@@ -69,7 +70,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - worker xato bo‘lsa to‘xtamaydi — har bir tsikl va har bir worker
   supervisor bilan o‘ralgan, muammo faqat log’ga yoziladi;
 - baza ulanishi Supabase pooler tomonidan uzilib qolsa, avtomatik bir marta
-  qayta uriniladigan `acquire_with_retry` yordamchisi;
+  health tekshiruvida o‘qishni yangi ulanish bilan qayta urinadigan
+  `fetchval_with_retry` yordamchisi;
 - `/health` endpoint (webhook rejimida);
 - Telegram webhook va webhook-secret validation.
 
@@ -171,6 +173,9 @@ oddiy reply-keyboard, bosilganda uning matni oddiy xabar sifatida keladi
 va bot buni ushlab, panelni to‘g‘ridan-to‘g‘ri ochadi (buyruq yozish yoki
 Menu’dagi taklifni tanlab, alohida Yuborish bosish kerak emas). Faqat
 adminlarga ko‘rinadi — oddiy foydalanuvchilar bu tugmani ko‘rmaydi.
+Admin amallari bot bilan shaxsiy chatda bajariladi. Paneldagi orqaga qaytish
+yoki `/start`, `/help` kabi buyruqlar kutilayotgan matn kiritishni bekor qiladi;
+guruhdagi xabar shaxsiy chatda boshlangan xabar tarqatishni ishga tushirmaydi.
 
 - **📊 Statistika** — jami/faol/so‘nggi 24 soatdagi foydalanuvchilar soni.
 - **📢 Xabar yuborish** — matn so‘raladi, so‘ng barcha (bloklamagan)
@@ -202,8 +207,8 @@ adminlarga ko‘rinadi — oddiy foydalanuvchilar bu tugmani ko‘rmaydi.
   boshiga faol yuklashlar soni, kunlik yuklash limiti, va navbat hajmi
   limitini `.env`ga tegmasdan, panel orqali jonli o‘zgartirish. Har bir
   qiymat ruxsat etilgan oralig‘i bilan ko‘rsatiladi; ↩️ orqali `.env`dagi
-  standart qiymatga qaytarish mumkin. Bu qiymatlar hozircha admin
-  tahrirlagandan keyin darhol (15 soniyalik keshdan so‘ng) kuchga kiradi.
+  standart qiymatga qaytarish mumkin. Admin tahrirlagach eski kesh bekor
+  qilinadi va yangi qiymat keyingi o‘qishda kuchga kiradi.
 - **🔍 Foydalanuvchilar** — ID, @username yoki ism bo‘yicha qidiruv
   (botga hech bo‘lmasa bir marta yozgan barcha foydalanuvchilar orasidan).
   Topilgan foydalanuvchini **⭐ Ro‘yxatga qo‘shish** bilan «kuzatiladigan»

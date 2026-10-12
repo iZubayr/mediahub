@@ -35,8 +35,13 @@ def extract_urls(text: str) -> list[str]:
 
 
 def validate_instagram_url(value: str, *, allow_stories: bool = False) -> str:
-    parsed = urlparse(value.strip())
-    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        parsed = urlparse(value.strip())
+        host = (parsed.hostname or "").lower().rstrip(".")
+    except ValueError as error:
+        # urlparse rejects malformed brackets and invalid Unicode authority
+        # characters before our normal host checks can run.
+        raise InvalidInstagramUrl("Instagram havolasi noto‘g‘ri. To‘liq havolani yuboring.") from error
 
     if parsed.scheme not in {"http", "https"} or host not in ALLOWED_HOSTS:
         raise InvalidInstagramUrl("Faqat Instagram havolalari qo‘llab-quvvatlanadi.")

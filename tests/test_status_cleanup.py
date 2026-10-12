@@ -10,6 +10,7 @@ from app.config import Settings
 from app.downloader import MediaItem, ResolveResult
 from app.errors import UnsupportedMedia
 from app.models import DownloadJob
+from app.texts import TEXT_DEFS_BY_KEY
 
 
 @pytest.fixture
@@ -96,3 +97,37 @@ async def test_deletion_failure_never_marks_delivered_media_failed(delivery, mon
     texts = [call.kwargs["text"] for call in bot.edit_message_text.await_args_list]
     assert ("done" in texts) == expect_fallback
     assert not any(text.startswith("❌") for text in texts)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.asyncio
+async def test_status_text_database_failure_preserves_delivery_outcome(delivery, monkeypatch, partial):
+    bot, _, queue, _, downloader, _, job, history = delivery
+    downloader.resolve.return_value.partial = partial
+    bot.delete_message.side_effect = TelegramBadRequest(
+        method=DeleteMessage(chat_id=2, message_id=42), message="message can't be deleted"
+    )
+    monkeypatch.setattr(worker, "get_text", AsyncMock(side_effect=RuntimeError("database unavailable")))
+    monkeypatch.setattr(worker, "send_item", AsyncMock())
+
+    await worker.process_job(*delivery[:-1])
+
+    expected_key = "partial_carousel" if partial else "done"
+    assert bot.edit_message_text.await_args.kwargs["text"] == TEXT_DEFS_BY_KEY[expected_key].default
+    assert history.await_args.args[-1] == ("partial" if partial else "completed")
+    queue.acknowledge.assert_awaited_once_with(job)
+
+
+@pytest.mark.asyncio
+async def test_error_reporting_survives_status_text_database_failure(delivery, monkeypatch):
+    bot, _, queue, _, downloader, _, job, history = delivery
+    downloader.resolve.side_effect = RuntimeError("extractor failed")
+    monkeypatch.setattr(worker, "get_text", AsyncMock(side_effect=RuntimeError("database unavailable")))
+
+    await worker.process_job(*delivery[:-1])
+
+    assert bot.edit_message_text.await_args.kwargs["text"] == (
+        "❌ " + TEXT_DEFS_BY_KEY["unexpected_download_error"].default
+    )
+    assert history.await_args.args[-1] == "failed"
+    queue.acknowledge.assert_awaited_once_with(job)

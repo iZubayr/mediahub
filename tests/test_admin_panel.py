@@ -214,3 +214,249 @@ async def test_edit_text_flow_updates_stored_text(monkeypatch) -> None:
     args = set_text_mock.call_args.args
     assert args[1] == "start"
     assert args[2] == "Yangi salomlashuv matni"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["channels", "edittext:start", "editlimit:requests_per_minute"])
+async def test_back_navigation_cancels_pending_input(monkeypatch, action) -> None:
+    from app.admin import _pending, PendingAction
+
+    _pending[555] = (PendingAction.BROADCAST, None)
+    monkeypatch.setattr("app.admin.list_channels", AsyncMock(return_value=[]))
+    monkeypatch.setattr("app.admin.get_bool", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.admin._text_detail_text", AsyncMock(return_value="Matn"))
+    monkeypatch.setattr("app.admin._limit_detail_text", AsyncMock(return_value="Limit"))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+
+    await dispatcher.feed_update(_make_bot(), Update(update_id=20, callback_query=_make_callback(f"admin:{action}")))
+
+    assert 555 not in _pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["--1", "²", "0", "1001"])
+async def test_invalid_limit_input_can_be_corrected_without_reopening_panel(monkeypatch, value) -> None:
+    from app.admin import _pending, PendingAction
+
+    _pending[555] = (PendingAction.EDIT_LIMIT, "requests_per_minute")
+    save = AsyncMock()
+    monkeypatch.setattr("app.admin.set_int", save)
+    monkeypatch.setattr("app.admin._limit_detail_text", AsyncMock(return_value="Limit: 20"))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    bot = _make_bot()
+
+    await dispatcher.feed_update(bot, Update(update_id=21, message=_make_message(value)))
+    save.assert_not_awaited()
+    assert _pending[555] == (PendingAction.EDIT_LIMIT, "requests_per_minute")
+    await dispatcher.feed_update(bot, Update(update_id=22, message=_make_message("20")))
+    assert save.call_args.args[1:3] == ("requests_per_minute", 20)
+    assert 555 not in _pending
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["dotext:deleted-key", "dolimit:deleted-key", "rmchannelid:--1", "viewuser:9223372036854775808"])
+async def test_stale_or_malformed_callback_is_answered_without_mutation(monkeypatch, action) -> None:
+    remove = AsyncMock()
+    monkeypatch.setattr("app.admin.remove_channel_by_id", remove)
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    bot = _make_bot()
+
+    await dispatcher.feed_update(bot, Update(update_id=23, callback_query=_make_callback(f"admin:{action}")))
+
+    remove.assert_not_awaited()
+    methods = [call.args[0].__class__.__name__ for call in bot.call_args_list]
+    assert methods == ["AnswerCallbackQuery"]
+
+
+@pytest.mark.asyncio
+async def test_old_channel_panel_removes_original_channel_after_list_order_changes(monkeypatch) -> None:
+    from app.admin import _channels_markup
+    from app.channels import ForceSubChannel
+
+    first = ForceSubChannel(11, "@first", "First", None, 555)
+    second = ForceSubChannel(22, "@second", "Second", None, 555)
+    old_button = _channels_markup([first, second]).inline_keyboard[1][0]
+    # Another admin already removed the preceding channel after rendering.
+    current_channels = [second]
+
+    async def remove(pool, channel_id):
+        for channel in current_channels:
+            if channel.channel_id == channel_id:
+                current_channels.remove(channel)
+                return channel
+        return None
+
+    monkeypatch.setattr("app.admin.remove_channel_by_id", remove)
+    monkeypatch.setattr("app.admin.list_channels", AsyncMock(side_effect=lambda pool: list(current_channels)))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    await dispatcher.feed_update(_make_bot(), Update(update_id=24, callback_query=_make_callback(old_button.callback_data)))
+
+    assert current_channels == []
+
+
+@pytest.mark.asyncio
+async def test_stale_button_for_deleted_channel_does_not_delete_its_successor(monkeypatch) -> None:
+    from app.admin import _channels_markup
+    from app.channels import ForceSubChannel
+
+    first = ForceSubChannel(11, "@first", "First", None, 555)
+    second = ForceSubChannel(22, "@second", "Second", None, 555)
+    old_button = _channels_markup([first, second]).inline_keyboard[0][0]
+    current_channels = [second]
+
+    async def remove(pool, channel_id):
+        for channel in current_channels:
+            if channel.channel_id == channel_id:
+                current_channels.remove(channel)
+                return channel
+        return None
+
+    monkeypatch.setattr("app.admin.remove_channel_by_id", remove)
+    monkeypatch.setattr("app.admin.list_channels", AsyncMock(side_effect=lambda pool: list(current_channels)))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    await dispatcher.feed_update(_make_bot(), Update(update_id=26, callback_query=_make_callback(old_button.callback_data)))
+
+    assert current_channels == [second]
+
+
+@pytest.mark.asyncio
+async def test_legacy_channel_position_button_only_refreshes_panel(monkeypatch) -> None:
+    remove = AsyncMock()
+    monkeypatch.setattr("app.admin.remove_channel_by_id", remove)
+    monkeypatch.setattr("app.admin.list_channels", AsyncMock(return_value=[]))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    await dispatcher.feed_update(_make_bot(), Update(update_id=25, callback_query=_make_callback("admin:rmchannel:1")))
+    remove.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_private_channel_without_invite_link_is_not_saved(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from aiogram.exceptions import TelegramBadRequest
+    from aiogram.methods import CreateChatInviteLink
+    from app.admin import _handle_add_channel
+
+    bot = _make_bot()
+    bot.get_chat.return_value = SimpleNamespace(invite_link=None, title="Private")
+    bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
+    bot.create_chat_invite_link.side_effect = TelegramBadRequest(
+        method=CreateChatInviteLink(chat_id=-100123), message="not enough rights"
+    )
+    save = AsyncMock()
+    monkeypatch.setattr("app.admin.add_channel", save)
+    message = MagicMock(spec=Message)
+    message.text = "-100123"
+    message.answer = AsyncMock()
+
+    await _handle_add_channel(message, bot, MagicMock(), 555)
+
+    save.assert_not_awaited()
+    assert "taklif" in message.answer.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/start", "/help", "/stats", "/channels"])
+async def test_navigation_command_cancels_broadcast_instead_of_sending_it(monkeypatch, command) -> None:
+    from app.admin import _pending, PendingAction
+
+    _pending[555] = (PendingAction.BROADCAST, None)
+    broadcast = AsyncMock()
+    monkeypatch.setattr("app.admin.run_broadcast", broadcast)
+    monkeypatch.setattr("app.bot.get_int", AsyncMock(return_value=10))
+    monkeypatch.setattr("app.admin._stats_text", AsyncMock(return_value="Stats"))
+    monkeypatch.setattr("app.admin.list_channels", AsyncMock(return_value=[]))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+
+    await dispatcher.feed_update(_make_bot(), Update(update_id=27, message=_make_message(command)))
+
+    broadcast.assert_not_awaited()
+    assert 555 not in _pending
+
+
+@pytest.mark.asyncio
+async def test_group_message_cannot_consume_private_pending_broadcast(monkeypatch) -> None:
+    from app.admin import _pending, PendingAction
+
+    _pending[555] = (PendingAction.BROADCAST, None)
+    broadcast = AsyncMock()
+    monkeypatch.setattr("app.admin.run_broadcast", broadcast)
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    message = _make_message("Guruhdagi oddiy xabar").model_copy(update={"chat": Chat(id=-100123, type="supergroup")})
+
+    await dispatcher.feed_update(_make_bot(), Update(update_id=28, message=message))
+
+    broadcast.assert_not_awaited()
+    assert _pending.pop(555) == (PendingAction.BROADCAST, None)
+
+
+@pytest.mark.asyncio
+async def test_inaccessible_panel_callback_is_answered_without_running_action(monkeypatch):
+    from aiogram.types import InaccessibleMessage
+
+    callback = _make_callback("admin:rmchannelid:22").model_copy(update={
+        "message": InaccessibleMessage(chat=Chat(id=555, type="private"), message_id=1, date=0),
+    })
+    remove = AsyncMock()
+    monkeypatch.setattr("app.admin.remove_channel_by_id", remove)
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    bot = _make_bot()
+
+    await dispatcher.feed_update(bot, Update(update_id=29, callback_query=callback))
+
+    remove.assert_not_awaited()
+    assert [call.args[0].__class__.__name__ for call in bot.call_args_list] == ["AnswerCallbackQuery"]
+
+
+@pytest.mark.asyncio
+async def test_channel_names_are_literal_text_in_admin_panel():
+    from app.admin import _channels_text
+    from app.channels import ForceSubChannel
+
+    text = await _channels_text([ForceSubChannel(1, "@channel", "<Dars> & kitob", None, 555)])
+    assert "&lt;Dars&gt; &amp; kitob" in text
+    assert "<Dars>" not in text
+
+
+@pytest.mark.asyncio
+async def test_saved_text_preview_remains_readable_with_invalid_html(monkeypatch):
+    from app.admin import _text_detail_text
+
+    monkeypatch.setattr("app.admin.get_text", AsyncMock(return_value="<broken & text"))
+    monkeypatch.setattr("app.texts.get_customized_keys", AsyncMock(return_value={"start"}))
+    text = await _text_detail_text(MagicMock(), "start")
+    assert "&lt;broken &amp; text" in text
+
+
+@pytest.mark.asyncio
+async def test_user_names_and_history_urls_are_escaped(monkeypatch):
+    from types import SimpleNamespace
+    from app.admin import _user_detail_text, _user_history_text
+
+    monkeypatch.setattr("app.admin.search_users", AsyncMock(return_value=[SimpleNamespace(
+        first_name="<Ali> & Vali", username="ali", user_id=777, is_watched=True,
+    )]))
+    monkeypatch.setattr("app.admin.get_history", AsyncMock(return_value=[SimpleNamespace(
+        status="completed", created_at="2026-10-12T00:00:00", source_url="https://instagram.com/p/demo/?a=1&b=2",
+    )]))
+    assert "&lt;Ali&gt; &amp; Vali" in await _user_detail_text(MagicMock(), 777)
+    assert "?a=1&amp;b=2" in await _user_history_text(MagicMock(), 777)
+
+
+@pytest.mark.asyncio
+async def test_public_channel_by_numeric_id_uses_its_public_join_link(monkeypatch):
+    from types import SimpleNamespace
+    from app.admin import _handle_add_channel
+
+    bot = _make_bot()
+    bot.get_chat.return_value = SimpleNamespace(invite_link=None, username="public_channel", title="<Public>")
+    bot.get_chat_member.return_value = SimpleNamespace(status="administrator")
+    save = AsyncMock(return_value=True)
+    monkeypatch.setattr("app.admin.add_channel", save)
+    monkeypatch.setattr("app.admin.list_channels", AsyncMock(return_value=[]))
+    message = MagicMock(spec=Message, text="-100123", answer=AsyncMock())
+
+    await _handle_add_channel(message, bot, MagicMock(), 555)
+
+    assert save.await_args.kwargs["invite_link"] == "https://t.me/public_channel"
+    bot.create_chat_invite_link.assert_not_awaited()
+    assert "&lt;Public&gt;" in message.answer.await_args.args[0]

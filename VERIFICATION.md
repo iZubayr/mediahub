@@ -353,3 +353,41 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   limitlar, ikkinchi INSERT xatosida rollback, default/explicit EXECUTE’ni
   yopish, jadval ruxsati bor boshqa rolni rad etish va idempotency. Bu
   bitta ulanishli tekshiruv; parallel sessiyalar isboti CI testlariga tegishli.
+
+## Umumiy xatolarni tuzatish — 2026-10-12
+
+- Admin paneldagi kanal o‘chirish tugmasi o‘zgaruvchan ro‘yxat tartibi o‘rniga
+  kanalning baza ID’sidan foydalanadi. Eski tartib-raqamli tugmalar ro‘yxatni
+  yangilaydi. Orqaga qaytish va buyruqlar kutilayotgan matn kiritishni bekor
+  qiladi; shaxsiy chatdagi broadcast’ni guruh xabari ishga tushirmaydi.
+- Noto‘g‘ri limit, ID, URL va matn shablonlari handler’ni yiqitmaydi.
+  Admin panelda ism, kanal nomi, URL va matn ko‘rinishidagi HTML belgilar
+  xavfsiz chiqariladi. Kirib bo‘lmaydigan eski callback xabarlari tekshiriladi.
+- Majburiy obuna keshi pool va bot bo‘yicha ajratilgan. Parallel refresh va
+  admin tahriri poygasida eski ma’lumot qayta keshlanmaydi; restricted holati
+  haqiqiy a’zolikni tekshiradi. Yopiq kanal uchun ishlaydigan taklif havolasi
+  talab qilinadi; raqamli ID bilan qo‘shilgan ochiq kanal username havolasidan
+  foydalanadi. Admin tahrirlagan obuna matni qo‘llanadi.
+- Open Graph video muqovasini va bir media’ning boshqa ko‘rinishini qo‘shimcha
+  slayd qilib yubormaydi. Instaloader’ning kechikkan metadata xatosi keyingi
+  fallback’ga o‘tadi. Mavjud ovozli format tanlanadi va boshqa formatning
+  eski hajm/o‘lcham ma’lumoti meros olinmaydi. Extractor loglarida xom
+  diagnostika va maxfiy URL/cookie qiymatlari yashiriladi.
+- Status matnini bazadan o‘qib bo‘lmasa standart matn ishlatiladi; yuborilgan
+  media muvaffaqiyatsiz deb yozilmaydi. Accept-Encoding registrdan qat’i
+  nazar almashtiriladi. File-cache SQL’da yangilanadigan satr parallel
+  tozalashdan chiqarildi (bu oldini oluvchi tuzatish; satr yo‘qolishi takrorlanmadi).
+- Baza yordamchisi context body’ni qayta ishga tushirishga urinmaydi;
+  health’dagi xavfsiz o‘qish yangi ulanishda qayta bajariladi. Kunlik limit
+  hisoblagichlari cheksiz yig‘ilmaydi: joriy UTC kuni va oldingi ikki kun
+  saqlanadi. Noto‘g‘ri polling/listener sozlamalari erta rad etiladi.
+- Cache va retention SQL PGlite xotira bazasida bajarib tekshirildi. Bu
+  bitta ulanishli tekshiruv; ko‘p sessiyali PostgreSQL natijasi emas.
+- Yakuniy `.venv\Scripts\python.exe -m pytest -q`: **552 passed, 24 skipped**,
+  16 ta mavjud aiohttp deprecation ogohlantirishi. 24 ta PostgreSQL testi
+  `TEST_DATABASE_URL` berilmaganligi sabab o‘tkazib yuborildi; Docker daemon
+  ham ishga tushmagan. Boshlang‘ich natija 449 passed, 23 skipped edi.
+- `pip check`, `compileall`, `app.check_runtime` va `git diff --check` o‘tdi.
+  `check_runtime` faqat mahalliy sozlamalarni tekshiradi, ulanishni isbotlamaydi.
+- O‘zgarishlar lokal. Jonli Instagram/Telegram orqali media yuborish,
+  production baza o‘zgarishi, push, deploy va server restart bajarilmadi.

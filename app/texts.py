@@ -264,7 +264,7 @@ async def get_text(pool: asyncpg.Pool, key: str, **format_args: object) -> str:
     if format_args:
         try:
             return template.format(**format_args)
-        except (KeyError, IndexError):
+        except (KeyError, IndexError, ValueError, AttributeError, TypeError):
             # A saved custom text with a typo'd placeholder shouldn't crash
             # the bot for every user — fall back to the unformatted text.
             return template

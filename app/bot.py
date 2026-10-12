@@ -126,7 +126,7 @@ def create_dispatcher(
         # If this handler runs at all, ForceSubscribeMiddleware already
         # confirmed membership for this callback (it would have blocked the
         # request otherwise), so we just confirm to the user.
-        if callback.message is not None:
+        if isinstance(callback.message, Message):
             text = await get_text(pool, "force_sub_confirmed")
             await callback.message.answer(text)
         await callback.answer()

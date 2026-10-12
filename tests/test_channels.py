@@ -17,6 +17,11 @@ from app.channels import normalize_chat_ref
         ("   ", None),
         ("@", None),
         ("@my channel", None),  # space is not a valid username character
+        ("--1001234567890", None),
+        ("²", None),
+        ("@канал", None),
+        ("9223372036854775808", None),
+        ("0", None),
     ],
 )
 def test_normalize_chat_ref(raw: str, expected: str | None) -> None:

@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from .bot import create_dispatcher, setup_menu_button
 from .config import Settings
-from .db import acquire_with_retry, create_pool
+from .db import create_pool, fetchval_with_retry
 from .downloader import InstagramDownloader
 from .errors import QueueFull
 from .limits import RateLimiter
@@ -112,8 +112,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         try:
             database_started = perf_counter()
             async with asyncio.timeout(5):
-                async with acquire_with_retry(app.state.pool) as conn:
-                    await conn.fetchval("SELECT 1")
+                await fetchval_with_retry(app.state.pool, "SELECT 1")
             database_ms = round((perf_counter() - database_started) * 1000)
         except Exception:
             raise HTTPException(status_code=503, detail="Database unavailable") from None

@@ -38,7 +38,8 @@ class StreamingInputFile(InputFile):
                 raise self._too_large()
             # Identity avoids decompression buffers and makes Content-Length
             # comparable with the bytes actually relayed.
-            headers = {**self.item.headers, "Accept-Encoding": "identity"}
+            headers = httpx.Headers(self.item.headers)
+            headers["Accept-Encoding"] = "identity"
             async with self.client.stream("GET", self.item.url, headers=headers) as response:
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()

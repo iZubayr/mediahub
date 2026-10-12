@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 import asyncpg
@@ -20,6 +20,7 @@ from aiogram.types import (
 
 from .channels import ForceSubChannel, list_channels
 from .config import Settings
+from .texts import get_text
 
 
 logger = logging.getLogger(__name__)
@@ -49,21 +50,42 @@ class _MembershipCacheEntry:
     is_missing: bool
     expires_at: float
 
-_cached_channels: list[ForceSubChannel] = []
-_cache_expires_at: float = 0.0
-_membership_cache: OrderedDict[tuple[int, str], _MembershipCacheEntry] = OrderedDict()
+@dataclass(slots=True)
+class _CacheState:
+    channels: list[ForceSubChannel] = field(default_factory=list)
+    expires_at: float = 0.0
+    generation: int = 0
+    refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    membership: OrderedDict[tuple[int, int, str], _MembershipCacheEntry] = field(default_factory=OrderedDict)
+
+
+_cache_states: OrderedDict[asyncpg.Pool, _CacheState] = OrderedDict()
+_MAX_CACHED_POOLS = 8
+
+
+def _state_for(pool: asyncpg.Pool) -> _CacheState:
+    state = _cache_states.get(pool)
+    if state is None:
+        state = _CacheState()
+        _cache_states[pool] = state
+        if len(_cache_states) > _MAX_CACHED_POOLS:
+            _cache_states.popitem(last=False)
+    else:
+        _cache_states.move_to_end(pool)
+    return state
 
 
 def invalidate_channel_cache() -> None:
     """Forces the next _get_channels() call to hit the DB. Call this after
     any add_channel/remove_channel so an admin's edit is visible on their
     very next message, instead of waiting out CHANNEL_CACHE_TTL_SECONDS."""
-    global _cache_expires_at
-    _cache_expires_at = 0.0
     # A removed/replaced channel must not leave a membership shortcut behind.
     # Admin edits are rare, so clearing this bounded cache is cheaper and less
     # error-prone than trying to invalidate individual channel keys.
-    _membership_cache.clear()
+    for state in _cache_states.values():
+        state.generation += 1
+        state.expires_at = 0.0
+        state.membership.clear()
 
 
 class ForceSubscribeMiddleware(BaseMiddleware):
@@ -81,12 +103,22 @@ class ForceSubscribeMiddleware(BaseMiddleware):
         super().__init__()
 
     async def _get_channels(self) -> list[ForceSubChannel]:
-        global _cached_channels, _cache_expires_at
-        now = time.monotonic()
-        if now >= _cache_expires_at:
-            _cached_channels = await list_channels(self.pool)
-            _cache_expires_at = now + CHANNEL_CACHE_TTL_SECONDS
-        return _cached_channels
+        while True:
+            state = _state_for(self.pool)
+            if time.monotonic() < state.expires_at:
+                return state.channels
+            async with state.refresh_lock:
+                if _cache_states.get(self.pool) is not state:
+                    continue
+                if time.monotonic() < state.expires_at:
+                    return state.channels
+                generation = state.generation
+                channels = await list_channels(self.pool)
+                if generation != state.generation or _cache_states.get(self.pool) is not state:
+                    continue
+                state.channels = channels
+                state.expires_at = time.monotonic() + CHANNEL_CACHE_TTL_SECONDS
+                return state.channels
 
     async def __call__(
         self,
@@ -94,14 +126,14 @@ class ForceSubscribeMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        channels = await self._get_channels()
-        if not channels:
-            return await handler(event, data)
-
         user: User | None = getattr(event, "from_user", None)
         if user is None:
             return await handler(event, data)
         if user.id in self.settings.admin_id_set:
+            return await handler(event, data)
+
+        channels = await self._get_channels()
+        if not channels:
             return await handler(event, data)
 
         bot: Bot = data["bot"]
@@ -141,19 +173,22 @@ class ForceSubscribeMiddleware(BaseMiddleware):
         *,
         refresh_missing: bool = False,
     ) -> bool:
-        cache_key = (user_id, channel.chat_ref)
+        state = _state_for(self.pool)
+        membership_cache = state.membership
+        generation = state.generation
+        cache_key = (bot.id, user_id, channel.chat_ref)
         now = time.monotonic()
-        cached = _membership_cache.get(cache_key)
+        cached = membership_cache.get(cache_key)
         if cached is not None:
             if cached.expires_at <= now:
-                _membership_cache.pop(cache_key, None)
+                membership_cache.pop(cache_key, None)
             elif not (refresh_missing and cached.is_missing):
-                _membership_cache.move_to_end(cache_key)
+                membership_cache.move_to_end(cache_key)
                 return cached.is_missing
 
         try:
             member = await bot.get_chat_member(chat_id=channel.chat_ref, user_id=user_id)
-        except TelegramBadRequest as error:
+        except (TelegramBadRequest, TelegramForbiddenError) as error:
             # Most common cause: the bot itself isn't an admin in this
             # channel, so Telegram refuses the lookup for anyone. Log it
             # loudly but don't lock every user out for a config mistake.
@@ -163,21 +198,25 @@ class ForceSubscribeMiddleware(BaseMiddleware):
                 error.message,
             )
             return False
-        is_missing = member.status in NOT_SUBSCRIBED_STATUSES
+        is_missing = member.status in NOT_SUBSCRIBED_STATUSES or (
+            member.status == ChatMemberStatus.RESTRICTED and not member.is_member
+        )
         ttl = (
             MISSING_MEMBERSHIP_CACHE_TTL_SECONDS
             if is_missing
             else MEMBERSHIP_CACHE_TTL_SECONDS
         )
-        _membership_cache[cache_key] = _MembershipCacheEntry(
+        if generation != state.generation or _cache_states.get(self.pool) is not state:
+            return is_missing
+        membership_cache[cache_key] = _MembershipCacheEntry(
             is_missing=is_missing,
             # Start the TTL after Telegram answered. A slow membership lookup
             # must not create an entry that is already expired on arrival.
             expires_at=time.monotonic() + ttl,
         )
-        _membership_cache.move_to_end(cache_key)
-        while len(_membership_cache) > MEMBERSHIP_CACHE_MAX_ENTRIES:
-            _membership_cache.popitem(last=False)
+        membership_cache.move_to_end(cache_key)
+        while len(membership_cache) > MEMBERSHIP_CACHE_MAX_ENTRIES:
+            membership_cache.popitem(last=False)
         return is_missing
 
     async def _prompt_join(self, event: TelegramObject, missing: list[ForceSubChannel]) -> None:
@@ -189,15 +228,13 @@ class ForceSubscribeMiddleware(BaseMiddleware):
                 buttons.append([InlineKeyboardButton(text=f"➡️ {label}", url=link)])
         buttons.append([InlineKeyboardButton(text="✅ Tekshirish", callback_data="force_sub_check")])
 
-        text = (
-            "Botdan foydalanish uchun quyidagi kanal(lar)ga obuna bo‘ling, "
-            "so‘ng «Tekshirish» tugmasini bosing."
-        )
+        text = await get_text(self.pool, "force_sub_prompt")
         markup = InlineKeyboardMarkup(inline_keyboard=buttons)
 
         try:
-            if isinstance(event, CallbackQuery) and event.message is not None:
-                await event.message.answer(text, reply_markup=markup)
+            if isinstance(event, CallbackQuery):
+                if isinstance(event.message, Message):
+                    await event.message.answer(text, reply_markup=markup)
                 await event.answer()
             elif isinstance(event, Message):
                 await event.answer(text, reply_markup=markup)

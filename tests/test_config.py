@@ -1,5 +1,8 @@
 import os
 
+import pytest
+from pydantic import ValidationError
+
 from app.config import Settings
 
 
@@ -36,3 +39,20 @@ def test_instagram_cookies_file_reads_from_environment(monkeypatch) -> None:
     settings = Settings()
 
     assert settings.instagram_cookies_file == "/srv/secrets/instagram-cookies.txt"
+
+
+def test_admin_id_set_ignores_malformed_and_out_of_range_ids():
+    settings = Settings(ADMIN_IDS="111, --1, ², -222, 0, 9223372036854775808, ٣٣٣, 444")
+    assert settings.admin_id_set == {111, 444}
+
+
+@pytest.mark.parametrize("value", [0, -1, "nan", "inf", "-inf"])
+def test_poll_interval_rejects_values_that_spin_or_disable_workers(value):
+    with pytest.raises(ValidationError):
+        Settings(POLL_INTERVAL_SECONDS=value)
+
+
+@pytest.mark.parametrize("port", [0, -1, 65536])
+def test_webhook_port_rejects_invalid_listener_configuration(port):
+    with pytest.raises(ValidationError):
+        Settings(WEBHOOK_PORT=port)

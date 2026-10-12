@@ -24,7 +24,7 @@ from .models import DownloadJob
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
 from .streaming import StreamingInputFile
-from .texts import get_text
+from .texts import TEXT_DEFS_BY_KEY, get_text
 from .watchlist import record_download_if_watched
 from .worker_state import WorkerActivityTracker
 from .validation import validate_instagram_url
@@ -32,6 +32,15 @@ from .validation import validate_instagram_url
 
 logger = logging.getLogger(__name__)
 _status_tasks: dict[str, set[asyncio.Task]] = {}
+
+
+async def _status_text(pool: asyncpg.Pool, key: str, **format_args) -> str:
+    """Status reporting must still work when customized texts cannot load."""
+    try:
+        return await get_text(pool, key, **format_args)
+    except Exception as error:
+        logger.warning("status_text_read_failed key=%s error=%s", key, type(error).__name__)
+        return TEXT_DEFS_BY_KEY[key].default.format(**format_args)
 
 
 async def update_status(bot: Bot, job: DownloadJob, text: str) -> None:
@@ -72,7 +81,7 @@ def notify_status_text(bot: Bot, job: DownloadJob, pool: asyncpg.Pool, key: str,
 
     async def _run() -> None:
         try:
-            text = await get_text(pool, key, **format_args)
+            text = await _status_text(pool, key, **format_args)
             await update_status(bot, job, text)
         except Exception:
             logger.warning("background_status_failed job_id=%s", job.job_id)
@@ -321,7 +330,7 @@ async def user_error_message(pool: asyncpg.Pool, error: Exception) -> str:
         return str(error)
     if isinstance(error, TelegramAPIError):
         return "Faylni Telegram’ga yuborishda xatolik yuz berdi."
-    return await get_text(pool, "unexpected_download_error")
+    return await _status_text(pool, "unexpected_download_error")
 
 
 async def process_job(
@@ -407,10 +416,10 @@ async def process_job(
         await _stop_status_updates(job)
 
         if partial:
-            await update_status(bot, job, await get_text(pool, "partial_carousel"))
             status = "partial"
+            await update_status(bot, job, await _status_text(pool, "partial_carousel"))
         elif not await delete_status(bot, job):
-            await update_status(bot, job, await get_text(pool, "done"))
+            await update_status(bot, job, await _status_text(pool, "done"))
         logger.info("job_completed job_id=%s items=%s partial=%s cache_hit=%s elapsed_ms=%.0f",
                     job.job_id, item_count, partial, cache_hit, (perf_counter() - job_started) * 1000)
     except asyncio.CancelledError:
