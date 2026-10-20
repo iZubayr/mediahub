@@ -83,7 +83,7 @@ async def test_rejected_cached_file_id_invalidates_and_streams_from_instagram(
 async def test_successful_single_stream_persists_returned_file_id(delivery, monkeypatch) -> None:
     bot, pool, queue, limiter, downloader, settings, job, _ = delivery
     result = ResolveResult(
-        items=[MediaItem("https://cdn.test/video.mp4", "video.mp4", "video")]
+        items=[MediaItem("https://cdn.test/video.mp4", "video.mp4", "video", has_audio=True)]
     )
     downloader.resolve = AsyncMock(return_value=result)
     reusable = CachedTelegramMedia("new-file-id", "video")
@@ -97,3 +97,25 @@ async def test_successful_single_stream_persists_returned_file_id(delivery, monk
     await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
 
     store.assert_awaited_once_with(pool, job.source_url, reusable, 60)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_audio", [None, False])
+async def test_unverified_or_silent_video_is_not_persisted_in_file_cache(
+    delivery, monkeypatch, has_audio,
+) -> None:
+    bot, pool, queue, limiter, downloader, settings, job, _ = delivery
+    downloader.resolve = AsyncMock(return_value=ResolveResult(items=[
+        MediaItem("https://cdn.test/video.mp4", "video.mp4", "video", has_audio=has_audio),
+    ]))
+    store = AsyncMock()
+    monkeypatch.setattr(worker, "load_cached_media", AsyncMock(return_value=None))
+    monkeypatch.setattr(worker, "_send_items_with_heartbeat", AsyncMock(
+        return_value=CachedTelegramMedia("unverified-file-id", "video"),
+    ))
+    monkeypatch.setattr(worker, "store_cached_media", store)
+
+    await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
+
+    store.assert_not_awaited()
+    queue.acknowledge.assert_awaited_once_with(job)

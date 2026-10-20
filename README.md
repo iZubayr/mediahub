@@ -133,6 +133,19 @@ Server logida `delivery=stream disk_cache=False transcode=False
 yt_dlp=2026.08.19 media_workers=2 update_workers=4 db_pool_min=2 db_pool_max=20`
 va media uchun `stream_upload_started` / `stream_upload_completed` chiqadi.
 
+Ovoz yo‘qolishidan himoya: Instagram CDN’dagi MP4 yuborilishidan oldin
+fayl sarlavhasidagi haqiqiy audio yo‘lagi kichik HTTP Range so‘rovlari bilan
+tekshiriladi (har bir tekshiruvda ko‘pi bilan 512 KiB). `acodec=unknown`
+ovoz borligining isboti hisoblanmaydi. Ovozsiz nusxa aniqlansa, bot boshqa
+tayyor formatni, so‘ng public post uchun cookiesiz IPv4 so‘rovini sinaydi.
+Ovoz tiklanmasa, noma’lum yoki ovozli deb ko‘rsatilgan format uchun aniq
+xabar qaytaradi. Extractor aniq ovozsiz deb ko‘rsatgan va alohida audio
+formati bo‘lmagan original videolar saqlanadi. Tekshiruv natijasi
+noaniq bo‘lsa, odatiy stream ishlaydi, lekin video Telegram `file_id`
+keshiga yozilmaydi. Eski, audio tekshiruvisiz saqlangan kesh nusxalari
+yangi versiyada qayta ishlatilmaydi. Bu tekshiruv audio ichidagi haqiqiy
+ovoz balandligini yoki telefonda ijro etilishini tekshirmaydi.
+
 Worker har 20 soniyada ish tirikligini bazaga yozadi. Heartbeat 120 soniya
 kelmasa (sozlanadi), har 30 soniyalik tekshiruv uni `interrupted` deb belgilaydi.
 Keyingi bo‘sh worker eski holat xabariga uzilish ogohlantirishini yozib,

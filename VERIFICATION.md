@@ -1,3 +1,35 @@
+# Instagram videolaridagi ovoz tekshiruvi — 2026-10-20
+
+- Berilgan `DYLJswpTdaz` va `Dbog9GhMYRA` Reellarining yangi manba
+  fayllari haqiqiy Instagram CDN’dan yuklab tekshirildi. Ikkalasida H.264
+  video va HE-AAC audio bor; FFmpeg dekodlashda mos ravishda o‘rtacha
+  `-17.1 dB` va `-15.3 dB` ovoz qayd etdi. Bu mahalliy tekshiruvda
+  foydalanuvchidagi ovozsiz nusxa qayta hosil bo‘lmadi; HE-AAC muammoning
+  tasdiqlangan sababi deb olinmadi.
+- `acodec` noma’lum bo‘lgan yuqori sifatli format endi tasdiqlangan
+  ovozli formatdan ustun turmaydi. MP4 audio yo‘lagi haqiqiy `moov/trak/mdia/hdlr`
+  tuzilmasidan, cheklangan HTTP Range so‘rovlari orqali tekshiriladi.
+  Metadata chegarasi 512 KiB / 8 so‘rov; qisqa tarmoq timeoutlari va
+  monotonic vaqt budjeti mavjud. FFmpeg, ffprobe va disk fayllari botning
+  ishlash jarayoniga qo‘shilmadi.
+- Ovoz yo‘lagi yo‘q bo‘lsa, boshqa tayyor format, keyin public postning
+  yangi cookiesiz IPv4 nusxasi tekshiriladi. Tiklab bo‘lmasa, noma’lum
+  yoki ovozli deb ko‘rsatilgan format yuborilmaydi. Aniq ovozsiz deb
+  belgilangan, alohida audiosi bo‘lmagan original fayl saqlanadi.
+  Audio tekshiruvi noaniq bo‘lsa, oldingi stream yo‘li saqlanadi.
+- Telegram video keshi faqat audio yo‘lagi tekshirilgan fayl uchun yoziladi.
+  Kesh kaliti versiyalandi: eski tekshirilmagan `file_id` nusxalari
+  yangi tekshiruvni chetlab o‘tmaydi. Bazaga migratsiya kerak emas.
+- Yangi probe ikkala haqiqiy CDN fayli uchun `has_audio=True` qaytardi.
+  Ulangan bazadagi eski kesh kalitlarida bu ikki video topilmadi;
+  foydalanuvchiga yetib borgan ovozsiz Telegram fayli solishtirilmadi.
+- `.venv\Scripts\python.exe -m pytest -q`: **627 passed, 24 skipped**.
+  `compileall`, `pip check`, `app.check_runtime`, `git diff --check` o‘tdi.
+  PostgreSQL integratsiya testlari uchun alohida test bazasi berilmagan.
+- Bu lokal kod va jonli Instagram manbasi tekshiruvi. Serverga deploy,
+  Telegram orqali video yuborish va foydalanuvchining iPhone/kompyuterida
+  yakuniy ijro tekshiruvi bajarilmadi.
+
 # Concurrency, DB va cache optimizatsiyasi — 2026-09-01
 
 - Standart media workerlar `1 → 2`, webhook update workerlar `2 → 4` qilindi.

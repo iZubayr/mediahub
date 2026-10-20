@@ -411,7 +411,10 @@ async def process_job(
             sent_cache = await _send_items_with_heartbeat(
                 bot, pool, downloader, settings, job, items, total
             )
-            if not partial and total == 1 and sent_cache is not None:
+            if (
+                not partial and total == 1 and sent_cache is not None
+                and (items[0].media_type != "video" or items[0].has_audio is True)
+            ):
                 cache_to_store = sent_cache
         await _stop_status_updates(job)
 

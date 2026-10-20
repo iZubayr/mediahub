@@ -25,6 +25,7 @@ from .errors import (
     UnsupportedMedia,
 )
 from .instagram_session import load_instagram_cookies, require_story_session
+from .mp4_audio import probe_mp4_audio
 from .story_extractor import InstagramStoryMediaIE
 from .validation import ALLOWED_HOSTS, STORY_PATH, is_story_url
 
@@ -109,6 +110,7 @@ class MediaItem:
     width: int | None = None
     height: int | None = None
     duration: int | None = None
+    has_audio: bool | None = None
 
 
 @dataclass(slots=True)
@@ -239,9 +241,8 @@ class InstagramDownloader:
                 "media_recovered_from_thumbnails url=%s count=%s", source_url, recovered
             )
 
-        items: list[MediaItem] = []
-        for index, entry in enumerate(raw_entries, start=1):
-            item = self._to_media_item(entry, index=index)
+        items = await asyncio.to_thread(self._audio_checked_items, source_url, raw_entries)
+        for item in items:
             if item.size is not None and item.size > self.settings.max_media_size_bytes:
                 size_mb = item.size / (1024 * 1024)
                 limit_mb = self.settings.max_media_size_mb
@@ -250,14 +251,126 @@ class InstagramDownloader:
                     "Telegram bot orqali fayl yuborishning eng yuqori chegarasi shu — "
                     "undan katta faylni bot texnik jihatdan yubora olmaydi."
                 )
-            items.append(item)
-
         if not items:
             raise MediaNotFound("Media topilmadi.")
         return ResolveResult(
             items=items,
             partial=partial and len(items) == 1 and urlparse(source_url).path.startswith("/p/"),
         )
+
+    def _audio_checked_items(
+        self, source_url: str, raw_entries: list[dict[str, Any]],
+    ) -> list[MediaItem]:
+        items = []
+        retry_entries: list[dict[str, Any]] | None = None
+        for index, entry in enumerate(raw_entries, start=1):
+            item = self._to_media_item(entry, index=index)
+            if item.size and item.size > self.settings.max_media_size_bytes:
+                items.append(item)
+                continue
+            item.has_audio = self._probe_item_audio(item)
+            if item.media_type == "video":
+                logger.info("instagram_audio_checked index=%s has_audio=%s", index, item.has_audio)
+            if item.has_audio is False:
+                # Explicitly silent originals remain valid. A video-only DASH
+                # rendition alongside a separate audio track is not one.
+                advertised_audio = any(
+                    self._audio_rank(candidate) == 2
+                    for candidate in [entry, *(entry.get("formats") or []),
+                                      *(entry.get("requested_formats") or [])]
+                )
+                if entry.get("acodec") == "none" and not advertised_audio:
+                    items.append(item)
+                    continue
+                # Instagram sometimes labels a muted progressive file as
+                # unknown/unknown. Inspect the file, not just acodec metadata.
+                replacement = self._find_audible_item(entry, index, {item.url})
+                if replacement is None and not is_story_url(source_url):
+                    if retry_entries is None:
+                        retry_entries = self._extract_audio_retry(source_url)
+                    # Never substitute a different slide or an incomplete album.
+                    retry_entry = None
+                    if len(raw_entries) == len(retry_entries) == 1:
+                        retry_entry = retry_entries[0]
+                    elif entry.get("id"):
+                        retry_entry = next(
+                            (candidate for candidate in retry_entries
+                             if candidate.get("id") == entry["id"]), None,
+                        )
+                    if retry_entry is not None:
+                        replacement = self._find_audible_item(retry_entry, index, set())
+                if replacement is not None:
+                    logger.info("instagram_audio_recovered index=%s", index)
+                    item = replacement
+                else:
+                    # Do not report a successful download of an incomplete
+                    # rendition. This also keeps muted results out of both caches.
+                    raise UnsupportedMedia(
+                        "Instagram bu videoning ovozli nusxasini bermadi. "
+                        "Ovozsiz fayl yuborilmadi; birozdan keyin havolani qayta yuboring."
+                    )
+            items.append(item)
+        return items
+
+    @staticmethod
+    def _probe_item_audio(item: MediaItem) -> bool | None:
+        if item.media_type != "video":
+            return None
+        # These are direct Instagram CDN files, not arbitrary page/manifest URLs.
+        host = (urlparse(item.url).hostname or "").lower()
+        if not any(host == suffix or host.endswith("." + suffix)
+                   for suffix in ("cdninstagram.com", "fbcdn.net")):
+            return item.has_audio
+        if not item.filename.lower().endswith((".mp4", ".m4v", ".mov")):
+            return item.has_audio
+        probed = probe_mp4_audio(item.url, item.headers)
+        return item.has_audio if probed is None else probed
+
+    def _find_audible_item(
+        self, entry: dict[str, Any], index: int, seen: set[str],
+    ) -> MediaItem | None:
+        candidates = [entry, *(entry.get("formats") or [])]
+        candidates.sort(key=self._format_rank, reverse=True)
+        attempts = 0
+        for candidate in candidates:
+            if not self._is_direct_media(candidate) or candidate.get("vcodec") == "none":
+                continue
+            if candidate.get("acodec") == "none" or candidate["url"] in seen:
+                continue
+            seen.add(candidate["url"])
+            # At most two alternatives per extraction; avoid probing every
+            # rendition of a large carousel or retrying identical signed URLs.
+            attempts += 1
+            item = self._to_media_item(self._with_format(entry, candidate), index=index)
+            item.has_audio = self._probe_item_audio(item)
+            if item.has_audio is True:
+                return item
+            if attempts >= 2:
+                break
+        return None
+
+    def _extract_audio_retry(self, source_url: str) -> list[dict[str, Any]]:
+        # A fresh anonymous IPv4 request can return the complete rendition
+        # when the authenticated/IP-dependent response was muted (yt-dlp #16327).
+        # Stories deliberately never enter this public-post recovery path.
+        options = {
+            "logger": _SafeExtractorLogger(), "quiet": True, "no_warnings": True,
+            "skip_download": True, "cachedir": False, "noplaylist": False,
+            "format": "best[ext=mp4]/best", "getcomments": False,
+            "ignore_no_formats_error": True, "socket_timeout": 8,
+            "extractor_retries": 0, "retries": 0, "source_address": "0.0.0.0",
+        }
+        try:
+            with YoutubeDL(options) as ydl:
+                info = ydl.extract_info(source_url, download=False)
+            if not isinstance(info, dict):
+                return []
+            entries = (info.get("entries") or []) if "entries" in info else [info]
+            return [entry for entry in entries
+                    if isinstance(entry, dict)]
+        except DownloadError:
+            logger.warning("instagram_audio_retry_failed")
+            return []
 
     @staticmethod
     def _resolve_cache_key(source_url: str) -> str | None:
@@ -704,28 +817,19 @@ class InstagramDownloader:
             if self._is_direct_media(item) and item.get("vcodec") != "none"
         ]
         if not media_url or (
-            entry.get("acodec") == "none"
-            and any(item.get("acodec") != "none" for item in formats)
+            self._audio_rank(entry) < max(
+                (self._audio_rank(item) for item in formats), default=-1,
+            )
         ):
             if formats:
                 selected = max(
                     formats,
-                    key=lambda item: (
-                        item.get("acodec") != "none",
-                        item.get("ext") == "mp4",
-                        self._positive_dimension(item.get("height")) or 0,
-                        self._positive_dimension(item.get("tbr")) or 0,
-                    ),
+                    key=self._format_rank,
                 )
                 # Parent fields describe the previously selected rendition.
                 # Its size/dimensions/codecs must not leak into a different
                 # direct file when that file has no corresponding metadata.
-                format_fields = {
-                    "url", "ext", "filesize", "filesize_approx", "width", "height",
-                    "vcodec", "acodec", "protocol", "fragments", "manifest_url",
-                }
-                metadata = {key: value for key, value in entry.items() if key not in format_fields}
-                entry = {**metadata, **selected, "http_headers": {**(entry.get("http_headers") or {}), **(selected.get("http_headers") or {})}}
+                entry = self._with_format(entry, selected)
                 media_url = entry["url"]
         if not media_url:
             raise UnsupportedMedia("Media uchun to‘g‘ridan-to‘g‘ri URL topilmadi.")
@@ -753,7 +857,36 @@ class InstagramDownloader:
             width=self._positive_dimension(entry.get("width")),
             height=self._positive_dimension(entry.get("height")),
             duration=self._positive_dimension(entry.get("duration")),
+            has_audio=False if entry.get("acodec") == "none" and media_type == "video" else None,
         )
+
+    @staticmethod
+    def _audio_rank(entry: dict[str, Any]) -> int:
+        codec = entry.get("acodec")
+        return 0 if codec == "none" else 1 if codec in (None, "", "unknown") else 2
+
+    @classmethod
+    def _format_rank(cls, entry: dict[str, Any]) -> tuple:
+        return (
+            cls._audio_rank(entry), entry.get("ext") == "mp4",
+            cls._positive_dimension(entry.get("height")) or 0,
+            cls._positive_dimension(entry.get("tbr")) or 0,
+        )
+
+    @staticmethod
+    def _with_format(entry: dict[str, Any], selected: dict[str, Any]) -> dict[str, Any]:
+        format_fields = {
+            "url", "ext", "filesize", "filesize_approx", "width", "height",
+            "vcodec", "acodec", "protocol", "fragments", "manifest_url",
+            "formats", "requested_formats",
+        }
+        metadata = {key: value for key, value in entry.items() if key not in format_fields}
+        return {
+            **metadata, **{key: value for key, value in selected.items()
+                           if key not in {"formats", "requested_formats"}},
+            "http_headers": {**(entry.get("http_headers") or {}),
+                             **(selected.get("http_headers") or {})},
+        }
 
     @staticmethod
     def _is_direct_media(entry: dict[str, Any]) -> bool:

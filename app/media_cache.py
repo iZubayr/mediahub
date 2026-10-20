@@ -17,6 +17,8 @@ from .validation import ALLOWED_HOSTS, is_story_url
 
 _PUBLIC_MEDIA_PATH = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)/?")
 _MEDIA_TYPES = {"video", "photo", "document"}
+# Previous entries can reference videos sent before audio validation was added.
+_CACHE_KEY_NAMESPACE = "instagram:v2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,7 +32,8 @@ def source_cache_key(source_url: str) -> str | None:
 
     Query strings are deliberately ignored and stories are never eligible.
     Instagram shortcodes are case-sensitive, so their original case is part of
-    the digest.
+    the digest. The versioned namespace prevents reuse of older deliveries that
+    were cached without audio validation.
     """
     parsed = urlparse(source_url.strip())
     host = (parsed.hostname or "").lower().rstrip(".")
@@ -41,7 +44,9 @@ def source_cache_key(source_url: str) -> str | None:
     match = _PUBLIC_MEDIA_PATH.fullmatch(parsed.path)
     if match is None:
         return None
-    return hashlib.sha256(f"instagram:{match.group(1)}".encode()).hexdigest()
+    return hashlib.sha256(
+        f"{_CACHE_KEY_NAMESPACE}:{match.group(1)}".encode()
+    ).hexdigest()
 
 
 async def load_cached_media(

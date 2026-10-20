@@ -1,3 +1,4 @@
+import hashlib
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -47,6 +48,25 @@ async def test_load_cache_obeys_ttl_and_validates_row() -> None:
         disabled_pool, "https://instagram.com/reel/AbC123/", 0
     ) is None
     disabled_conn.fetchrow.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_load_cache_ignores_deliveries_from_before_audio_validation() -> None:
+    source_url = "https://instagram.com/reel/AbC123/"
+    legacy_key = hashlib.sha256(b"instagram:AbC123").hexdigest()
+    rows = {legacy_key: {"file_id": "old-silent-video", "media_type": "video"}}
+    pool, conn = _pool()
+    conn.fetchrow.side_effect = lambda _query, key, _max_age: rows.get(key)
+
+    assert await load_cached_media(pool, source_url, 60) is None
+    current_key = source_cache_key(source_url)
+    assert current_key is not None and current_key != legacy_key
+    assert conn.fetchrow.call_args.args[1] == current_key
+
+    rows[current_key] = {"file_id": "audio-validated-video", "media_type": "video"}
+    assert await load_cached_media(pool, source_url, 60) == CachedTelegramMedia(
+        "audio-validated-video", "video"
+    )
 
 
 @pytest.mark.asyncio
