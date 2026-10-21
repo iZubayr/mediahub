@@ -29,7 +29,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   sun’iy ravishda oshirmaydi va mos kelmaydigan kodekni tuzatmaydi;
 - **adminlar uchun story yuklash** — rasm va video, bitta story havolasi yoki
   foydalanuvchining barcha faol storylari; Instagram cookie sessiyasi kerak;
-- Postgres (Supabase) asosidagi queue va cheklangan worker pool — Redis kerak emas;
+- mustaqil PostgreSQL asosidagi queue va cheklangan worker pool — Redis kerak emas;
 - standart holatda 2 ta media worker va 4 ta webhook update worker; asyncpg
   pool’i barcha worker, ingress va maintenance vazifalariga mutanosib auto-size qilinadi;
 - 100+ parallel so‘rovda queue limit, rate limit va backpressure;
@@ -256,22 +256,21 @@ Asosiy buyruq:
 python -m app.webhook
 ```
 
-Python 3.12, mavjud Supabase/Postgres, public HTTPS manzil va maxfiy webhook
+Python 3.12, PostgreSQL, public HTTPS manzil va maxfiy webhook
 kaliti kerak. `.env.example` — xavfsiz namuna; haqiqiy token/cookie Git’ga
 kiritilmaydi. `python -m app.check_runtime` sozlamalarni offline tekshiradi;
 `python -m app.check_webhook` ishga tushgan serverni faqat o‘qib tekshiradi.
 
-**AlwaysData:** `/home/zubayr/mediahub`dagi kodni bitta **Advanced > Services**
-Service ishlatadi; **Web > Sites**dagi Reverse proxy HTTPS so‘rovlarini
-`http://services-zubayr.alwaysdata.net:8300`ga uzatadi. Alohida polling,
-worker yoki API process’i yo‘q. To‘liq qadamma-qadam yo‘riqnoma:
-[DEPLOY_ALWAYSDATA.md](DEPLOY_ALWAYSDATA.md).
+**AlwaysData:** `/home/zubayr/mediahub`dagi kod bitta **Web > Sites > User program**
+sifatida ishlaydi. Baza AlwaysData PostgreSQL’da; Supabase hisobiga bog‘liqlik
+yo‘q. Alohida polling, worker yoki API process’i yo‘q. Sozlash va keyingi
+deploylar: [ALWAYSDATA.md](ALWAYSDATA.md).
 
 Docker’da `docker compose up --build -d --remove-orphans` bitta `bot` va lokal
 Postgres’ni ko‘taradi (oldingi worker/api konteynerlari olib tashlanadi;
 baza volume’i saqlanadi). `localhost:8080` Telegram uchun public webhook
-manzili emas; HTTPS reverse proxy yoki tunnel kerak. Supabase ishlatiladigan
-AlwaysData o‘rnatishida Docker/lokal Postgres talab qilinmaydi.
+manzili emas; HTTPS reverse proxy yoki tunnel kerak. AlwaysData’ning boshqariladigan
+PostgreSQL bazasi bilan ishlaganda Docker/lokal Postgres talab qilinmaydi.
 
 `/health` — baza va fon vazifalarining holati; `/live` — HTTP tirikligi.
 `app.bot`, `app.standalone` va alohida `app.worker` buyruqlari endi tushuntirish

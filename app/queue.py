@@ -18,8 +18,7 @@ class DownloadQueue:
     Uses `SELECT ... FOR UPDATE SKIP LOCKED` so multiple worker processes can
     poll the same table concurrently without claiming the same job twice.
     This is the standard job-queue pattern for Postgres and needs no extra
-    service beyond the Supabase database AlwaysData already has network
-    access to.
+    service beyond the configured PostgreSQL database.
     """
 
     def __init__(self, pool: asyncpg.Pool, settings: Settings) -> None:

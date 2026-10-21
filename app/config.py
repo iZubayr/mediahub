@@ -20,10 +20,8 @@ class Settings(BaseSettings):
 
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
 
-    # Supabase Postgres connection (replaces Redis on AlwaysData Free/Shared,
-    # where compiling and running a standalone Redis service is not reliable
-    # within the account's RAM limits). Use the "Session pooler" or "Transaction
-    # pooler" connection string from Supabase Project Settings > Database.
+    # Standard PostgreSQL connection for the durable queues and application
+    # data. Supports AlwaysData PostgreSQL, Docker, and compatible providers.
     database_url: str = Field(default="", alias="DATABASE_URL")
 
     public_base_url: str = Field(default="", alias="PUBLIC_BASE_URL")

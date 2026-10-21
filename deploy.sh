@@ -40,7 +40,7 @@ main() {
 
     # Empty optional GitHub Secrets must not hide .env.deploy values.
     local setting
-    for setting in ALWAYSDATA_API_TOKEN ALWAYSDATA_ACCOUNT ALWAYSDATA_SERVICE_ID; do
+    for setting in ALWAYSDATA_API_TOKEN ALWAYSDATA_ACCOUNT ALWAYSDATA_SITE_ID ALWAYSDATA_SERVICE_ID; do
         if [[ -z "${!setting:-}" ]]; then unset "$setting"; fi
     done
     if [[ ! -d .venv ]]; then python3 -m venv .venv || exit 1; fi
@@ -51,7 +51,7 @@ main() {
         echo "FATAL: webhook configuration failed; see DEPLOY_ALWAYSDATA.md"; exit 1
     fi
     if ! .venv/bin/python -m app.restart_service --check; then
-        echo "FATAL: restart credentials are missing/invalid. Configure .env.deploy or the three ALWAYSDATA_* GitHub Secrets."
+        echo "FATAL: restart credentials are missing/invalid. Configure .env.deploy or ALWAYSDATA_* GitHub Secrets for the webhook Site or Service."
         exit 1
     fi
     # grep -q could close the pipe early and fail a healthy producer via SIGPIPE.

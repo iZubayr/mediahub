@@ -87,6 +87,39 @@ async def test_restart_targets_only_enabled_webhook_service(monkeypatch, command
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind,command,expected", [
+    ("user_program", "/venv/python -m app.webhook", True),
+    ("reverse_proxy", "/venv/python -m app.webhook", False),
+    ("user_program", "python3 dark_chat.py", False),
+    ("user_program", "python -m app.webhook && echo done", False),
+])
+async def test_restart_site_takes_precedence_and_validates_target(monkeypatch, kind, command, expected):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert request.url.path.startswith("/v1/site/456/")
+        if request.method == "POST":
+            assert request.url.path == "/v1/site/456/restart/"
+            return httpx.Response(204)
+        return httpx.Response(200, json={"type": kind, "command": command})
+
+    cls = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: cls(transport=httpx.MockTransport(respond), **kwargs))
+    settings = DeploySettings(_env_file=None, ALWAYSDATA_API_TOKEN="secret", ALWAYSDATA_ACCOUNT="example",
+                              ALWAYSDATA_SITE_ID=456, ALWAYSDATA_SERVICE_ID=123)
+    assert await restart(settings) is expected
+    assert [request.method for request in requests] == (["GET", "POST"] if expected else ["GET"])
+
+
+def test_deploy_settings_allow_site_without_service():
+    settings = DeploySettings(_env_file=None, ALWAYSDATA_API_TOKEN="secret", ALWAYSDATA_ACCOUNT="example",
+                              ALWAYSDATA_SITE_ID=456)
+    assert settings.site_id == 456
+    assert settings.service_id is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("body", [b"null", b"[]", b'"private-response-body"', b"not-json"])
 async def test_restart_rejects_invalid_service_response_without_printing_it(monkeypatch, capsys, body):
     methods = []

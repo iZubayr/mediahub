@@ -1,5 +1,9 @@
 # MediaHub: AlwaysData’da webhook orqali joylashtirish
 
+> Quyidagi Service/Reverse proxy o‘rnatishi eski konfiguratsiyaga tegishli.
+> Free tarifida amaldagi yo‘l: [PostgreSQL va User program](ALWAYSDATA.md).
+> Yangi o‘rnatish va keyingi deploylar uchun shu qo‘llanmani ishlating.
+
 Bu konfiguratsiyada **bitta Python jarayoni** HTTP so‘rovlarni qabul qiladi,
 kiruvchi update navbatini ishlaydi va Instagram mediasini Telegram’ga
 stream orqali yuboradi. Polling, alohida worker va Redis kerak emas.

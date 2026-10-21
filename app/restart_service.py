@@ -1,4 +1,4 @@
-"""Restart only the configured AlwaysData webhook service, using its API.
+"""Restart the configured AlwaysData webhook Site or legacy Service via API.
 
 Invoked by deploy.sh on the server; --check validates config without network.
 Keep deployment credentials in .env.deploy, never in Git or command arguments.
@@ -18,6 +18,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEPLOY_VARIABLES = (
     "ALWAYSDATA_API_TOKEN",
     "ALWAYSDATA_ACCOUNT",
+    "ALWAYSDATA_SITE_ID",
     "ALWAYSDATA_SERVICE_ID",
 )
 
@@ -26,7 +27,15 @@ class DeploySettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env.deploy", extra="ignore")
     token: SecretStr = Field(alias="ALWAYSDATA_API_TOKEN")
     account: str = Field(pattern=r"^[a-zA-Z0-9_-]+$", alias="ALWAYSDATA_ACCOUNT")
-    service_id: int = Field(gt=0, alias="ALWAYSDATA_SERVICE_ID")
+    site_id: int | None = Field(default=None, gt=0, alias="ALWAYSDATA_SITE_ID")
+    service_id: int | None = Field(default=None, gt=0, validate_default=True, alias="ALWAYSDATA_SERVICE_ID")
+
+    @field_validator("service_id")
+    @classmethod
+    def target_is_required(cls, value: int | None, info) -> int | None:
+        if value is None and info.data.get("site_id") is None:
+            raise ValueError("Configure ALWAYSDATA_SITE_ID or ALWAYSDATA_SERVICE_ID")
+        return value
 
     @field_validator("token")
     @classmethod
@@ -66,8 +75,11 @@ def _is_webhook_command(command: object) -> bool:
 
 async def restart(settings: DeploySettings) -> bool:
     auth = (f"{settings.token.get_secret_value()} account={settings.account}", "")
-    url = f"https://api.alwaysdata.com/v1/service/{settings.service_id}/"
-    operation = "service lookup"
+    # The Site in .env.deploy takes precedence over old Service GitHub Secrets.
+    resource = "site" if settings.site_id is not None else "service"
+    target_id = settings.site_id if settings.site_id is not None else settings.service_id
+    url = f"https://api.alwaysdata.com/v1/{resource}/{target_id}/"
+    operation = f"{resource} lookup"
     try:
         async with httpx.AsyncClient(timeout=30, auth=auth) as client:
             # Refuse to restart an unrelated service or the old polling command.
@@ -75,13 +87,14 @@ async def restart(settings: DeploySettings) -> bool:
             response.raise_for_status()
             service = response.json()
             if not isinstance(service, dict):
-                print("FAIL: AlwaysData service lookup returned an invalid response; credentials and responses were withheld.")
+                print(f"FAIL: AlwaysData {resource} lookup returned an invalid response; credentials and responses were withheld.")
                 return False
             command = service.get("command", "")
-            if service.get("is_disabled") or not _is_webhook_command(command):
-                print("FAIL: selected Service is disabled or its command is not python -m app.webhook. Configure it in the panel first.")
+            if (service.get("is_disabled") or not _is_webhook_command(command)
+                    or (resource == "site" and service.get("type") != "user_program")):
+                print(f"FAIL: selected {resource} is not an enabled webhook application. Configure python -m app.webhook in the panel first.")
                 return False
-            operation = "service restart"
+            operation = f"{resource} restart"
             response = await client.post(url + "restart/")
             response.raise_for_status()
     except httpx.HTTPStatusError as error:
@@ -90,7 +103,7 @@ async def restart(settings: DeploySettings) -> bool:
     except (httpx.HTTPError, ValueError, TypeError):
         print(f"FAIL: AlwaysData {operation} failed; credentials and responses were withheld.")
         return False
-    print("AlwaysData webhook Service restart requested.")
+    print(f"AlwaysData webhook {resource} restart requested.")
     return True
 
 
@@ -101,15 +114,16 @@ def main():
     try:
         settings = DeploySettings()
     except ValidationError as error:
+        aliases = {"site_id": "ALWAYSDATA_SITE_ID", "service_id": "ALWAYSDATA_SERVICE_ID"}
         invalid = {
-            item["loc"][0]
+            aliases.get(item["loc"][0], item["loc"][0])
             for item in error.errors(include_input=False, include_context=False)
             if item["loc"]
         }
         names = ", ".join(name for name in DEPLOY_VARIABLES if name in invalid) or ", ".join(DEPLOY_VARIABLES)
         raise SystemExit(f"FAIL: missing or invalid deployment settings: {names}. Configure them in .env.deploy, or restart manually in the panel.") from None
     except ValueError:
-        raise SystemExit("FAIL: configure ALWAYSDATA_API_TOKEN, ALWAYSDATA_ACCOUNT and ALWAYSDATA_SERVICE_ID in .env.deploy. Or restart manually in the panel.") from None
+        raise SystemExit("FAIL: configure API credentials and a webhook Site or Service ID in .env.deploy. Or restart manually in the panel.") from None
     if args.check:
         print("Deployment configuration present; no restart requested.")
         return

@@ -54,13 +54,14 @@ jobs:
           DEPLOY_REVISION: ${{ github.sha }}
           ALWAYSDATA_API_TOKEN: ${{ secrets.ALWAYSDATA_API_TOKEN }}
           ALWAYSDATA_ACCOUNT: ${{ secrets.ALWAYSDATA_ACCOUNT }}
+          ALWAYSDATA_SITE_ID: ${{ secrets.ALWAYSDATA_SITE_ID }}
           ALWAYSDATA_SERVICE_ID: ${{ secrets.ALWAYSDATA_SERVICE_ID }}
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           command_timeout: 20m
-          envs: DEPLOY_REVISION,ALWAYSDATA_API_TOKEN,ALWAYSDATA_ACCOUNT,ALWAYSDATA_SERVICE_ID
+          envs: DEPLOY_REVISION,ALWAYSDATA_API_TOKEN,ALWAYSDATA_ACCOUNT,ALWAYSDATA_SITE_ID,ALWAYSDATA_SERVICE_ID
           script: |
             bash -se <<'MEDIAHUB_DEPLOY'
             set -euo pipefail

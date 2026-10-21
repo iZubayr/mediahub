@@ -1,0 +1,108 @@
+# MediaHub: AlwaysData PostgreSQL va User program
+
+MediaHub oddiy PostgreSQL bilan ishlaydi. Supabase Auth, Storage, Realtime
+yoki Supabase SDK kerak emas. Navbat, foydalanuvchilar, admin sozlamalari
+va keshlar bitta alohida bazada saqlanadi.
+
+## 1. PostgreSQL
+
+AlwaysData panelida **Databases > PostgreSQL** orqali alohida baza va faqat
+shu bazaga `FULL` huquqi bor ilova foydalanuvchisini yarating.
+
+Ushbu hisobning sozlamalari:
+
+- Host: `postgresql-zubayr.alwaysdata.net`, port `5432`.
+- Baza va ilova foydalanuvchisi: `zubayr_mediahub`.
+- `DATABASE_URL` faqat maxfiy `.env` va Site environment ichida saqlanadi;
+  ulanish satri `?sslmode=require` bilan SSL talab qiladi.
+
+Bo‘sh bazada jadvallar dastur ishga tushganda yaratiladi. Mavjud ma’lumotni
+ko‘chirishda jadvallar bilan birga sequence qiymatlari va
+`mediahub_enqueue_download` funksiyasini ham ko‘chirish zarur. Ishlayotgan
+botdan yakuniy nusxa olishdan oldin kiruvchi trafikni to‘xtating va navbatni
+tekshiring. Eski bazani yangi nusxa tekshirilmaguncha saqlang.
+
+## 2. Web > Sites > User program
+
+AlwaysData Free yangi **Advanced > Services** konfiguratsiyasiga ruxsat
+bermaydi. HTTP server va ichki workerlar bitta **User program** Site sifatida
+ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
+
+- Site: `1072305`; address: `zubayr.alwaysdata.net`.
+- Type: `User program`.
+- Command: `/home/zubayr/mediahub/.venv/bin/python -m app.webhook`.
+- Working directory: `mediahub`.
+- Environment: `.env`dagi ilova sozlamalari; `WEBHOOK_HOST=::` va
+  `WEBHOOK_PORT=8101`. Boshqa Site/hisobda **panel ko‘rsatgan portni** ishlating.
+- HTTPS yoqilgan, HTTP keshi o‘chirilgan bo‘lsin. Webhook maxfiy kalitini
+  saqlang va Telegram update’larini tashlab yubormang.
+
+Site environment qiymatlari `.env`dan ustun keladi. `DATABASE_URL` va portni
+ikkala joyda bir xil saqlang. Serverga qo‘shimcha bot nusxasini ishga
+tushirmang; `--workers 2`, `--reload` yoki polling ishlatmang.
+
+`/dark-chat` boshqa Site tomonidan boshqariladi; MediaHub sozlamalarini
+o‘zgartirganda unga tegmang.
+
+## 3. Keyingi deploylar
+
+Serverdagi maxfiy `.env.deploy`:
+
+```env
+ALWAYSDATA_API_TOKEN=your_existing_api_token
+ALWAYSDATA_ACCOUNT=zubayr
+ALWAYSDATA_SITE_ID=1072305
+```
+
+Faylga faqat egasi kira olsin (`chmod 600 .env.deploy`); Git’ga qo‘shmang.
+`ALWAYSDATA_SITE_ID` eski `ALWAYSDATA_SERVICE_ID`dan ustun keladi. Shu sabab
+eski GitHub Service ID siri Site’ni tanlashga xalaqit bermaydi. Site ID
+berilmagan eski o‘rnatishlarda Service restart yo‘li ham qo‘llanadi.
+
+```bash
+cd /home/zubayr/mediahub
+.venv/bin/python -m app.restart_service --check
+bash deploy.sh
+```
+
+GitHub Actions uchun SSH sirlari saqlanadi. API sozlamalari `.env.deploy`dan
+yoki `ALWAYSDATA_API_TOKEN`, `ALWAYSDATA_ACCOUNT`, `ALWAYSDATA_SITE_ID`
+repository secrets orqali olinadi. Bo‘sh optional secrets fayldagi
+qiymatlarni bekor qilmaydi. Script aniq webhook Site ekanini tekshiradi,
+API orqali restart qiladi va yangi revision bilan health tekshiruvini kutadi.
+
+## 4. Tekshirish va xarajatlar
+
+```bash
+.venv/bin/python -m app.check_runtime
+.venv/bin/python -m app.check_webhook
+```
+
+Ikkinchi buyruq HTTPS `/health` va Telegram `getWebhookInfo`ni faqat o‘qiydi;
+xabar yubormaydi. `/live` HTTP jarayonni, `/health` esa bazani va workerlarni
+tekshiradi. Bu tekshiruv real Instagram mediasini Telegram’ga yuborishni
+tasdiqlamaydi; uni alohida bot orqali sinash kerak.
+
+Baza va hisoblash mavjud AlwaysData hisobi resurslaridan foydalanadi. Free
+tarifning disk, RAM va CPU chegaralari saqlanadi; joy tugashi yoki yuklama
+oshishi pullik tarif talab qilishi mumkin. MediaHub video baytlarini bazaga
+saqlamaydi, ammo `/audio` uchun vaqtinchalik disk joyi kerak.
+
+## Ko‘chirish tekshiruvi — 2026-10-21
+
+14 ta jadval, 7 ta foydalanuvchi va 80 ta tarix yozuvi ko‘chirildi. Jadvallarning
+satrlar soni va SHA-256 mazmuni, sequence qiymatlari tengligi tekshirildi;
+`mediahub_enqueue_download` funksiyasi ham tiklandi. SSL ulanishi, jonli health
+va webhook tekshiruvlari o‘tdi. Qabul qilish, faol ish limiti va to‘la navbat
+sinovi bitta transaction ichida bajarilib, rollback qilindi; test yozuvi qolmadi.
+
+Zaxira nusxasi serverda, Git katalogidan tashqaridagi maxfiy
+`/home/zubayr/.mediahub-db-migration-20261021/` katalogida:
+`mediahub-tables.dump`, `functions.sql`, ikkala manifest va oldingi sozlamalar.
+Eski Supabase bazasi o‘chirilmagan. Yangi baza yozuv qabul qilganidan keyin
+eski ulanishga shunchaki qaytish yangi ma’lumotlarni chetda qoldiradi; bunday
+qaytishdan oldin ikkala nusxani zaxiralab, yozuvlarni moslashtirish kerak.
+
+Rasmiy manbalar: [User program](https://help.alwaysdata.com/en/docs/web-hosting/sites/http-servers/user-program/),
+[Site API](https://api.alwaysdata.com/v1/site/doc/),
+[PostgreSQL ulanishi](https://help.alwaysdata.com/en/docs/technical-specifications/login-details/).
