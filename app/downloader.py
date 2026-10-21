@@ -272,16 +272,9 @@ class InstagramDownloader:
             if item.media_type == "video":
                 logger.info("instagram_audio_checked index=%s has_audio=%s", index, item.has_audio)
             if item.has_audio is False:
-                # Explicitly silent originals remain valid. A video-only DASH
-                # rendition alongside a separate audio track is not one.
-                advertised_audio = any(
-                    self._audio_rank(candidate) == 2
-                    for candidate in [entry, *(entry.get("formats") or []),
-                                      *(entry.get("requested_formats") or [])]
-                )
-                if entry.get("acodec") == "none" and not advertised_audio:
-                    items.append(item)
-                    continue
+                # acodec=none describes this rendition, not the original post.
+                # Instagram can strip music and omit every advertised audio
+                # format for a particular account/IP. Never exempt that case.
                 # Instagram sometimes labels a muted progressive file as
                 # unknown/unknown. Inspect the file, not just acodec metadata.
                 replacement = self._find_audible_item(entry, index, {item.url})
@@ -335,7 +328,7 @@ class InstagramDownloader:
         for candidate in candidates:
             if not self._is_direct_media(candidate) or candidate.get("vcodec") == "none":
                 continue
-            if candidate.get("acodec") == "none" or candidate["url"] in seen:
+            if candidate["url"] in seen:
                 continue
             seen.add(candidate["url"])
             # At most two alternatives per extraction; avoid probing every
@@ -868,7 +861,13 @@ class InstagramDownloader:
     @classmethod
     def _format_rank(cls, entry: dict[str, Any]) -> tuple:
         return (
-            cls._audio_rank(entry), entry.get("ext") == "mp4",
+            cls._audio_rank(entry),
+            # Instagram's MPD formats use mpd_id="dash". Some are direct
+            # HTTPS MP4s but contain only video, even at higher resolution.
+            # Probe progressive versions first: Instagram's has_audio=False
+            # can incorrectly label these complete files as acodec=none too.
+            not str(entry.get("format_id") or "").startswith("dash-"),
+            entry.get("ext") == "mp4",
             cls._positive_dimension(entry.get("height")) or 0,
             cls._positive_dimension(entry.get("tbr")) or 0,
         )
@@ -878,7 +877,7 @@ class InstagramDownloader:
         format_fields = {
             "url", "ext", "filesize", "filesize_approx", "width", "height",
             "vcodec", "acodec", "protocol", "fragments", "manifest_url",
-            "formats", "requested_formats",
+            "formats", "requested_formats", "format_id",
         }
         metadata = {key: value for key, value in entry.items() if key not in format_fields}
         return {

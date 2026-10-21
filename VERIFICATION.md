@@ -13,9 +13,9 @@
   monotonic vaqt budjeti mavjud. FFmpeg, ffprobe va disk fayllari botning
   ishlash jarayoniga qo‘shilmadi.
 - Ovoz yo‘lagi yo‘q bo‘lsa, boshqa tayyor format, keyin public postning
-  yangi cookiesiz IPv4 nusxasi tekshiriladi. Tiklab bo‘lmasa, noma’lum
-  yoki ovozli deb ko‘rsatilgan format yuborilmaydi. Aniq ovozsiz deb
-  belgilangan, alohida audiosi bo‘lmagan original fayl saqlanadi.
+  yangi cookiesiz IPv4 nusxasi tekshiriladi. Tiklab bo‘lmasa, ovozsiz
+  format yuborilmaydi. `acodec=none` belgisi originalning ataylab
+  ovozsizligini isbotlamaydi; avvalgi istisno olib tashlandi.
   Audio tekshiruvi noaniq bo‘lsa, oldingi stream yo‘li saqlanadi.
 - Telegram video keshi faqat audio yo‘lagi tekshirilgan fayl uchun yoziladi.
   Kesh kaliti versiyalandi: eski tekshirilmagan `file_id` nusxalari
@@ -29,6 +29,42 @@
 - Bu lokal kod va jonli Instagram manbasi tekshiruvi. Serverga deploy,
   Telegram orqali video yuborish va foydalanuvchining iPhone/kompyuterida
   yakuniy ijro tekshiruvi bajarilmadi.
+
+## AlwaysData serverida qayta tekshiruv — 2026-10-20
+
+- Foydalanuvchi deploy qilgan `a44ccc9a3e2d78ca88132852ad6d21508bd23883`
+  revision Service 28018 logidan tasdiqlandi. `e497fc44-b8d9-4ddc-9040-cba1d5544187`
+  ishida `has_audio=False`dan keyin 465947 baytli fayl yuborilgan va ish
+  muvaffaqiyatli deb yakunlangan. Sabab: `acodec=none` uchun noto‘g‘ri istisno.
+- SSH web-terminal ochilmadi. Mavjud admin sessiyasi orqali Job 35539’da
+  bir martalik marker bilan cheklangan diagnostika bajarildi. Bot jarayoni,
+  uning kodi, cookie fayli va production baza o‘zgartirilmadi. Diagnostika
+  faqat maxfiy bo‘lmagan format belgilari va tekshiruv natijalarini yozadi.
+- 19:43 +0200 server sinovida `Dbog9GhMYRA`ning tanlangan 1080×1920 VP9
+  DASH faylida audio yo‘q edi. Shu authenticated javobning o‘zidagi
+  `890455660802978v-0` progressive 720×1280 MP4 faylida audio borligi
+  haqiqiy MP4 yo‘laklaridan tasdiqlandi, garchi metadata `acodec=none` bo‘lsa ham.
+  IPv4 bilan authenticated tekshiruv ham shu natijani berdi; anonymous
+  IPv4 javobidagi tekshirilgan video formatlarda audio topilmadi.
+- Tiklashdagi ikki urinish chegarasi yuqori o‘lchamli DASH formatlariga
+  sarflanib, ovozli progressive faylga yetib bormagan. Endi bir xil audio
+  darajasida progressive format DASH’dan oldin tekshiriladi; urinishlar
+  soni oshirilmagan. Boshqa formatga o‘tganda eski `format_id` meros olinmaydi.
+- Regressiya testi aynan serverdagi yuqori sifatli VP9 DASH variantlari
+  va noto‘g‘ri `none` belgisidagi ovozli progressive nusxa holatini qamraydi.
+- 19:50 +0200 server sinovida yakuniy to‘rtta metod alohida diagnostika
+  jarayonida bajarildi: **ikkala Reelda ham `has_audio=True`**, ovozsiz
+  tanlov almashtirildi, yangi Instagram extraction urinishlari **0** bo‘ldi.
+  Serverda FFmpeg mavjud emas va bu tuzatish uni talab qilmaydi.
+  Diagnostika job’i yakunda pauzaga qo‘yildi; qayta so‘rovlar marker bilan
+  ham to‘silgan. Dalil: `artifacts/audio-diagnostics/server-audio-verification.txt`
+  va shu katalogdagi PNG. Bu bosqich hali ishlayotgan bot deploy’i yoki
+  Telegram/iPhone ijrosining yakuniy tekshiruvi emas.
+- Yakuniy lokal suite: **633 passed, 24 skipped**, 12 ta mavjud aiohttp
+  deprecation ogohlantirishi. PostgreSQL testlari alohida `TEST_DATABASE_URL`
+  yo‘qligi sabab o‘tkazib yuborilgan; deploy workflow ularni PostgreSQL 16’da
+  bajaradi. `compileall`, `pip check`, `app.check_runtime`, `git diff --check`
+  ham o‘tdi.
 
 # Concurrency, DB va cache optimizatsiyasi — 2026-09-01
 

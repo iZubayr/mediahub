@@ -138,9 +138,11 @@ fayl sarlavhasidagi haqiqiy audio yo‘lagi kichik HTTP Range so‘rovlari bilan
 tekshiriladi (har bir tekshiruvda ko‘pi bilan 512 KiB). `acodec=unknown`
 ovoz borligining isboti hisoblanmaydi. Ovozsiz nusxa aniqlansa, bot boshqa
 tayyor formatni, so‘ng public post uchun cookiesiz IPv4 so‘rovini sinaydi.
-Ovoz tiklanmasa, noma’lum yoki ovozli deb ko‘rsatilgan format uchun aniq
-xabar qaytaradi. Extractor aniq ovozsiz deb ko‘rsatgan va alohida audio
-formati bo‘lmagan original videolar saqlanadi. Tekshiruv natijasi
+Instagram’ning `dash-` formatlari oddiy HTTPS MP4 bo‘lsa ham faqat video
+saqlashi mumkin: bir xil audio belgisidagi tayyor progressive MP4 avval
+tekshiriladi. Ovoz tiklanmasa, aniq xabar qaytaradi. `acodec=none` va alohida audio formatining yo‘qligi ham
+originalning ataylab ovozsizligini isbotlamaydi; bunday video ham qayta
+tekshiriladi va ovozli nusxa topilmasa yuborilmaydi. Tekshiruv natijasi
 noaniq bo‘lsa, odatiy stream ishlaydi, lekin video Telegram `file_id`
 keshiga yozilmaydi. Eski, audio tekshiruvisiz saqlangan kesh nusxalari
 yangi versiyada qayta ishlatilmaydi. Bu tekshiruv audio ichidagi haqiqiy

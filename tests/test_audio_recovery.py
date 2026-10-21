@@ -83,17 +83,96 @@ async def test_unrecoverable_muted_mp4_is_not_delivered_or_resolve_cached():
     assert not downloader._resolve_cache
 
 
-def test_explicit_silent_original_without_audio_formats_is_preserved():
+def test_video_tagged_none_without_advertised_audio_still_requires_recovery():
     downloader = InstagramDownloader(Settings())
     with (
+        patch("app.downloader.probe_mp4_audio", side_effect=[False, True]),
+        patch.object(downloader, "_extract_audio_retry", return_value=[
+            video("recovered", acodec="none"),
+        ]) as retry,
+    ):
+        item = downloader._audio_checked_items(
+            "https://instagram.com/reel/example/", [video("muted-by-instagram", acodec="none")],
+        )[0]
+    assert item.has_audio is True and item.url.endswith("/recovered.mp4")
+    retry.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_deployed_no_advertised_audio_case_never_succeeds_or_enters_resolve_cache():
+    downloader = InstagramDownloader(Settings())
+    with (
+        patch.object(downloader, "_extract_info", return_value=(
+            video("muted-by-instagram", acodec="none"), False,
+        )),
         patch("app.downloader.probe_mp4_audio", return_value=False),
+        patch.object(downloader, "_extract_audio_retry", return_value=[]) as retry,
+        pytest.raises(UnsupportedMedia, match="Ovozsiz fayl yuborilmadi"),
+    ):
+        await downloader.resolve("https://instagram.com/reel/DYLJswpTdaz/")
+    retry.assert_called_once()
+    assert not downloader._resolve_cache
+
+
+def test_alternative_with_misleading_none_codec_is_probed_before_discarding():
+    downloader = InstagramDownloader(Settings())
+    entry = video("muted", acodec="none", formats=[video("audible", acodec="none")])
+    with (
+        patch("app.downloader.probe_mp4_audio", side_effect=[False, True]),
+        patch.object(downloader, "_extract_audio_retry") as retry,
+    ):
+        item = downloader._audio_checked_items("https://instagram.com/reel/example/", [entry])[0]
+    assert item.has_audio is True and item.url.endswith("/audible.mp4")
+    retry.assert_not_called()
+
+
+def test_none_codec_recovery_probes_at_most_two_distinct_video_candidates():
+    downloader = InstagramDownloader(Settings())
+    entry = video("already-checked", acodec="none", formats=[
+        video("audio-only", vcodec="none", acodec="aac"),
+        video("manifest", acodec="aac", protocol="m3u8_native"),
+        video("first", acodec="none"),
+        video("first", acodec="none"),
+        video("second", acodec="none"),
+        video("third", acodec="none"),
+    ])
+    with patch("app.downloader.probe_mp4_audio", side_effect=[False, None]) as probe:
+        result = downloader._find_audible_item(entry, 1, {entry["url"]})
+    assert result is None
+    assert [call.args[0].rsplit("/", 1)[-1] for call in probe.call_args_list] == [
+        "first.mp4", "second.mp4",
+    ]
+
+
+def test_server_vp9_dash_variants_do_not_exhaust_budget_before_audible_progressive():
+    downloader = InstagramDownloader(Settings())
+    entry = video("dash-selected", acodec="none", vcodec="vp9",
+                  format_id="dash-highest", height=1920, formats=[
+        video("dash-other", acodec="none", vcodec="vp9",
+              format_id="dash-other", height=1920),
+        video("dash-third", acodec="none", vcodec="vp9",
+              format_id="dash-third", height=1280, tbr=2000),
+        video("progressive", acodec="none", vcodec=None,
+              format_id="890455660802978v-0", height=1280),
+    ])
+    with (
+        patch("app.downloader.probe_mp4_audio", side_effect=[False, True]) as probe,
         patch.object(downloader, "_extract_audio_retry") as retry,
     ):
         item = downloader._audio_checked_items(
-            "https://instagram.com/reel/example/", [video("silent-original", acodec="none")],
+            "https://instagram.com/reel/Dbog9GhMYRA/", [entry],
         )[0]
-    assert item.has_audio is False
+    assert item.has_audio is True and item.url.endswith("/progressive.mp4")
+    assert [call.args[0].rsplit("/", 1)[-1] for call in probe.call_args_list] == [
+        "dash-selected.mp4", "progressive.mp4",
+    ]
     retry.assert_not_called()
+
+
+def test_switching_format_does_not_inherit_parent_dash_format_id():
+    entry = video("dash", format_id="dash-parent")
+    selected = video("progressive")
+    assert "format_id" not in InstagramDownloader._with_format(entry, selected)
 
 
 @pytest.mark.parametrize("formats_key", ["formats", "requested_formats"])
@@ -110,14 +189,17 @@ def test_separate_audio_prevents_treating_video_only_track_as_silent_original(fo
         downloader._audio_checked_items("https://instagram.com/reel/example/", [entry])
 
 
-def test_story_missing_audio_never_uses_public_anonymous_recovery():
+@pytest.mark.parametrize("codec", [None, "none"])
+def test_story_missing_audio_never_uses_public_anonymous_recovery(codec):
     downloader = InstagramDownloader(Settings())
     with (
         patch("app.downloader.probe_mp4_audio", return_value=False),
         patch.object(downloader, "_extract_audio_retry") as retry,
         pytest.raises(UnsupportedMedia),
     ):
-        downloader._audio_checked_items("https://instagram.com/stories/person/123/", [video("muted")])
+        downloader._audio_checked_items(
+            "https://instagram.com/stories/person/123/", [video("muted", acodec=codec)],
+        )
     retry.assert_not_called()
 
 
