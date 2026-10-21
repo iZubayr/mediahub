@@ -93,6 +93,13 @@ FFmpeg ishlatiladi; serverdagi tizim FFmpeg’i tanlanmaydi. Serverda alohida
 `apt install` kerak emas. Boshqa FFmpeg’ni ataylab ishlatish kerak bo‘lsa,
 `FFMPEG_BINARY=/to‘liq/yo‘l/ffmpeg` beriladi. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
 ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
+Audio muqovasiga botning Telegram profil rasmi qo‘yiladi. Uning 320 px’dan
+katta bo‘lmagan JPEG nusxasi 10 daqiqa RAM’da saqlanadi va audio tayyorlash
+bilan parallel olinadi. Rasm olinmasa, audio yuborish davom etadi.
+Media to‘liq yuborilgach, kiruvchi havolali xabar o‘chiriladi. Bir xabardagi
+barcha havolalar muvaffaqiyatli yuborilishi kerak; qisman yuborish, xato yoki
+qabul qilinmagan havola bo‘lsa, kiruvchi xabar saqlanadi. Guruhlarda botga
+xabar o‘chirish huquqi kerak. O‘chirishdagi xato yuborilgan mediani takrorlamaydi.
 `TEMP_DIR` yozish mumkin bo‘lgan katalog bo‘lishi kerak; tavsiya:
 `TEMP_DIR=/tmp/mediahub`. Audio ajratish muddati `VIDEO_PROCESSING_TIMEOUT_SECONDS`
 (standart 180 soniya). Oddiy video yuborish o‘zgarmaydi.

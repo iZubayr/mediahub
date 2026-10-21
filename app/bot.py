@@ -269,6 +269,7 @@ def create_dispatcher(
                 _process_single_link(
                     message, bot, pool, queue, limiter, settings, activity_tracker, downloader, source_url,
                     audio_only,
+                    len(valid_urls) + len(rejected),
                 )
                 for source_url in valid_urls
             )
@@ -285,6 +286,7 @@ def create_dispatcher(
         downloader: InstagramDownloader | None,
         source_url: str,
         audio_only: bool = False,
+        source_link_count: int = 1,
     ) -> None:
         if message.from_user is None:
             return
@@ -318,6 +320,8 @@ def create_dispatcher(
             status_message_id=status_message.message_id,
             source_url=source_url,
             audio_only=audio_only,
+            source_message_id=message.message_id,
+            source_link_count=source_link_count,
         )
 
         try:

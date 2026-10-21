@@ -34,6 +34,9 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
 - Working directory: `mediahub`.
 - Environment: `.env`dagi ilova sozlamalari; `WEBHOOK_HOST=::` va
   `WEBHOOK_PORT=8101`. Boshqa Site/hisobda **panel ko‘rsatgan portni** ishlating.
+- `WORKER_CONCURRENCY=2`: ikki media so‘rovi parallel ishlaydi; uzun yuklash
+  boshqa foydalanuvchining yagona worker’ini egallab turmaydi. Yuklama ikkita
+  worker’dan oshsa, qolgan so‘rovlar navbatda turadi.
 - HTTPS yoqilgan, HTTP keshi o‘chirilgan bo‘lsin. Webhook maxfiy kalitini
   saqlang va Telegram update’larini tashlab yubormang.
 

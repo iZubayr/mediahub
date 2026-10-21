@@ -130,13 +130,10 @@ async def test_uncertain_admission_is_not_retried_or_compensated(monkeypatch):
 async def test_audio_mode_is_committed_with_admission_and_restored_on_claim(monkeypatch):
     queue, conn = mock_queue(monkeypatch, {"outcome": "accepted", "queue_size": 1})
     job = replace(make_job(), audio_only=True)
-    conn.transaction.return_value.__aenter__ = AsyncMock()
-    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
     assert await queue.enqueue_with_slot(job)
-    conn.transaction.assert_called_once()
-    conn.execute.assert_awaited_once_with(
-        "UPDATE mediahub_jobs SET audio_only = true WHERE job_id = $1", job.job_id,
-    )
+    conn.transaction.assert_not_called()
+    conn.execute.assert_not_awaited()
+    assert conn.fetchrow.await_args.args[-3:] == (True, None, 1)
     from datetime import datetime, timezone
     conn.fetchrow.return_value = {
         "job_id": job.job_id, "user_id": job.user_id, "chat_id": job.chat_id,
@@ -148,12 +145,71 @@ async def test_audio_mode_is_committed_with_admission_and_restored_on_claim(monk
 
 
 @pytest.mark.asyncio
+async def test_source_message_is_persisted_in_one_admission_call(monkeypatch):
+    queue, conn = mock_queue(monkeypatch, {"outcome": "accepted", "queue_size": 1})
+    job = replace(make_job(), source_message_id=45, source_link_count=2)
+    assert await queue.enqueue_with_slot(job)
+    assert conn.fetchrow.await_args.args[-3:] == (False, 45, 2)
+    conn.transaction.assert_not_called()
+    conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_rejected_audio_job_does_not_write_mode(monkeypatch):
     queue, conn = mock_queue(monkeypatch, {"outcome": "active_limit", "queue_size": 1})
     conn.transaction.return_value.__aenter__ = AsyncMock()
     conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
     assert not await queue.enqueue_with_slot(replace(make_job(), audio_only=True))
     conn.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_postgres_source_batch_is_deleted_only_after_both_parallel_completions(admission_db):
+    queue = admission_db.queue()
+    jobs = [replace(make_job(), source_message_id=123, source_link_count=2, audio_only=True) for _ in range(2)]
+    for job in jobs:
+        assert await queue.enqueue_with_slot(job)
+    claimed = [await queue.claim(), await queue.claim()]
+    assert all(job.source_message_id == 123 and job.audio_only for job in claimed)
+    results = await asyncio.gather(*(queue.acknowledge(job) for job in claimed))
+    assert results.count(123) == 1 and results.count(None) == 1
+    await admission_db.assert_consistent(0)
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM mediahub_source_messages") == 0
+    # An uncertain response can be checked again without double-completing.
+    assert await queue.acknowledge(claimed[0]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["failed", "partial"])
+async def test_postgres_any_unsuccessful_link_preserves_original_message(admission_db, status):
+    queue = admission_db.queue()
+    jobs = [replace(make_job(), source_message_id=123, source_link_count=2) for _ in range(2)]
+    for job in jobs:
+        assert await queue.enqueue_with_slot(job)
+    assert await queue.acknowledge(jobs[0], status=status) is None
+    assert await queue.acknowledge(jobs[1]) is None
+    await admission_db.assert_consistent(0)
+
+
+@pytest.mark.asyncio
+async def test_postgres_rejected_link_keeps_input_and_metadata_commit_is_atomic(admission_db):
+    queue = admission_db.queue(active_limit=1)
+    jobs = [replace(make_job(), source_message_id=123, source_link_count=2) for _ in range(2)]
+    assert await queue.enqueue_with_slot(jobs[0])
+    assert not await queue.enqueue_with_slot(jobs[1])
+    assert await queue.acknowledge(jobs[0]) is None
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval("SELECT remaining FROM mediahub_source_messages") == 1
+
+
+@pytest.mark.asyncio
+async def test_postgres_metadata_failure_rolls_back_admission(admission_db):
+    queue = admission_db.queue()
+    job = replace(make_job(), source_message_id=123, source_link_count=0)
+    with pytest.raises(asyncpg.InvalidParameterValueError):
+        await queue.enqueue_with_slot(job)
+    await admission_db.assert_consistent(0)
 
 
 def validated_test_dsn() -> str | None:

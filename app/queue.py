@@ -33,24 +33,14 @@ class DownloadQueue:
         return int(value)
 
     async def _admit(self, conn, job: DownloadJob, active_limit: int, queue_limit: int):
-        async def insert():
-            return await conn.fetchrow(
-                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
-                job.job_id, job.user_id, job.chat_id, job.status_message_id,
-                job.source_url, active_limit, queue_limit,
-            )
-
-        if not job.audio_only:
-            return await insert()
-        # Commit the mode together with admission. A worker must never claim
-        # an audio request as a video while the second statement is pending.
-        async with conn.transaction():
-            row = await insert()
-            if row is not None and row["outcome"] == "accepted":
-                await conn.execute(
-                    "UPDATE mediahub_jobs SET audio_only = true WHERE job_id = $1", job.job_id,
-                )
-            return row
+        arguments = [job.job_id, job.user_id, job.chat_id, job.status_message_id,
+                     job.source_url, active_limit, queue_limit]
+        if job.audio_only or job.source_message_id is not None:
+            arguments.extend([job.audio_only, job.source_message_id, job.source_link_count])
+        placeholders = ", ".join(f"${index}" for index in range(1, len(arguments) + 1))
+        # Both signatures commit admission and request metadata on the server.
+        # Audio used to need BEGIN, admission, UPDATE and COMMIT round trips.
+        return await conn.fetchrow(f"SELECT * FROM mediahub_enqueue_download({placeholders})", *arguments)
 
     async def enqueue(self, job: DownloadJob) -> None:
         """Legacy queue-only admission; production uses enqueue_with_slot."""
@@ -116,8 +106,13 @@ class DownloadQueue:
         logger.info("job_claimed job_id=%s queue_wait_ms=%s", row["job_id"], row.get("queue_wait_ms"))
         return DownloadJob.from_row(row)
 
-    async def acknowledge(self, job: DownloadJob) -> None:
+    async def acknowledge(self, job: DownloadJob, *, status: str = "completed") -> int | None:
         async with self.pool.acquire() as conn:
+            if job.source_message_id is not None:
+                return await conn.fetchval(
+                    "SELECT mediahub_finish_download($1, $2, $3)",
+                    job.job_id, job.user_id, status == "completed",
+                )
             await conn.execute(
                 """
                 WITH acknowledged AS (

@@ -172,6 +172,18 @@ CREATE TABLE IF NOT EXISTS mediahub_jobs (
 CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_status_created
     ON mediahub_jobs (status, created_at);
 ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS audio_only BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS source_message_id BIGINT;
+
+-- Keep a multi-link input until every link has been delivered successfully.
+-- Rejected admissions leave the count incomplete, preserving the input.
+CREATE TABLE IF NOT EXISTS mediahub_source_messages (
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    remaining INT NOT NULL CHECK (remaining >= 0),
+    failed BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (chat_id, message_id)
+);
 
 CREATE TABLE IF NOT EXISTS mediahub_audio_sessions (
     chat_id BIGINT NOT NULL,
@@ -361,6 +373,71 @@ BEGIN
 END;
 $admission$;
 
+-- Request metadata stays in the admission transaction, with one client call.
+-- Keep the old seven-argument signature for rolling upgrades.
+CREATE OR REPLACE FUNCTION mediahub_enqueue_download(
+    p_job_id UUID, p_user_id BIGINT, p_chat_id BIGINT,
+    p_status_message_id BIGINT, p_source_url TEXT,
+    p_max_active_jobs INTEGER, p_max_queue_size INTEGER,
+    p_audio_only BOOLEAN, p_source_message_id BIGINT, p_source_link_count INTEGER
+)
+RETURNS TABLE (outcome TEXT, queue_size BIGINT)
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER PARALLEL UNSAFE
+SET search_path FROM CURRENT
+AS $request$
+DECLARE
+    admitted RECORD;
+BEGIN
+    IF p_source_message_id IS NOT NULL AND (p_source_link_count IS NULL OR p_source_link_count < 1) THEN
+        RAISE EXCEPTION 'Source link count must be positive' USING ERRCODE = '22023';
+    END IF;
+    SELECT * INTO admitted FROM mediahub_enqueue_download(
+        p_job_id, p_user_id, p_chat_id, p_status_message_id,
+        p_source_url, p_max_active_jobs, p_max_queue_size
+    );
+    IF admitted.outcome = 'accepted' THEN
+        UPDATE mediahub_jobs SET audio_only = p_audio_only,
+            source_message_id = p_source_message_id WHERE job_id = p_job_id;
+        IF p_source_message_id IS NOT NULL THEN
+            INSERT INTO mediahub_source_messages (chat_id, message_id, remaining)
+                VALUES (p_chat_id, p_source_message_id, p_source_link_count)
+                ON CONFLICT (chat_id, message_id) DO NOTHING;
+        END IF;
+    END IF;
+    RETURN QUERY SELECT admitted.outcome::TEXT, admitted.queue_size::BIGINT;
+END;
+$request$;
+
+CREATE OR REPLACE FUNCTION mediahub_finish_download(
+    p_job_id UUID, p_user_id BIGINT, p_completed BOOLEAN
+)
+RETURNS BIGINT
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER PARALLEL UNSAFE
+SET search_path FROM CURRENT
+AS $finish$
+DECLARE
+    finished RECORD;
+    source_state RECORD;
+BEGIN
+    DELETE FROM mediahub_jobs WHERE job_id = p_job_id AND user_id = p_user_id
+        RETURNING chat_id, source_message_id INTO finished;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    DELETE FROM mediahub_active_jobs WHERE job_id = p_job_id AND user_id = p_user_id;
+    IF finished.source_message_id IS NULL THEN RETURN NULL; END IF;
+    -- Row locking makes concurrent completions of the same input serialize.
+    UPDATE mediahub_source_messages
+        SET remaining = remaining - 1, failed = failed OR NOT p_completed
+        WHERE chat_id = finished.chat_id AND message_id = finished.source_message_id AND remaining > 0
+        RETURNING remaining, failed INTO source_state;
+    IF FOUND AND source_state.remaining = 0 THEN
+        DELETE FROM mediahub_source_messages
+            WHERE chat_id = finished.chat_id AND message_id = finished.source_message_id;
+        IF NOT source_state.failed THEN RETURN finished.source_message_id; END IF;
+    END IF;
+    RETURN NULL;
+END;
+$finish$;
+
 -- This internal RPC accepts trusted user IDs and limits. Hosting providers
 -- can grant EXECUTE to PUBLIC or API roles through default privileges, even
 -- for SECURITY INVOKER functions. Strip those grants on this exact function
@@ -371,16 +448,21 @@ DECLARE
     admission_identity TEXT;
     acl_role RECORD;
 BEGIN
-    SELECT p.oid,
+    FOR admission_oid, admission_identity IN SELECT p.oid,
            pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
                              pg_catalog.pg_get_function_identity_arguments(p.oid))
-    INTO STRICT admission_oid, admission_identity
     FROM pg_catalog.pg_proc AS p
     JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-    WHERE p.oid = pg_catalog.to_regprocedure(pg_catalog.format(
+    WHERE p.oid IN (pg_catalog.to_regprocedure(pg_catalog.format(
         '%I.mediahub_enqueue_download(pg_catalog.uuid,pg_catalog.int8,pg_catalog.int8,pg_catalog.int8,pg_catalog.text,pg_catalog.int4,pg_catalog.int4)',
         pg_catalog.current_schema()
-    ));
+    )), pg_catalog.to_regprocedure(pg_catalog.format(
+        '%I.mediahub_enqueue_download(pg_catalog.uuid,pg_catalog.int8,pg_catalog.int8,pg_catalog.int8,pg_catalog.text,pg_catalog.int4,pg_catalog.int4,pg_catalog.bool,pg_catalog.int8,pg_catalog.int4)',
+        pg_catalog.current_schema()
+    )), pg_catalog.to_regprocedure(pg_catalog.format(
+        '%I.mediahub_finish_download(pg_catalog.uuid,pg_catalog.int8,pg_catalog.bool)',
+        pg_catalog.current_schema()
+    ))) LOOP
 
     FOR acl_role IN
         SELECT DISTINCT acl.grantee
@@ -413,6 +495,7 @@ BEGIN
         RAISE EXCEPTION 'Download admission must only be executable by its owner'
             USING ERRCODE = '42501';
     END IF;
+    END LOOP;
 END;
 $admission_acl$;
 """

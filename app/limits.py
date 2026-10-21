@@ -111,6 +111,13 @@ class RateLimiter:
                 """
                 WITH expired_minutes AS (
                     DELETE FROM mediahub_rate_minute WHERE bucket < $1
+                ), expired_inputs AS (
+                    DELETE FROM mediahub_source_messages AS source
+                    WHERE source.created_at < now() - interval '2 days'
+                      AND NOT EXISTS (
+                          SELECT FROM mediahub_jobs AS job
+                          WHERE job.chat_id = source.chat_id AND job.source_message_id = source.message_id
+                      )
                 )
                 DELETE FROM mediahub_rate_daily WHERE day < $2
                 """,

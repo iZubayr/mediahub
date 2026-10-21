@@ -15,6 +15,8 @@ class DownloadJob:
     created_at: str
     interrupted: bool = False
     audio_only: bool = False
+    source_message_id: int | None = None
+    source_link_count: int = 1
 
     @classmethod
     def create(
@@ -25,6 +27,8 @@ class DownloadJob:
         status_message_id: int,
         source_url: str,
         audio_only: bool = False,
+        source_message_id: int | None = None,
+        source_link_count: int = 1,
     ) -> "DownloadJob":
         return cls(
             job_id=uuid4(),
@@ -34,6 +38,8 @@ class DownloadJob:
             source_url=source_url,
             created_at=datetime.now(timezone.utc).isoformat(),
             audio_only=audio_only,
+            source_message_id=source_message_id,
+            source_link_count=source_link_count,
         )
 
     @classmethod
@@ -47,4 +53,5 @@ class DownloadJob:
             created_at=row["created_at"].isoformat(),
             interrupted=row.get("status") == "interrupted",
             audio_only=row.get("audio_only", False),
+            source_message_id=row.get("source_message_id"),
         )

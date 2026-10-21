@@ -12,6 +12,7 @@ from aiogram.types import FSInputFile, InputFile
 
 from .config import Settings
 from .audio import prepare_audio
+from .audio_cover import audio_thumbnail, bot_audio_cover
 from .downloader import InstagramDownloader, MediaItem
 from .errors import MediaHubError, UnsupportedMedia
 from .limits import RateLimiter
@@ -33,13 +34,15 @@ from .validation import validate_instagram_url
 
 
 logger = logging.getLogger(__name__)
+CHAT_ACTION_TIMEOUT_SECONDS = 3
 _status_tasks: dict[str, set[asyncio.Task]] = {}
 
 
 async def _status_text(pool: asyncpg.Pool, key: str, **format_args) -> str:
     """Status reporting must still work when customized texts cannot load."""
     try:
-        return await get_text(pool, key, **format_args)
+        async with asyncio.timeout(2):
+            return await get_text(pool, key, **format_args)
     except Exception as error:
         logger.warning("status_text_read_failed key=%s error=%s", key, type(error).__name__)
         return TEXT_DEFS_BY_KEY[key].default.format(**format_args)
@@ -47,29 +50,46 @@ async def _status_text(pool: asyncpg.Pool, key: str, **format_args) -> str:
 
 async def update_status(bot: Bot, job: DownloadJob, text: str) -> None:
     try:
-        await bot.edit_message_text(
-            chat_id=job.chat_id,
-            message_id=job.status_message_id,
-            text=text,
-        )
-    except TelegramAPIError:
+        async with asyncio.timeout(CHAT_ACTION_TIMEOUT_SECONDS):
+            await bot.edit_message_text(
+                chat_id=job.chat_id,
+                message_id=job.status_message_id,
+                text=text,
+            )
+    except (TelegramAPIError, TimeoutError):
         logger.warning("status_update_failed job_id=%s", job.job_id, exc_info=True)
 
 
 async def delete_status(bot: Bot, job: DownloadJob) -> bool:
-    """Delete only our progress message, never the delivered media or source link."""
+    """Remove our progress message without holding a worker on a slow API."""
     try:
-        await bot.delete_message(chat_id=job.chat_id, message_id=job.status_message_id)
+        async with asyncio.timeout(CHAT_ACTION_TIMEOUT_SECONDS):
+            await bot.delete_message(chat_id=job.chat_id, message_id=job.status_message_id)
         return True
     except TelegramBadRequest as error:
         if "message to delete not found" in error.message.lower():
             return True
         logger.warning("status_delete_failed job_id=%s", job.job_id)
-    except TelegramAPIError:
+    except (TelegramAPIError, TimeoutError):
         # Failure to tidy the chat must not turn a delivered video into a
         # failed job. Leave a completed status if deletion is unavailable.
         logger.warning("status_delete_failed job_id=%s", job.job_id)
     return False
+
+
+async def _acknowledge_delivery(bot: Bot, queue: DownloadQueue, job: DownloadJob, status: str) -> None:
+    if job.source_message_id is None:
+        await queue.acknowledge(job)
+        return
+    message_id = await queue.acknowledge(job, status=status)
+    if message_id != job.source_message_id or status != "completed":
+        return
+    try:
+        async with asyncio.timeout(CHAT_ACTION_TIMEOUT_SECONDS):
+            await bot.delete_message(chat_id=job.chat_id, message_id=message_id)
+    except (TelegramAPIError, TimeoutError):
+        # Missing group permissions or a slow API must not undo delivery.
+        logger.warning("source_message_delete_failed job_id=%s", job.job_id)
 
 
 def notify_status_text(bot: Bot, job: DownloadJob, pool: asyncpg.Pool, key: str, **format_args) -> None:
@@ -296,10 +316,25 @@ async def send_audio_items(
     caption_base = await build_caption(pool, job.source_url)
     directory = Path(settings.temp_dir) / str(job.job_id)
     timeout = httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15)
+    # Fetch once, in parallel with download/extraction; repeated jobs use RAM.
+    cover_task = asyncio.create_task(bot_audio_cover(bot))
+    try:
+        return await _send_audio_with_cover(bot, pool, settings, job, videos, caption_base, directory, timeout, cover_task)
+    finally:
+        cover_task.cancel()
+        await asyncio.gather(cover_task, return_exceptions=True)
+
+
+async def _send_audio_with_cover(
+    bot: Bot, pool: asyncpg.Pool, settings: Settings, job: DownloadJob,
+    videos: list[MediaItem], caption_base: str, directory: Path,
+    timeout: httpx.Timeout, cover_task: asyncio.Task[bytes | None],
+) -> int:
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         for index, item in enumerate(videos, 1):
             notify_status_text(bot, job, pool, "audio_processing", index=index, total=len(videos))
             target = await prepare_audio(bot, client, item, settings, directory, index)
+            cover = await cover_task
             caption = f"{caption_base} • {index}/{len(videos)}" if len(videos) > 1 else caption_base
             try:
                 async with asyncio.timeout(settings.upload_timeout_seconds):
@@ -308,6 +343,7 @@ async def send_audio_items(
                             await bot.send_audio(
                                 chat_id=job.chat_id, audio=FSInputFile(target, filename="@hubm_bot.mp3"), caption=caption,
                                 request_timeout=settings.upload_timeout_seconds,
+                                thumbnail=audio_thumbnail(cover),
                             )
                             break
                         except TelegramRetryAfter as error:
@@ -499,7 +535,7 @@ async def process_job(
             operations = ("cleanup", "acknowledge", "history")
             finalizers = [
                 downloader.cleanup(str(job.job_id)),
-                queue.acknowledge(job),
+                _acknowledge_delivery(bot, queue, job, status),
                 record_download_if_watched(
                     pool, job.user_id, job.source_url, media_type, item_count, status
                 ),

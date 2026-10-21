@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
@@ -131,3 +132,40 @@ async def test_error_reporting_survives_status_text_database_failure(delivery, m
     )
     assert history.await_args.args[-1] == "failed"
     queue.acknowledge.assert_awaited_once_with(job)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "partial", "failed"])
+async def test_source_deleted_only_after_confirmed_complete_delivery(delivery, monkeypatch, outcome):
+    bot, pool, queue, limiter, downloader, settings, original, history = delivery
+    job = replace(original, source_message_id=17)
+    downloader.resolve.return_value.partial = outcome == "partial"
+    sent = AsyncMock(side_effect=UnsupportedMedia("failed") if outcome == "failed" else None)
+    monkeypatch.setattr(worker, "send_item", sent)
+
+    async def acknowledge(request, *, status):
+        assert status == outcome
+        assert sent.await_count == (1 if outcome == "failed" else 2)
+        return 17 if status == "completed" else None
+
+    queue.acknowledge.side_effect = acknowledge
+    await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
+    deleted = [call.kwargs["message_id"] for call in bot.delete_message.await_args_list]
+    assert (17 in deleted) is (outcome == "completed")
+    assert history.await_args.args[-1] == outcome
+
+
+@pytest.mark.asyncio
+async def test_slow_source_deletion_does_not_hold_the_worker(monkeypatch):
+    job = DownloadJob.create(user_id=1, chat_id=2, status_message_id=42,
+                             source_url="url", source_message_id=17)
+    queue = MagicMock(acknowledge=AsyncMock(return_value=17))
+    bot = MagicMock(delete_message=AsyncMock(side_effect=lambda **kwargs: None))
+
+    async def blocked(**kwargs):
+        await asyncio.Event().wait()
+
+    bot.delete_message.side_effect = blocked
+    monkeypatch.setattr(worker, "CHAT_ACTION_TIMEOUT_SECONDS", 0.01)
+    await asyncio.wait_for(worker._acknowledge_delivery(bot, queue, job, "completed"), timeout=1)
+    queue.acknowledge.assert_awaited_once_with(job, status="completed")
