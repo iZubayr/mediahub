@@ -1,15 +1,17 @@
 import asyncio
 import logging
 from html import escape
+from pathlib import Path
 from time import perf_counter
 
 import asyncpg
 import httpx
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramNetworkError, TelegramRetryAfter
-from aiogram.types import InputFile
+from aiogram.types import FSInputFile, InputFile
 
 from .config import Settings
+from .audio import prepare_audio
 from .downloader import InstagramDownloader, MediaItem
 from .errors import MediaHubError, UnsupportedMedia
 from .limits import RateLimiter
@@ -284,6 +286,43 @@ async def _send_file(
     return await bot.send_document(chat_id=chat_id, document=input_file, caption=caption, request_timeout=request_timeout)
 
 
+async def send_audio_items(
+    bot: Bot, pool: asyncpg.Pool, settings: Settings, job: DownloadJob, items: list[MediaItem],
+) -> int:
+    # Never send carousel photos or a video fallback in audio mode.
+    videos = [item for item in items if item.media_type == "video" and item.has_audio is not False]
+    if not videos:
+        raise UnsupportedMedia("Bu havolada ovozli video topilmadi. Ovozli video yoki Reel havolasini yuboring.")
+    caption_base = await build_caption(pool, job.source_url)
+    directory = Path(settings.temp_dir) / str(job.job_id)
+    timeout = httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        for index, item in enumerate(videos, 1):
+            notify_status_text(bot, job, pool, "audio_processing", index=index, total=len(videos))
+            target = await prepare_audio(bot, client, item, settings, directory, index)
+            caption = f"{caption_base} • {index}/{len(videos)}" if len(videos) > 1 else caption_base
+            try:
+                async with asyncio.timeout(settings.upload_timeout_seconds):
+                    for attempt in range(settings.retry_attempts + 1):
+                        try:
+                            await bot.send_audio(
+                                chat_id=job.chat_id, audio=FSInputFile(target), caption=caption,
+                                request_timeout=settings.upload_timeout_seconds,
+                            )
+                            break
+                        except TelegramRetryAfter as error:
+                            if attempt >= settings.retry_attempts:
+                                raise
+                            await asyncio.sleep(error.retry_after)
+            except (TimeoutError, TelegramNetworkError):
+                raise UnsupportedMedia(
+                    "Telegram’ga audio yuborish tasdiqlanmadi. Chatda audio borligini tekshiring."
+                ) from None
+            finally:
+                target.unlink(missing_ok=True)
+    return len(videos)
+
+
 async def send_cached_item(
     bot: Bot,
     pool: asyncpg.Pool,
@@ -363,7 +402,7 @@ async def process_job(
         cache_hit = False
         cached: CachedTelegramMedia | None = None
         try:
-            cached = await load_cached_media(
+            cached = None if job.audio_only else await load_cached_media(
                 pool,
                 job.source_url,
                 settings.telegram_file_cache_ttl_seconds,
@@ -408,14 +447,18 @@ async def process_job(
             media_type = items[0].media_type if items else None
             partial = result.partial
 
-            sent_cache = await _send_items_with_heartbeat(
-                bot, pool, downloader, settings, job, items, total
-            )
-            if (
-                not partial and total == 1 and sent_cache is not None
-                and (items[0].media_type != "video" or items[0].has_audio is True)
-            ):
-                cache_to_store = sent_cache
+            if job.audio_only:
+                item_count = await send_audio_items(bot, pool, settings, job, items)
+                media_type = "audio"
+            else:
+                sent_cache = await _send_items_with_heartbeat(
+                    bot, pool, downloader, settings, job, items, total
+                )
+                if (
+                    not partial and total == 1 and sent_cache is not None
+                    and (items[0].media_type != "video" or items[0].has_audio is True)
+                ):
+                    cache_to_store = sent_cache
         await _stop_status_updates(job)
 
         if partial:

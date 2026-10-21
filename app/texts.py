@@ -40,9 +40,25 @@ TEXT_DEFS: list[TextDef] = [
             "carousel’larni qaytaradi.\n\n"
             "Bir daqiqalik limit: {requests_per_minute} ta so‘rov.\n"
             "Kunlik limit: {daily_download_limit} ta yuklash.\n\n"
+            "/audio — havolalardan faqat ovozni yuklash. Stop tugmasi rejimni o‘chiradi.\n\n"
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
         ),
         help="/help buyrug‘iga javob. {requests_per_minute} va {daily_download_limit} avtomatik almashtiriladi.",
+    ),
+    TextDef(
+        key="audio_started",
+        label="Audio rejimi (/audio)",
+        default=(
+            "🎵 Audio rejimi yoqildi. Instagram havolasini yuboring — faqat ovozi keladi.\n"
+            "Rejimni tugatish uchun pastdagi Stop tugmasini bosing."
+        ),
+        help="/audio yuborilganda Stop tugmasi bilan chiqadigan xabar.",
+    ),
+    TextDef(
+        key="audio_processing",
+        label="Audio tayyorlanmoqda",
+        default="🎵 Audio tayyorlanmoqda va yuborilmoqda: {index}/{total}. Iltimos, kuting.",
+        help="Audio ajratish va yuborish holati. {index} va {total} avtomatik almashtiriladi.",
     ),
     TextDef(
         key="invalid_link",

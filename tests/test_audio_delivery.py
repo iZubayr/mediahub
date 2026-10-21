@@ -1,0 +1,221 @@
+import asyncio
+import json
+from pathlib import Path
+import shutil
+import subprocess
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.methods import SendAudio
+from aiogram.types import FSInputFile
+
+from app import audio, worker
+from app.config import Settings
+from app.downloader import InstagramDownloader, MediaItem, ResolveResult
+from app.errors import MediaTooLarge, UnsupportedMedia
+from app.models import DownloadJob
+
+
+def job():
+    return DownloadJob.create(
+        user_id=1, chat_id=2, status_message_id=3,
+        source_url="https://instagram.com/reel/Audio/", audio_only=True,
+    )
+
+
+def video():
+    return MediaItem("https://cdn.test/video.mp4", "video.mp4", "video", has_audio=True)
+
+
+@pytest.fixture
+def delivery(monkeypatch, tmp_path):
+    bot = MagicMock(send_audio=AsyncMock(), send_video=AsyncMock(), send_photo=AsyncMock(),
+                    delete_message=AsyncMock(), edit_message_text=AsyncMock())
+    settings = Settings(TEMP_DIR=str(tmp_path))
+    monkeypatch.setattr(worker, "build_caption", AsyncMock(return_value='<a href="source">Manba</a>\nCustom caption'))
+    monkeypatch.setattr(worker, "notify_status_text", MagicMock())
+
+    async def prepare(bot, client, item, settings, directory, index):
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"audio-{index}.mp3"
+        path.write_bytes(b"audio-only")
+        return path
+
+    monkeypatch.setattr(worker, "prepare_audio", AsyncMock(side_effect=prepare))
+    return bot, settings, job()
+
+
+@pytest.mark.asyncio
+async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, monkeypatch):
+    bot, settings, request = delivery
+    pool = MagicMock()
+    queue = MagicMock(touch=AsyncMock(), acknowledge=AsyncMock())
+    downloader = MagicMock(resolve=AsyncMock(return_value=ResolveResult(items=[video()])), cleanup=AsyncMock())
+    cached = AsyncMock()
+    store = AsyncMock()
+    history = AsyncMock()
+    monkeypatch.setattr(worker, "load_cached_media", cached)
+    monkeypatch.setattr(worker, "store_cached_media", store)
+    monkeypatch.setattr(worker, "record_download_if_watched", history)
+
+    await worker.process_job(bot, pool, queue, MagicMock(), downloader, settings, request)
+
+    cached.assert_not_awaited()
+    store.assert_not_awaited()
+    bot.send_audio.assert_awaited_once()
+    assert isinstance(bot.send_audio.await_args.kwargs["audio"], FSInputFile)
+    assert bot.send_audio.await_args.kwargs["caption"] == '<a href="source">Manba</a>\nCustom caption'
+    bot.send_video.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()
+    assert history.await_args.args[3:6] == ("audio", 1, "completed")
+    queue.acknowledge.assert_awaited_once_with(request)
+    bot.delete_message.assert_awaited_once_with(chat_id=2, message_id=3)
+    assert not list(Path(settings.temp_dir).rglob("*.mp3"))
+
+
+@pytest.mark.asyncio
+async def test_audio_carousel_skips_photos_and_preserves_caption(delivery):
+    bot, settings, request = delivery
+    items = [MediaItem("https://cdn.test/image.jpg", "image.jpg", "photo"), video(), video()]
+    count = await worker.send_audio_items(bot, MagicMock(), settings, request, items)
+    assert count == bot.send_audio.await_count == 2
+    assert [call.kwargs["caption"] for call in bot.send_audio.await_args_list] == [
+        '<a href="source">Manba</a>\nCustom caption • 1/2',
+        '<a href="source">Manba</a>\nCustom caption • 2/2',
+    ]
+    bot.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("items", [[], [MediaItem("url", "image.jpg", "photo")], [
+    MediaItem("url", "silent.mp4", "video", has_audio=False),
+]])
+async def test_no_audio_never_falls_back_to_media(delivery, items):
+    bot, settings, request = delivery
+    with pytest.raises(UnsupportedMedia, match="ovozli video topilmadi"):
+        await worker.send_audio_items(bot, MagicMock(), settings, request, items)
+    bot.send_audio.assert_not_awaited()
+    bot.send_video.assert_not_awaited()
+    bot.send_photo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_audio_upload_is_not_retried_and_removes_temp(delivery):
+    bot, settings, request = delivery
+    bot.send_audio.side_effect = TelegramNetworkError(method=SendAudio(chat_id=2, audio="file"), message="lost response")
+    with pytest.raises(UnsupportedMedia, match="tasdiqlanmadi"):
+        await worker.send_audio_items(bot, MagicMock(), settings, request, [video()])
+    assert bot.send_audio.await_count == 1
+    assert not list(Path(settings.temp_dir).rglob("*.mp3"))
+
+
+def run_tool(*args):
+    return subprocess.run(args, capture_output=True, check=True, timeout=20,
+                          **({"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {})).stdout
+
+
+@pytest.fixture
+def source_video(tmp_path):
+    ffmpeg = shutil.which("ffmpeg")
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe:
+        pytest.skip("Local FFmpeg/ffprobe required for generated-fixture audio validation")
+    source = tmp_path / "fixture.mp4"
+    run_tool(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "0.6",
+             "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(source))
+    return source, ffprobe
+
+
+@pytest.mark.asyncio
+async def test_real_mp3_has_audio_and_zero_video_tracks(tmp_path, source_video):
+    source, ffprobe = source_video
+    target = tmp_path / "actual.mp3"
+    await audio.extract_audio(source, target, Settings())
+    metadata = json.loads(run_tool(ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(target)))
+    assert [stream["codec_type"] for stream in metadata["streams"]] == ["audio"]
+    assert metadata["streams"][0]["codec_name"] == "mp3"
+    assert float(metadata["format"]["duration"]) >= 0.5
+
+
+@pytest.mark.asyncio
+async def test_real_download_extract_upload_caption_and_cleanup(tmp_path, source_video, monkeypatch):
+    source, ffprobe = source_video
+    data = source.read_bytes()
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs):
+        return real_client(**kwargs, transport=httpx.MockTransport(lambda request: httpx.Response(
+            200, stream=httpx.ByteStream(data), headers={"content-type": "video/mp4"},
+        )))
+
+    monkeypatch.setattr(worker.httpx, "AsyncClient", client)
+    monkeypatch.setattr(worker, "build_caption", AsyncMock(return_value="Manba\nCustom caption"))
+    monkeypatch.setattr(worker, "notify_status_text", MagicMock())
+    request = job()
+    settings = Settings(TEMP_DIR=str(tmp_path / "temp"))
+    bot = MagicMock(send_video=AsyncMock())
+    payloads = []
+
+    async def send_audio(**kwargs):
+        payload = b"".join([chunk async for chunk in kwargs["audio"].read(bot)])
+        delivered = tmp_path / "telegram-payload.mp3"
+        delivered.write_bytes(payload)
+        metadata = json.loads(run_tool(ffprobe, "-v", "error", "-show_streams", "-of", "json", str(delivered)))
+        assert [stream["codec_type"] for stream in metadata["streams"]] == ["audio"]
+        assert kwargs["caption"] == "Manba\nCustom caption"
+        payloads.append(payload)
+
+    bot.send_audio = AsyncMock(side_effect=send_audio)
+    assert await worker.send_audio_items(bot, MagicMock(), settings, request, [video()]) == 1
+    assert len(payloads) == 1 and payloads[0]
+    bot.send_video.assert_not_awaited()
+    await InstagramDownloader(settings).cleanup(str(request.job_id))
+    assert not (Path(settings.temp_dir) / str(request.job_id)).exists()
+
+
+@pytest.mark.asyncio
+async def test_source_size_guard_runs_before_extraction(tmp_path, monkeypatch):
+    extract = AsyncMock()
+    monkeypatch.setattr(audio, "extract_audio", extract)
+    settings = Settings(MAX_MEDIA_SIZE_MB=1)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(
+        200, headers={"content-length": str(2 * 1024 * 1024)},
+    ))) as client:
+        with pytest.raises(MediaTooLarge):
+            await audio.prepare_audio(MagicMock(), client, video(), settings, tmp_path, 1)
+    extract.assert_not_awaited()
+    assert not (tmp_path / "source-1.media").exists()
+
+
+@pytest.mark.asyncio
+async def test_extraction_cancellation_kills_and_waits_for_process(tmp_path, monkeypatch):
+    waiting = asyncio.Event()
+    killed = False
+
+    async def wait():
+        nonlocal killed
+        if not killed:
+            waiting.set()
+            await asyncio.Event().wait()
+        return 1
+
+    process = MagicMock(returncode=None, wait=AsyncMock(side_effect=wait))
+
+    def kill():
+        nonlocal killed
+        killed = True
+        process.returncode = 1
+
+    process.kill.side_effect = kill
+    monkeypatch.setattr(audio, "audio_ffmpeg_binary", lambda settings: "ffmpeg")
+    monkeypatch.setattr(audio.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    task = asyncio.create_task(audio.extract_audio(tmp_path / "source", tmp_path / "target", Settings()))
+    await waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    process.kill.assert_called_once()
+    assert process.wait.await_count == 2

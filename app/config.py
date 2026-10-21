@@ -65,8 +65,8 @@ class Settings(BaseSettings):
     download_timeout_seconds: int = Field(default=120, ge=1, alias="DOWNLOAD_TIMEOUT_SECONDS")
     upload_timeout_seconds: int = Field(default=180, ge=1, alias="UPLOAD_TIMEOUT_SECONDS")
     retry_attempts: int = Field(default=2, ge=0, le=5, alias="RETRY_ATTEMPTS")
-    # Legacy cleanup/offline conversion only. The bot always relays source
-    # bytes and never invokes FFmpeg or creates a temporary media file.
+    # /audio temporarily downloads a bounded source and extracts MP3, then
+    # removes both files. Ordinary video/photo requests still relay bytes.
     temp_dir: str = Field(default="/tmp/mediahub", alias="TEMP_DIR")
     ffmpeg_binary: str = Field(default="ffmpeg", alias="FFMPEG_BINARY")
     ffprobe_binary: str = Field(default="ffprobe", alias="FFPROBE_BINARY")

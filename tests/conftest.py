@@ -1,4 +1,12 @@
 import pytest
+from unittest.mock import AsyncMock
+
+
+@pytest.fixture(autouse=True)
+def _default_dispatcher_audio_mode(monkeypatch):
+    # Existing dispatcher tests use DB-free pools. Audio-specific tests
+    # override this import; database session helpers are tested separately.
+    monkeypatch.setattr("app.bot.get_audio_session", AsyncMock(return_value=None))
 
 
 @pytest.fixture(autouse=True)

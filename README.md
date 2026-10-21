@@ -6,6 +6,11 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 
 - Instagram URL validatsiyasi; **bitta xabarda bir nechta havola** yuborilsa,
   har biri mustaqil, alohida rate-limit/navbat orqali qayta ishlanadi;
+- `/audio` — shaxsiy chatda keyingi havolalardan faqat MP3 audio yuboradi.
+  Audio tagida odatdagi manba havolasi va admin sozlagan caption qoladi.
+  `⏹ Stop` rejimni o‘chiradi, `/audio` va tugmali holat xabarlarini o‘chiradi;
+  keyingi havolalar odatiy media sifatida ishlanadi. Navbatga kirgan ish o‘z
+  rejimini saqlaydi. Ovozsiz video yoki rasmdan audio yuborilmaydi;
 - public Reel, video, rasm va carousel uchun downloader adapteri —
   `yt-dlp` orqali, `ignore_no_formats_error=True` bilan carousel’dagi har
   bir slaydni alohida qayta ishlaydi; format topilmagan (rasm) slaydlar
@@ -82,10 +87,15 @@ hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shman
 
 ### Story va video sozlamalari
 
-**FFmpeg va ffprobe kerak emas.** Bot doim stream rejimida ishlaydi.
-Oldingi `.env`dagi `FFMPEG_BINARY`, `FFPROBE_BINARY`, `VIDEO_*` qiymatlari
-video yuborishni o‘zgartirmaydi; ular faqat eski offline konvertatsiya
-utilitasi uchun saqlangan. Deploy paytida `pip install -r requirements.txt`
+Oddiy media stream rejimida ishlaydi, tizim FFmpeg/ffprobe vositalari kerak emas.
+`/audio` uchun `imageio-ffmpeg` wheel bilan keladigan FFmpeg ishlatiladi;
+serverda alohida `apt install` kerak emas. `FFMPEG_BINARY` orqali boshqa
+FFmpeg yo‘lini berish mumkin. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
+ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
+`TEMP_DIR` yozish mumkin bo‘lgan katalog bo‘lishi kerak; tavsiya:
+`TEMP_DIR=/tmp/mediahub`. Audio ajratish muddati `VIDEO_PROCESSING_TIMEOUT_SECONDS`
+(standart 180 soniya). Oddiy video yuborish o‘zgarmaydi.
+Deploy paytida `pip install -r requirements.txt`
 albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
 `yt-dlp 2026.08.19` o‘rnatiladi. Keyin Service restart qilinadi.
 

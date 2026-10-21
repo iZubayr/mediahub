@@ -1,3 +1,35 @@
+# /audio rejimi — 2026-10-21
+
+- Menyuga `/audio` qo‘shildi. Shaxsiy chatda yoqilgach, keyingi havolalar
+  MP3 sifatida yuboriladi; manba havolasi va admin sozlagan caption saqlanadi.
+  Rasmlar va ovozsiz videolar audio o‘rniga yuborilmaydi. Oddiy video keshi
+  audio so‘rovlarini chetlab o‘tmaydi.
+- Rejim, buyruq xabari va Stop tugmali xabar ID’lari Postgres’da saqlanadi.
+  Stop faqat o‘zining joriy sessiyasini o‘chiradi va ikkala xabarni o‘chiradi.
+  Keyingi linklar odatiy media bo‘ladi; navbatga qabul qilingan ish esa
+  topshirilgan paytdagi rejimni saqlaydi.
+- Audio ishlari manbani cheklangan hajmda vaqtincha diskka yozadi,
+  FFmpeg orqali MP3 tayyorlaydi va ish yakunida fayllarni tozalaydi.
+  `imageio-ffmpeg==0.6.0` standart wheel’i FFmpeg’ni o‘zi bilan olib keladi;
+  mavjud tizim FFmpeg’i yoki `FFMPEG_BINARY` ham ishlaydi. Oddiy media
+  oqim orqali yuborilishda davom etadi.
+- `.venv\Scripts\python.exe -m pytest -q`: **658 passed, 24 skipped**.
+  Haqiqiy lokal FFmpeg/ffprobe bilan yaratilgan video → MP3 sinovida
+  faqat bitta audio yo‘lagi va nol video yo‘lagi tasdiqlandi. Lokal HTTP
+  manba → audio ajratish → soxta Telegram yuklash oqimida ham haqiqiy MP3
+  baytlari, caption va fayllar tozalanishi tekshirildi.
+- PGlite’da yangi jadval va eski jobs jadvali migratsiyasi, sessiya
+  yaratish/almashtirish/Stop, audio navbati va rollback bo‘yicha **9 ta**
+  haqiqiy SQL tekshiruvi o‘tdi. Bu bitta sessiyali lokal baza;
+  ko‘p sessiyali PostgreSQL integratsiya testlari alohida baza berilmagani
+  sabab bajarilmadi. `compileall`, `pip check`, `git diff HEAD --check` o‘tdi.
+- Lokal MP3 sinovlari mavjud tizim FFmpeg’i bilan bajarildi. Yangi paket
+  wheel’ini lokalga yuklash tarmoq/DNS uzilishlari sabab tugamadi; paketning
+  ichki FFmpeg nusxasi bu kompyuterda sinovdan o‘tkazilmadi. Deploy vaqtida
+  yangilangan `requirements.txt` o‘rnatilishi kerak.
+- Bu o‘zgarishlar uchun push, server deploy yoki jonli Telegram/Instagram
+  audio yuborish bajarilmadi.
+
 # Instagram videolaridagi ovoz tekshiruvi — 2026-10-20
 
 - Berilgan `DYLJswpTdaz` va `Dbog9GhMYRA` Reellarining yangi manba

@@ -6,7 +6,8 @@ from .config import STREAM_CHUNK_SIZE, Settings
 def check_runtime(settings: Settings) -> bool:
     print("Updates: webhook; HTTP + inbox + media workers in one Python process")
     print("Delivery: stream (Instagram -> Telegram)")
-    print("Disk media cache: disabled; transcoding: disabled; FFmpeg/ffprobe: not required")
+    print("Ordinary media: disk cache disabled; transcoding disabled; system FFmpeg/ffprobe not required")
+    print("/audio: bounded temporary files + bundled FFmpeg; files removed after delivery")
     print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
     print(f"Media workers: {settings.worker_concurrency}; at most 2 concurrent media uploads per worker")
     print(f"Webhook update workers: {settings.webhook_update_workers}")

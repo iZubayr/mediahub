@@ -131,6 +131,11 @@ class ForceSubscribeMiddleware(BaseMiddleware):
             return await handler(event, data)
         if user.id in self.settings.admin_id_set:
             return await handler(event, data)
+        if isinstance(event, CallbackQuery) and event.data == "audio:stop":
+            # Turning off a mode and deleting its controls must also work
+            # after the user leaves a required channel. The handler checks
+            # ownership and the exact current session before mutation.
+            return await handler(event, data)
 
         channels = await self._get_channels()
         if not channels:

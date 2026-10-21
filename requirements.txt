@@ -1,4 +1,5 @@
-# Streaming delivery needs no FFmpeg/ffprobe system executables.
+# Ordinary media streams directly; /audio uses this wheel's bundled FFmpeg.
+imageio-ffmpeg==0.6.0
 aiogram>=3.7,<4
 aiofiles>=24.1,<25
 asyncpg>=0.30,<0.31

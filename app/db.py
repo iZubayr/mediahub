@@ -171,6 +171,15 @@ CREATE TABLE IF NOT EXISTS mediahub_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_status_created
     ON mediahub_jobs (status, created_at);
+ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS audio_only BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS mediahub_audio_sessions (
+    chat_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    command_message_id BIGINT NOT NULL,
+    status_message_id BIGINT NOT NULL,
+    PRIMARY KEY (chat_id, user_id)
+);
 CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_user_active
     ON mediahub_jobs (user_id, job_id)
     WHERE status IN ('queued', 'processing', 'interrupted');

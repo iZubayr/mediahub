@@ -13,6 +13,8 @@ from aiogram.types import (
     BotCommandScopeChat,
     BotCommandScopeDefault,
     CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     KeyboardButton,
     Message,
     MenuButtonCommands,
@@ -21,6 +23,7 @@ from aiogram.types import (
 )
 
 from .admin import create_admin_router, is_admin
+from .audio_mode import delete_audio_messages, get_audio_session, save_audio_session, stop_audio_session
 from .config import Settings
 from .downloader import InstagramDownloader
 from .errors import AuthenticationRequired, InvalidInstagramUrl, QueueFull
@@ -43,6 +46,7 @@ logger = logging.getLogger(__name__)
 USER_COMMANDS = [
     BotCommand(command="start", description="Botni boshlash"),
     BotCommand(command="help", description="Yordam"),
+    BotCommand(command="audio", description="Havolalardan faqat audio yuklash"),
 ]
 
 ADMIN_EXTRA_COMMANDS = [
@@ -60,7 +64,7 @@ def admin_reply_keyboard() -> ReplyKeyboardMarkup:
 
 async def setup_menu_button(bot: Bot, settings: Settings) -> None:
     """Configures the ☰ menu button next to the message input. For everyone,
-    it shows the default command list (/start, /help). For each admin ID
+    it shows the default command list (/start, /help, /audio). For each admin ID
     individually, it additionally lists /admin — so tapping ☰ then "Admin
     panel" opens the same inline-button panel /admin does, without typing
     anything, and without exposing that option to non-admin users (Telegram
@@ -156,6 +160,56 @@ def create_dispatcher(
         )
         await message.answer(text)
 
+    @router.message(Command("audio"), F.chat.type == ChatType.PRIVATE)
+    async def audio_handler(message: Message, bot: Bot) -> None:
+        if message.from_user is None:
+            return
+        try:
+            previous = await get_audio_session(pool, message.chat.id, message.from_user.id)
+            status = await message.answer(
+                await get_text(pool, "audio_started"),
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="⏹ Stop", callback_data="audio:stop"),
+                ]]),
+            )
+            try:
+                await save_audio_session(
+                    pool, message.chat.id, message.from_user.id, message.message_id, status.message_id,
+                )
+            except (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
+                # A lost commit response is uncertain. Keep the button so a
+                # persisted session can still be stopped once DB recovers.
+                raise
+            except Exception:
+                with suppress(TelegramAPIError):
+                    await bot.delete_message(chat_id=message.chat.id, message_id=status.message_id)
+                raise
+            if previous is not None:
+                await delete_audio_messages(bot, message.chat.id, previous)
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+            logger.exception("audio_mode_db_error")
+            await message.answer(await get_text(pool, "server_busy"))
+
+    @router.callback_query(F.data == "audio:stop")
+    async def audio_stop_handler(callback: CallbackQuery, bot: Bot) -> None:
+        message = callback.message
+        if (not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
+                or message.chat.id != callback.from_user.id):
+            await callback.answer()
+            return
+        try:
+            session = await stop_audio_session(
+                pool, message.chat.id, callback.from_user.id, message.message_id,
+            )
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+            await callback.answer(await get_text(pool, "server_busy"), show_alert=True)
+            return
+        # Acknowledge promptly; cleanup must still run after an expired callback.
+        with suppress(TelegramAPIError):
+            await callback.answer()
+        if session is not None:
+            await delete_audio_messages(bot, message.chat.id, session)
+
     @router.message(F.text)
     async def link_handler(message: Message, bot: Bot) -> None:
         if message.from_user is None or message.text is None:
@@ -202,10 +256,19 @@ def create_dispatcher(
                 await message.answer(await get_text(pool, "invalid_instagram_url"))
             return
 
+        try:
+            audio_only = message.chat.type == ChatType.PRIVATE and (
+                await get_audio_session(pool, message.chat.id, user_id) is not None
+            )
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+            await message.answer(await get_text(pool, "server_busy"))
+            return
+
         await asyncio.gather(
             *(
                 _process_single_link(
-                    message, bot, pool, queue, limiter, settings, activity_tracker, downloader, source_url
+                    message, bot, pool, queue, limiter, settings, activity_tracker, downloader, source_url,
+                    audio_only,
                 )
                 for source_url in valid_urls
             )
@@ -221,6 +284,7 @@ def create_dispatcher(
         activity_tracker: WorkerActivityTracker | None,
         downloader: InstagramDownloader | None,
         source_url: str,
+        audio_only: bool = False,
     ) -> None:
         if message.from_user is None:
             return
@@ -253,6 +317,7 @@ def create_dispatcher(
             chat_id=message.chat.id,
             status_message_id=status_message.message_id,
             source_url=source_url,
+            audio_only=audio_only,
         )
 
         try:

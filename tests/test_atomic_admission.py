@@ -126,6 +126,36 @@ async def test_uncertain_admission_is_not_retried_or_compensated(monkeypatch):
     conn.execute.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_audio_mode_is_committed_with_admission_and_restored_on_claim(monkeypatch):
+    queue, conn = mock_queue(monkeypatch, {"outcome": "accepted", "queue_size": 1})
+    job = replace(make_job(), audio_only=True)
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    assert await queue.enqueue_with_slot(job)
+    conn.transaction.assert_called_once()
+    conn.execute.assert_awaited_once_with(
+        "UPDATE mediahub_jobs SET audio_only = true WHERE job_id = $1", job.job_id,
+    )
+    from datetime import datetime, timezone
+    conn.fetchrow.return_value = {
+        "job_id": job.job_id, "user_id": job.user_id, "chat_id": job.chat_id,
+        "status_message_id": job.status_message_id, "source_url": job.source_url,
+        "created_at": datetime.now(timezone.utc), "status": "queued", "audio_only": True,
+    }
+    claimed = await queue.claim()
+    assert claimed.audio_only is True
+
+
+@pytest.mark.asyncio
+async def test_rejected_audio_job_does_not_write_mode(monkeypatch):
+    queue, conn = mock_queue(monkeypatch, {"outcome": "active_limit", "queue_size": 1})
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    assert not await queue.enqueue_with_slot(replace(make_job(), audio_only=True))
+    conn.execute.assert_not_awaited()
+
+
 def validated_test_dsn() -> str | None:
     dsn = os.environ.get("TEST_DATABASE_URL")
     if not dsn:

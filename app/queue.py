@@ -33,6 +33,26 @@ class DownloadQueue:
             )
         return int(value)
 
+    async def _admit(self, conn, job: DownloadJob, active_limit: int, queue_limit: int):
+        async def insert():
+            return await conn.fetchrow(
+                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
+                job.job_id, job.user_id, job.chat_id, job.status_message_id,
+                job.source_url, active_limit, queue_limit,
+            )
+
+        if not job.audio_only:
+            return await insert()
+        # Commit the mode together with admission. A worker must never claim
+        # an audio request as a video while the second statement is pending.
+        async with conn.transaction():
+            row = await insert()
+            if row is not None and row["outcome"] == "accepted":
+                await conn.execute(
+                    "UPDATE mediahub_jobs SET audio_only = true WHERE job_id = $1", job.job_id,
+                )
+            return row
+
     async def enqueue(self, job: DownloadJob) -> None:
         """Legacy queue-only admission; production uses enqueue_with_slot."""
         limit = await get_int(self.pool, "max_queue_size", self.settings)
@@ -40,16 +60,7 @@ class DownloadQueue:
             # Reuse the server-side admission gate with an effectively
             # unbounded per-user limit.  This replaces BEGIN + lock + full-row
             # fetch + INSERT + COMMIT with one database round trip.
-            row = await conn.fetchrow(
-                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
-                job.job_id,
-                job.user_id,
-                job.chat_id,
-                job.status_message_id,
-                job.source_url,
-                2_147_483_647,
-                limit,
-            )
+            row = await self._admit(conn, job, 2_147_483_647, limit)
         outcome = row["outcome"] if row is not None else None
         if outcome == "queue_full":
             raise QueueFull("Download queue is full")
@@ -71,11 +82,7 @@ class DownloadQueue:
         async with self.pool.acquire() as conn:
             # The function runs in one implicit transaction. Returning after
             # this call confirms commit without client-side BEGIN/COMMIT trips.
-            row = await conn.fetchrow(
-                "SELECT * FROM mediahub_enqueue_download($1, $2, $3, $4, $5, $6, $7)",
-                job.job_id, job.user_id, job.chat_id, job.status_message_id,
-                job.source_url, active_limit, queue_limit,
-            )
+            row = await self._admit(conn, job, active_limit, queue_limit)
         outcome = row["outcome"] if row is not None else None
         if outcome == "active_limit":
             return False

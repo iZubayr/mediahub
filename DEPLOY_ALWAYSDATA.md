@@ -2,8 +2,13 @@
 
 Bu konfiguratsiyada **bitta Python jarayoni** HTTP so‘rovlarni qabul qiladi,
 kiruvchi update navbatini ishlaydi va Instagram mediasini Telegram’ga
-stream orqali yuboradi. Polling va alohida worker kerak emas. FFmpeg,
-Redis, video disk keshi va to‘liq faylni RAM’da saqlash ishlatilmaydi.
+stream orqali yuboradi. Polling, alohida worker va Redis kerak emas.
+`/audio` rejimi `imageio-ffmpeg` wheel ichidagi FFmpeg bilan MP3 tayyorlaydi;
+alohida tizim paketi talab qilinmaydi. Faqat shu rejimda manba va audio
+`TEMP_DIR` ichida vaqtincha saqlanib, ish yakunida o‘chiriladi. `TEMP_DIR`
+yozish mumkin bo‘lgan katalog bo‘lsin (masalan `/tmp/mediahub`). Rejim va
+navbatdagi ish turi mavjud Postgres bazasida saqlanadi; jadvallar dastur
+ishga tushganda avtomatik qo‘shiladi.
 
 ## Qayerga nima joylanadi?
 
