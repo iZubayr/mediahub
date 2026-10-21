@@ -37,7 +37,7 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
 - HTTPS yoqilgan, HTTP keshi o‘chirilgan bo‘lsin. Webhook maxfiy kalitini
   saqlang va Telegram update’larini tashlab yubormang.
 
-Site environment qiymatlari `.env`dan ustun keladi. `DATABASE_URL` va portni
+Site environment qiymatlari `.env`dan ustun keladi. `DATABASE_URL`, `FFMPEG_BINARY` va portni
 ikkala joyda bir xil saqlang. Serverga qo‘shimcha bot nusxasini ishga
 tushirmang; `--workers 2`, `--reload` yoki polling ishlatmang.
 
@@ -87,6 +87,25 @@ Baza va hisoblash mavjud AlwaysData hisobi resurslaridan foydalanadi. Free
 tarifning disk, RAM va CPU chegaralari saqlanadi; joy tugashi yoki yuklama
 oshishi pullik tarif talab qilishi mumkin. MediaHub video baytlarini bazaga
 saqlamaydi, ammo `/audio` uchun vaqtinchalik disk joyi kerak.
+
+### Audio vositasi va disk joyi
+
+`.env` va Site environment ichida `FFMPEG_BINARY=bundled` bo‘lsin.
+`imageio-ffmpeg==0.6.0` platform wheel’i FFmpeg bajaruvchi faylini olib keladi;
+alohida `ffmpeg` va `ffprobe` o‘rnatish jonli bot uchun kerak emas.
+Paketning faqat Python kodidan iborat wheel’i yetmaydi. Binary yo‘q bo‘lsa,
+mos platform wheel’ini qayta o‘rnating:
+
+```bash
+.venv/bin/python -m pip install --force-reinstall --only-binary=:all: --no-cache-dir imageio-ffmpeg==0.6.0
+```
+
+`bundled` rejimi PATH, Conda yoki `IMAGEIO_FFMPEG_EXE` orqali tashqi
+FFmpeg’ga yashirin qaytmaydi. Boshqa nusxa kerak bo‘lsa, `FFMPEG_BINARY`ga
+uning to‘liq yo‘lini bering. Eski qo‘lda o‘rnatilgan nusxani o‘chirishdan oldin
+yangi sozlama bilan audio ajratishni sinang va boshqa dastur uni
+ishlatmayotganini tekshiring. Bazaning zaxira nusxalari va boshqa Site
+ma’lumotlarini tozalashga qo‘shmang.
 
 ## Ko‘chirish tekshiruvi — 2026-10-21
 

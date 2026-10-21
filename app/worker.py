@@ -306,7 +306,7 @@ async def send_audio_items(
                     for attempt in range(settings.retry_attempts + 1):
                         try:
                             await bot.send_audio(
-                                chat_id=job.chat_id, audio=FSInputFile(target), caption=caption,
+                                chat_id=job.chat_id, audio=FSInputFile(target, filename="@hubm_bot.mp3"), caption=caption,
                                 request_timeout=settings.upload_timeout_seconds,
                             )
                             break

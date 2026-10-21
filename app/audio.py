@@ -1,6 +1,7 @@
 """Bounded audio extraction for /audio jobs; ordinary media keeps streaming."""
 
 import asyncio
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,16 +17,30 @@ from .streaming import StreamingInputFile
 
 
 def audio_ffmpeg_binary(settings: Settings) -> str:
-    binary = shutil.which(settings.ffmpeg_binary)
+    configured = settings.ffmpeg_binary.strip()
+    if configured.casefold() == "bundled":
+        # Use the dependency's platform-specific executable even when the
+        # host happens to have a much larger system FFmpeg installation.
+        try:
+            import imageio_ffmpeg
+            package_binaries = Path(imageio_ffmpeg.__file__).resolve().parent / "binaries"
+            binary = Path(imageio_ffmpeg.get_ffmpeg_exe()).resolve()
+            # The public resolver also accepts IMAGEIO_FFMPEG_EXE, Conda and
+            # PATH fallbacks. Bundled mode must stay inside the package.
+            if binary.is_relative_to(package_binaries) and binary.is_file() and os.access(binary, os.X_OK):
+                return str(binary)
+        except Exception as error:
+            raise UnsupportedMedia(
+                "Bundled audio vositasi topilmadi. imageio-ffmpeg paketini qayta o‘rnating."
+            ) from error
+        raise UnsupportedMedia(
+            "Bundled audio vositasi topilmadi. imageio-ffmpeg paketini qayta o‘rnating."
+        )
+
+    binary = shutil.which(configured)
     if binary:
         return binary
-    if settings.ffmpeg_binary != "ffmpeg":
-        raise UnsupportedMedia("Audio vositasi topilmadi. Admin FFMPEG_BINARY sozlamasini tekshirsin.")
-    # The wheel ships FFmpeg, including on the shared Linux host. No apt or
-    # runtime executable download is needed for the supported wheel platforms.
-    import imageio_ffmpeg
-
-    return imageio_ffmpeg.get_ffmpeg_exe()
+    raise UnsupportedMedia("Audio vositasi topilmadi. Admin FFMPEG_BINARY sozlamasini tekshirsin.")
 
 
 async def extract_audio(source: Path, target: Path, settings: Settings) -> None:

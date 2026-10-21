@@ -3,6 +3,9 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import wave
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -16,6 +19,40 @@ from app.config import Settings
 from app.downloader import InstagramDownloader, MediaItem, ResolveResult
 from app.errors import MediaTooLarge, UnsupportedMedia
 from app.models import DownloadJob
+
+
+def test_bundled_audio_binary_wins_over_system_ffmpeg(monkeypatch, tmp_path):
+    package = tmp_path / "imageio_ffmpeg"
+    (package / "binaries").mkdir(parents=True)
+    bundled = package / "binaries" / "bundled-ffmpeg"
+    bundled.write_bytes(b"binary")
+    bundled.chmod(0o755)
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", SimpleNamespace(
+        __file__=str(package / "__init__.py"), get_ffmpeg_exe=lambda: str(bundled),
+    ))
+    monkeypatch.setattr(audio.shutil, "which", lambda _: "/usr/bin/ffmpeg")
+
+    assert audio.audio_ffmpeg_binary(Settings()) == str(bundled)
+
+
+@pytest.mark.parametrize("fallback", ["ffmpeg", "external-ffmpeg"])
+def test_bundled_audio_binary_never_silently_falls_back_to_system(monkeypatch, tmp_path, fallback):
+    external = tmp_path / fallback
+    external.write_bytes(b"binary")
+    external.chmod(0o755)
+    monkeypatch.setitem(sys.modules, "imageio_ffmpeg", SimpleNamespace(
+        __file__=str(tmp_path / "imageio_ffmpeg" / "__init__.py"),
+        get_ffmpeg_exe=lambda: "ffmpeg" if fallback == "ffmpeg" else str(external),
+    ))
+
+    with pytest.raises(UnsupportedMedia, match="Bundled audio vositasi topilmadi"):
+        audio.audio_ffmpeg_binary(Settings())
+
+
+def test_explicit_audio_binary_path_still_works(monkeypatch):
+    monkeypatch.setattr(audio.shutil, "which", lambda value: "/custom/ffmpeg" if value == "/custom/ffmpeg" else None)
+
+    assert audio.audio_ffmpeg_binary(Settings(FFMPEG_BINARY="/custom/ffmpeg")) == "/custom/ffmpeg"
 
 
 def job():
@@ -116,6 +153,29 @@ def run_tool(*args):
                           **({"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {})).stdout
 
 
+@pytest.mark.asyncio
+async def test_bundled_binary_extracts_playable_mp3_without_system_tools(tmp_path, monkeypatch):
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
+    settings = Settings(FFMPEG_BINARY="bundled")
+    binary = audio.audio_ffmpeg_binary(settings)
+    monkeypatch.setenv("PATH", "")
+    source = tmp_path / "fixture.mp4"
+    target = tmp_path / "bundled.mp3"
+    decoded = tmp_path / "decoded.wav"
+    run_tool(binary, "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=10",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100", "-t", "0.6",
+             "-c:v", "libx264", "-threads", "1", "-c:a", "aac", str(source))
+    await audio.extract_audio(source, target, settings)
+    run_tool(binary, "-v", "error", "-i", str(target), "-map", "0:a:0", "-c:a", "pcm_s16le", str(decoded))
+    with wave.open(str(decoded), "rb") as stream:
+        assert stream.getnframes() / stream.getframerate() >= 0.5
+        assert stream.getnchannels() == 1
+        assert any(stream.readframes(stream.getnframes()))
+    # Mapping a nonexistent video stream must fail, even without ffprobe.
+    with pytest.raises(subprocess.CalledProcessError):
+        run_tool(binary, "-v", "error", "-i", str(target), "-map", "0:v:0", "-f", "null", "-")
+
+
 @pytest.fixture
 def source_video(tmp_path):
     ffmpeg = shutil.which("ffmpeg")
@@ -133,7 +193,7 @@ def source_video(tmp_path):
 async def test_real_mp3_has_audio_and_zero_video_tracks(tmp_path, source_video):
     source, ffprobe = source_video
     target = tmp_path / "actual.mp3"
-    await audio.extract_audio(source, target, Settings())
+    await audio.extract_audio(source, target, Settings(FFMPEG_BINARY="ffmpeg"))
     metadata = json.loads(run_tool(ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", str(target)))
     assert [stream["codec_type"] for stream in metadata["streams"]] == ["audio"]
     assert metadata["streams"][0]["codec_name"] == "mp3"
@@ -155,7 +215,9 @@ async def test_real_download_extract_upload_caption_and_cleanup(tmp_path, source
     monkeypatch.setattr(worker, "build_caption", AsyncMock(return_value="Manba\nCustom caption"))
     monkeypatch.setattr(worker, "notify_status_text", MagicMock())
     request = job()
-    settings = Settings(TEMP_DIR=str(tmp_path / "temp"))
+    # This fixture deliberately exercises the locally installed system tool;
+    # production defaults to the bundled imageio-ffmpeg executable.
+    settings = Settings(TEMP_DIR=str(tmp_path / "temp"), FFMPEG_BINARY="ffmpeg")
     bot = MagicMock(send_video=AsyncMock())
     payloads = []
 

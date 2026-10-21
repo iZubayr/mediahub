@@ -12,6 +12,7 @@ import subprocess
 import time
 
 from .config import Settings
+from .audio import audio_ffmpeg_binary
 from .errors import MediaTooLarge, UnsupportedMedia
 from .logging_config import current_rss_mb
 
@@ -105,6 +106,8 @@ class VideoProcessor:
 
     async def _run(self, *args: str) -> bytes:
         tool = "ffprobe" if args[0] == self.settings.ffprobe_binary else "ffmpeg"
+        if tool == "ffmpeg" and args[0].strip().casefold() == "bundled":
+            args = (audio_ffmpeg_binary(self.settings), *args[1:])
         started = time.monotonic()
         try:
             process = await asyncio.create_subprocess_exec(

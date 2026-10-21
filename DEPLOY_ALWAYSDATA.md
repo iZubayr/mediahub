@@ -82,6 +82,8 @@ TELEGRAM_FILE_CACHE_TTL_SECONDS=86400
 STUCK_JOB_TIMEOUT_SECONDS=120
 DOWNLOAD_TIMEOUT_SECONDS=120
 UPLOAD_TIMEOUT_SECONDS=180
+# /audio uchun imageio-ffmpeg ichidagi binary; tizimdagi FFmpeg ishlatilmaydi.
+FFMPEG_BINARY=bundled
 ```
 
 `PUBLIC_BASE_URL`ga ichki `services-...:8300` manzilini yozmang. Telegram

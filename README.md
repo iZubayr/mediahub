@@ -88,9 +88,10 @@ hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shman
 ### Story va video sozlamalari
 
 Oddiy media stream rejimida ishlaydi, tizim FFmpeg/ffprobe vositalari kerak emas.
-`/audio` uchun `imageio-ffmpeg` wheel bilan keladigan FFmpeg ishlatiladi;
-serverda alohida `apt install` kerak emas. `FFMPEG_BINARY` orqali boshqa
-FFmpeg yo‘lini berish mumkin. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
+`/audio` uchun standartda `imageio-ffmpeg` wheel bilan keladigan kichikroq
+FFmpeg ishlatiladi; serverdagi tizim FFmpeg’i tanlanmaydi. Serverda alohida
+`apt install` kerak emas. Boshqa FFmpeg’ni ataylab ishlatish kerak bo‘lsa,
+`FFMPEG_BINARY=/to‘liq/yo‘l/ffmpeg` beriladi. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
 ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
 `TEMP_DIR` yozish mumkin bo‘lgan katalog bo‘lishi kerak; tavsiya:
 `TEMP_DIR=/tmp/mediahub`. Audio ajratish muddati `VIDEO_PROCESSING_TIMEOUT_SECONDS`
@@ -114,6 +115,7 @@ WEBHOOK_PATH=/telegram/webhook
 # Tasodifiy kalit yaratish buyrug‘i deploy yo‘riqnomasida.
 TELEGRAM_WEBHOOK_SECRET=
 MAX_MEDIA_SIZE_MB=50
+FFMPEG_BINARY=bundled
 DOWNLOAD_TIMEOUT_SECONDS=120
 UPLOAD_TIMEOUT_SECONDS=180
 ```

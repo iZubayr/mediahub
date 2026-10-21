@@ -66,7 +66,10 @@ class Settings(BaseSettings):
     # /audio temporarily downloads a bounded source and extracts MP3, then
     # removes both files. Ordinary video/photo requests still relay bytes.
     temp_dir: str = Field(default="/tmp/mediahub", alias="TEMP_DIR")
-    ffmpeg_binary: str = Field(default="ffmpeg", alias="FFMPEG_BINARY")
+    # ``bundled`` uses the small project-local binary shipped by
+    # imageio-ffmpeg.  An explicit executable path remains available for an
+    # administrator who deliberately wants to use the host's FFmpeg.
+    ffmpeg_binary: str = Field(default="bundled", alias="FFMPEG_BINARY")
     ffprobe_binary: str = Field(default="ffprobe", alias="FFPROBE_BINARY")
     video_processing_timeout_seconds: int = Field(default=180, ge=1, alias="VIDEO_PROCESSING_TIMEOUT_SECONDS")
     video_max_resolution: int = Field(default=1080, ge=480, le=1080, alias="VIDEO_MAX_RESOLUTION")
