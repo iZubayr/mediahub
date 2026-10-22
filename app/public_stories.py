@@ -70,6 +70,11 @@ def story_entries(data, username, requested_id):
             "timestamp": int(taken_at),
             "url": media_url(story.get("source")), "ext": "mp4" if kind == "video" else "jpg",
             "vcodec": "h264" if kind == "video" else "none", "http_headers": HEADERS.copy()})
+        if story.get("thumbnail"):
+            try:
+                entries[-1]["thumbnail"] = media_url(story["thumbnail"])
+            except UnsupportedMedia:
+                pass  # A bad optional preview must not prevent the download.
     if not entries:
         raise MediaNotFound("Story topilmadi: muddati tugagan, o‘chirilgan yoki public emas.")
     return entries[0] if requested_id is not None else {"entries": entries}
@@ -118,7 +123,7 @@ class PublicStories:
                     # Retain only lookup fields, never biographies, comments,
                     # or arbitrary upstream data. Bound total RAM, not just keys.
                     data = {"user_info": {"username": username, "is_private": False},
-                        "stories": [{key: item.get(key) for key in ("id", "source", "media_type", "taken_at_raw")}
+                        "stories": [{key: item.get(key) for key in ("id", "source", "media_type", "taken_at_raw", "thumbnail")}
                                     for item in data["stories"]]}
                     if self.cache_ttl <= 0:
                         return data

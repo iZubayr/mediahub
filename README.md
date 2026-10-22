@@ -116,6 +116,11 @@ qisqa muddatli imzolangan URL orqali serverdan oqimda uzatiladi; diskka
 yozilmaydi. Rasmlar uchun Telegram inline JPEG/5 MB cheklovi qo‘llanadi.
 Har bir process’da eng ko‘pi 2 ta inline aniqlash va 2 ta inline oqim ishlaydi;
 uzoq davom etgan yoki qo‘llanmagan natija uchun «Botda yuklash» tugmasi bor.
+Inline matn o‘zgarganda faqat oxirgi so‘rov ishlanadi, oddiy xabarlar
+navbatini kutmaydi. Bir foydalanuvchining bir havolani 60 soniya ichida
+qayta tekshirishi limitdan bir marta sarflaydi. Video preview’i Instagram
+muqovasidan olinadi; JPEG muqovalar RAM’da jami 4 MB gacha saqlanadi.
+Natijani bosib yuborish yoki klaviatura bilan tanlash Telegram ilovasiga bog‘liq.
 Tashqi pullik API kerak emas; server trafik va CPU limitlari saqlanadi.
 
 Oddiy media stream rejimida ishlaydi, tizim FFmpeg/ffprobe vositalari kerak emas.

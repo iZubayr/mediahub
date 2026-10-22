@@ -6,6 +6,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, replace
 import logging
 import hmac
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -21,7 +22,6 @@ from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
-from .audio_cover import bot_audio_cover
 from .config import Settings
 from .downloader import InstagramDownloader, MediaItem
 from .media_cache import load_cached_media
@@ -33,8 +33,13 @@ logger = logging.getLogger(__name__)
 MAX_ENTRIES = 256
 MAX_LOOKUPS = 2
 MAX_TRANSFERS = 2
-ANSWER_TIMEOUT = 5
+MAX_QUERY_TASKS = 32
+QUERY_DEBOUNCE = 0.15
+ANSWER_TIMEOUT = 8
 TICKET_TTL = 120
+FETCH_BUDGET = 16
+MAX_PREVIEW_BYTES = 512 * 1024
+MAX_PREVIEW_CACHE_BYTES = 4 * 1024 * 1024
 
 
 def public_media_url(url: str) -> bool:
@@ -53,7 +58,7 @@ def public_media_url(url: str) -> bool:
 class Ticket:
     item: MediaItem
     expires_at: float
-    remaining: int = 4
+    remaining: int = FETCH_BUDGET
 
 
 class InlineService:
@@ -67,7 +72,78 @@ class InlineService:
         self.tickets: OrderedDict[str, Ticket] = OrderedDict()
         self.pending: OrderedDict[str, tuple[float, int, str]] = OrderedDict()
         self.transfers = asyncio.Semaphore(MAX_TRANSFERS)
+        self.query_tasks = {}
+        self.query_ids = OrderedDict()
+        self.admissions = OrderedDict()
+        self.admission_tasks = set()
+        self.previews = OrderedDict()
+        self.preview_bytes = 0
+        self.preview_slots = asyncio.Semaphore(2)
         self._signing_key = hmac.digest(settings.telegram_bot_token.encode(), b'mediahub:inline:relay:v1', 'sha256')
+
+    def submit(self, dispatcher, bot, update) -> bool:
+        """Inline queries expire quickly; only process each user's latest text.
+
+        Ordinary messages retain their durable inbox and ordering. A slow
+        previous query must not delay the result for newly pasted text.
+        """
+        user_id = update.inline_query.from_user.id
+        if self.query_ids.get(user_id, -1) >= update.update_id:
+            return True
+        previous = self.query_tasks.get(user_id)
+        if previous is None and len(self.query_tasks) >= MAX_QUERY_TASKS:
+            return False
+        self.query_ids[user_id] = update.update_id
+        self.query_ids.move_to_end(user_id)
+        while len(self.query_ids) > MAX_ENTRIES:
+            self.query_ids.popitem(last=False)
+        if previous:
+            previous.cancel()
+
+        async def dispatch():
+            try:
+                await asyncio.sleep(QUERY_DEBOUNCE)
+                await dispatcher.feed_update(bot, update)
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning('inline_dispatch_failed error=%s', type(error).__name__)
+
+        task = asyncio.create_task(dispatch(), name='inline-query')
+        self.query_tasks[user_id] = task
+
+        def finished(done):
+            if self.query_tasks.get(user_id) is done:
+                self.query_tasks.pop(user_id, None)
+
+        task.add_done_callback(finished)
+        return True
+
+    async def allow_query(self, user_id, source_url):
+        # Typing, switching chats and retrying one link should charge once.
+        key = (user_id, self.downloader._resolve_cache_key(source_url))
+        record = self.admissions.get(key)
+        if record is None or (record[0] <= monotonic() and record[1].done()):
+            if len(self.admission_tasks) >= MAX_QUERY_TASKS:
+                raise TimeoutError
+            task = asyncio.create_task(self.limiter.allow_download(user_id))
+            self.admission_tasks.add(task)
+            record = (monotonic()+60, task)
+            self.admissions[key] = record
+
+            def finished(done):
+                self.admission_tasks.discard(done)
+                if done.cancelled() or done.exception() is not None:
+                    if self.admissions.get(key) is record:
+                        self.admissions.pop(key, None)
+                elif not all(done.result()) and self.admissions.get(key) is record:
+                    self.admissions[key] = (monotonic()+3, done)
+
+            task.add_done_callback(finished)
+            while len(self.admissions) > MAX_ENTRIES:
+                self.admissions.popitem(last=False)
+        self.admissions.move_to_end(key)
+        return await asyncio.shield(record[1])
 
     def remember(self, user_id: int, source_url: str) -> str:
         token = secrets.token_urlsafe(18)
@@ -91,10 +167,12 @@ class InlineService:
         for token, ticket in list(self.tickets.items()):
             if ticket.expires_at <= time():
                 self.tickets.pop(token, None)
-            elif ticket.item.url == item.url and ticket.remaining > 0:
+            elif (ticket.item.url == item.url and ticket.item.thumbnail_url == item.thumbnail_url
+                  and ticket.remaining > 0 and ticket.expires_at-time() >= min(ttl/2, 15)):
                 self.tickets.move_to_end(token)
                 return token, ticket
-        payload = json.dumps({'e': expiry, 'u': item.url, 'm': item.media_type, 's': item.size,
+        preview = item.thumbnail_url if isinstance(item.thumbnail_url, str) and public_media_url(item.thumbnail_url) else None
+        payload = json.dumps({'e': expiry, 'u': item.url, 'm': item.media_type, 's': item.size, 'p': preview,
             'h': {key: value for key, value in item.headers.items() if key.lower() in {'user-agent','referer'}}},
             separators=(',', ':')).encode()
         encoded = base64.urlsafe_b64encode(payload).decode().rstrip('=')
@@ -126,13 +204,16 @@ class InlineService:
                     raise ValueError
                 if data['m'] not in {'photo','video'} or not public_media_url(data['u']):
                     raise ValueError
+                preview = data.get('p')
+                if preview is not None and not public_media_url(preview):
+                    raise ValueError
                 headers = {key: value for key,value in data.get('h',{}).items()
                     if key.lower() in {'user-agent','referer'} and isinstance(value,str)}
                 size = data.get('s')
                 if size is not None and (not isinstance(size,int) or size < 1 or size > self.settings.max_media_size_bytes):
                     raise ValueError
                 item = MediaItem(data['u'], 'photo.jpg' if data['m'] == 'photo' else 'video.mp4',
-                    data['m'], size=size, headers=headers, expires_at=expiry)
+                    data['m'], size=size, headers=headers, expires_at=expiry, thumbnail_url=preview)
                 ticket = Ticket(item, expiry)
                 self.tickets[token] = ticket
                 while len(self.tickets) > MAX_ENTRIES:
@@ -144,6 +225,45 @@ class InlineService:
                 self.tickets.pop(token, None)
             raise HTTPException(404, 'Inline media expired')
         return ticket
+
+    async def preview(self, ticket):
+        url = ticket.item.thumbnail_url
+        if not isinstance(url, str) or not public_media_url(url):
+            return None
+        cached = self.previews.get(url)
+        if cached and cached[0] > time():
+            self.previews.move_to_end(url)
+            return cached[1]
+        try:
+            async with asyncio.timeout(4):
+                async with self.preview_slots:
+                    # Another Telegram request may have filled it while waiting.
+                    cached = self.previews.get(url)
+                    if cached and cached[0] > time():
+                        return cached[1]
+                    content = bytearray()
+                    async with self.transport.client.stream('GET', url,
+                        headers=ticket.item.headers, follow_redirects=False) as response:
+                        response.raise_for_status()
+                        async for chunk in response.aiter_bytes(chunk_size=65536):
+                            if len(content)+len(chunk) > MAX_PREVIEW_BYTES:
+                                raise ValueError('Preview too large')
+                            content.extend(chunk)
+                    if not content.startswith(b'\xff\xd8'):
+                        raise ValueError('Not a JPEG preview')
+                    body = bytes(content)
+                    previous = self.previews.pop(url, None)
+                    if previous:
+                        self.preview_bytes -= len(previous[1])
+                    self.previews[url] = (ticket.expires_at, body)
+                    self.preview_bytes += len(body)
+                    while self.preview_bytes > MAX_PREVIEW_CACHE_BYTES or len(self.previews) > MAX_ENTRIES:
+                        _, expired = self.previews.popitem(last=False)
+                        self.preview_bytes -= len(expired[1])
+                    return body
+        except Exception as error:
+            logger.info('inline_preview_unavailable error=%s', type(error).__name__)
+            return None
 
     async def resolve(self, source_url: str):
         key = self.downloader._resolve_cache_key(source_url)
@@ -192,7 +312,8 @@ class InlineService:
             title = f'Instagram {"video" if item.media_type == "video" else "rasm"}'
             if len(result.items) > 1:
                 title += f' • {index}/{len(result.items)}'
-            common = {'id': str(index), 'caption': caption, 'parse_mode': 'HTML'}
+            identity = hashlib.sha256(f'{self.downloader._resolve_cache_key(source_url)}:{index}:{item.media_type}'.encode()).hexdigest()[:32]
+            common = {'id': identity, 'caption': caption, 'parse_mode': 'HTML'}
             if cached is not None and cached.media_type == item.media_type:
                 if cached.media_type == 'video':
                     results.append(InlineQueryResultCachedVideo(video_file_id=cached.file_id, title=title, **common))
@@ -217,7 +338,7 @@ class InlineService:
         return results
 
     async def close(self):
-        tasks = list(self.inflight.values())
+        tasks = list(self.query_tasks.values()) + list(self.admission_tasks) + list(self.inflight.values())
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -225,6 +346,12 @@ class InlineService:
         self.inflight.clear()
         self.tickets.clear()
         self.pending.clear()
+        self.query_tasks.clear()
+        self.query_ids.clear()
+        self.admissions.clear()
+        self.admission_tasks.clear()
+        self.previews.clear()
+        self.preview_bytes = 0
 
 
 def create_inline_router(service: InlineService) -> Router:
@@ -232,6 +359,7 @@ def create_inline_router(service: InlineService) -> Router:
 
     @router.inline_query()
     async def inline_query(query: InlineQuery):
+        started = monotonic()
         source_url = None
         parameter = 'inline_help'
         text = 'Instagram havolasini yozing'
@@ -243,7 +371,7 @@ def create_inline_router(service: InlineService) -> Router:
                 parameter = service.remember(query.from_user.id, source_url)
                 text = 'Botda yuklash'
                 async with asyncio.timeout(ANSWER_TIMEOUT):
-                    minute, daily = await service.limiter.allow_download(query.from_user.id)
+                    minute, daily = await service.allow_query(query.from_user.id, source_url)
                     if minute and daily:
                         results = await service.results(source_url)
                     else:
@@ -251,10 +379,13 @@ def create_inline_router(service: InlineService) -> Router:
         except asyncio.CancelledError:
             raise
         except Exception as error:
+            if isinstance(error, TimeoutError):
+                text = 'Hali tayyorlanmoqda — botda yuklash'
             logger.info('inline_lookup_unavailable error=%s', type(error).__name__)
         try:
             await query.answer(results, cache_time=0, is_personal=True,
                 button=InlineQueryResultsButton(text=text, start_parameter=parameter), request_timeout=3)
+            logger.info('inline_answered results=%s elapsed_ms=%.0f', len(results), (monotonic()-started)*1000)
         except TelegramAPIError as error:
             # Queries can expire while the user is typing or changing chats.
             logger.info('inline_answer_unavailable error=%s', type(error).__name__)
@@ -271,7 +402,11 @@ def add_inline_routes(app):
         ticket = service.get_ticket(token)
         headers = {'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'}
         if filename == 'thumbnail.jpg':
-            cover = await bot_audio_cover(app.state.bot)
+            if request.method == 'HEAD':
+                response = Response(media_type='image/jpeg', headers=headers)
+                del response.headers['Content-Length']
+                return response
+            cover = await service.preview(ticket)
             content = cover or Path(__file__).with_name('assets').joinpath('inline-preview.jpg').read_bytes()
             return Response(content=content, media_type='image/jpeg', headers=headers)
         expected = 'photo.jpg' if ticket.item.media_type == 'photo' else 'video.mp4'
@@ -285,9 +420,14 @@ def add_inline_routes(app):
             else:
                 del response.headers['Content-Length']
             return response
-        if service.transfers.locked():
-            raise HTTPException(503, 'Inline transfers busy')
-        await service.transfers.acquire()
+        try:
+            async with asyncio.timeout(5):
+                await service.transfers.acquire()
+        except TimeoutError:
+            raise HTTPException(503, 'Inline transfers busy', headers={'Retry-After': '1'}) from None
+        if ticket.expires_at <= time() or ticket.remaining <= 0:
+            service.transfers.release()
+            raise HTTPException(404, 'Inline media expired')
         ticket.remaining -= 1
         limits = service.settings.model_copy(update={'max_media_size_mb': 5}) if ticket.item.media_type == 'photo' else service.settings
         # The shared transport is owned by the webhook lifespan. Redirects are

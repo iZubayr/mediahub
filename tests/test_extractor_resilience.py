@@ -6,7 +6,7 @@ import pytest
 from yt_dlp.utils import DownloadError
 
 from app.config import Settings
-from app.downloader import InstagramDownloader
+from app.downloader import InstagramDownloader, _optional_thumbnail
 from app.errors import MediaNotFound, UnsupportedMedia
 
 
@@ -32,6 +32,23 @@ def test_open_graph_video_does_not_include_its_preview_or_alternate_tags():
         info = downloader._extract_open_graph("https://www.instagram.com/reel/example/")
     assert info["url"] == "https://cdn.test/video.mp4"
     assert "entries" not in info
+    assert downloader._to_media_item(info, index=1).thumbnail_url == 'https://cdn.test/cover.jpg'
+
+
+def test_video_thumbnail_is_preserved_when_selecting_a_different_format():
+    item = InstagramDownloader(Settings())._to_media_item({
+        'id':'video','thumbnails':[{'url':'https://scontent.cdninstagram.com/small.jpg'},
+                                  {'url':'https://scontent.cdninstagram.com/cover.jpg'}],
+        'formats':[{'url':'https://scontent.cdninstagram.com/video.mp4','ext':'mp4',
+                    'vcodec':'h264','acodec':'aac'}],
+    }, index=1)
+    assert item.media_type == 'video' and item.thumbnail_url.endswith('/cover.jpg')
+
+
+def test_failed_optional_preview_does_not_block_a_video_download():
+    post = MagicMock()
+    type(post).url = PropertyMock(side_effect=RuntimeError('Lazy preview lookup failed'))
+    assert _optional_thumbnail(post, 'url') is None
 
 
 def test_open_graph_image_alias_is_not_reported_as_another_carousel_slide():

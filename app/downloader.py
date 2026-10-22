@@ -102,6 +102,16 @@ def _instaloader_error(message: str, repeat_at_end: bool = True) -> None:
     logger.warning("instagram_extractor_warning backend=instaloader")
 
 
+def _optional_thumbnail(media, attribute):
+    try:
+        value = getattr(media, attribute, None)
+        return value if isinstance(value, str) else None
+    except Exception:
+        # Instaloader properties can fetch metadata lazily. A failed preview
+        # must not turn an otherwise usable video into a failed download.
+        return None
+
+
 @dataclass(slots=True)
 class MediaItem:
     url: str
@@ -115,6 +125,7 @@ class MediaItem:
     has_audio: bool | None = None
     source_url: str | None = None
     expires_at: float | None = None
+    thumbnail_url: str | None = None
 
 
 @dataclass(slots=True)
@@ -668,6 +679,8 @@ class InstagramDownloader:
                     if not url:
                         raise MediaNotFound("Media fayli topilmadi.")
                     entry = self._instaloader_entry(url, story_item.is_video, len(entries) + 1)
+                    if story_item.is_video:
+                        entry["thumbnail"] = _optional_thumbnail(story_item, "url")
                     entry["id"] = str(story_item.mediaid)
                     date = story_item.date_utc
                     if isinstance(date, datetime):
@@ -742,10 +755,14 @@ class InstagramDownloader:
                     if not media_url:
                         raise UnsupportedMedia("Postning ayrim media fayllari topilmadi.")
                     entries.append(self._instaloader_entry(media_url, node.is_video, index))
+                    if node.is_video:
+                        entries[-1]["thumbnail"] = _optional_thumbnail(node, "display_url")
             else:
                 media_url = post.video_url if post.is_video else post.url
                 if media_url:
                     entries.append(self._instaloader_entry(media_url, post.is_video, 1))
+                    if post.is_video:
+                        entries[-1]["thumbnail"] = _optional_thumbnail(post, "url")
 
             if not entries:
                 raise UnsupportedMedia("instaloader orqali media topilmadi.")
@@ -853,6 +870,8 @@ class InstagramDownloader:
                     "url": media_url,
                     "ext": "mp4" if media_type == "video" else "jpg",
                     "vcodec": "h264" if media_type == "video" else "none",
+                    "thumbnail": next((image for key in ("og:image:secure_url", "og:image", "twitter:image")
+                                       for image in values.get(key, [])), None),
                     "http_headers": {"User-Agent": self._user_agent()},
                 }
             )
@@ -908,6 +927,8 @@ class InstagramDownloader:
             width=self._positive_dimension(entry.get("width")),
             height=self._positive_dimension(entry.get("height")),
             duration=self._positive_dimension(entry.get("duration")),
+            thumbnail_url=entry.get("thumbnail") or next((thumb.get("url")
+                for thumb in reversed(entry.get("thumbnails") or []) if isinstance(thumb, dict) and thumb.get("url")), None),
             has_audio=False if entry.get("acodec") == "none" and media_type == "video" else None,
         )
 

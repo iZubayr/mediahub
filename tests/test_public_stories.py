@@ -17,7 +17,8 @@ from app.public_stories import PublicStories, story_entries
 def profile(username="person"):
     return {"user_info": {"username": username, "is_private": False}, "stories": [
         {"id": "111_55", "media_type": "image", "source": "https://cdn.storysaver.org/photo", "taken_at_raw": str(int(time()))},
-        {"id": "222_55", "media_type": "video", "source": "https://cdn.storysaver.org/video", "taken_at_raw": str(int(time()))},
+        {"id": "222_55", "media_type": "video", "source": "https://cdn.storysaver.org/video", "taken_at_raw": str(int(time())),
+         "thumbnail": "https://cdn.storysaver.org/video-cover.jpg"},
     ]}
 
 
@@ -47,6 +48,8 @@ async def test_exact_photo_and_video_selection_without_login_or_other_stories(pr
     photo = await resolver.resolve("https://instagram.com/stories/person/111/")
     video = await resolver.resolve("https://instagram.com/stories/person/222/")
     assert photo["ext"] == "jpg" and video["ext"] == "mp4"
+    assert video['thumbnail'] == 'https://cdn.storysaver.org/video-cover.jpg'
+    assert (await resolver.resolve('https://instagram.com/stories/person/222/'))['thumbnail'] == video['thumbnail']
     assert photo["id"] == "111" and video["id"] == "222"
     assert len(requests) == 1
     assert "authorization" not in requests[0].headers and "cookie" not in requests[0].headers

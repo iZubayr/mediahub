@@ -54,6 +54,20 @@ async def test_webhook_does_not_acknowledge_until_commit(configured_app):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('admitted,status', [(True,200),(False,503)])
+async def test_ephemeral_inline_queries_bypass_durable_message_queue(configured_app, admitted, status):
+    configured_app.state.inline_service = MagicMock(submit=MagicMock(return_value=admitted))
+    configured_app.state.dispatcher = MagicMock()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=configured_app), base_url='http://local') as client:
+        response = await client.post('/telegram/webhook', headers={'X-Telegram-Bot-Api-Secret-Token':'s'*32},
+            json={'update_id':1,'inline_query':{'id':'query','from':{'id':123,'is_bot':False,'first_name':'Test'},
+                'query':'https://instagram.com/reel/test/','offset':''}})
+    assert response.status_code == status
+    configured_app.state.inbox.enqueue.assert_not_called()
+    configured_app.state.inline_service.submit.assert_called_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error", [QueueFull("full"), RuntimeError("secret database error"), TimeoutError()])
 async def test_unpersisted_updates_return_retryable_error(configured_app, error):
     configured_app.state.inbox.enqueue.side_effect = error

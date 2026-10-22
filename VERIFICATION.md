@@ -573,3 +573,29 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
 - Bu bo‘limdagi raqamlar deploydan oldingi tekshiruv. GitHub Actions,
   serverdagi revision va Telegram orqali haqiqiy relay tekshiruvi natijalari
   alohida deploy hisobotida qayd etiladi.
+
+## Inline preview va so‘rov kechikishi (2026-10-22)
+
+- Video muqovasi yt-dlp, Instaloader, Open Graph va public story metadata’sidan
+  saqlanadi. Inline preview bot avatarini olmaydi; muqova topilmasa statik JPEG
+  ishlatiladi. Optional preview xatosi oddiy video yuklanishini to‘xtatmaydi.
+- Muqova faqat ruxsat etilgan public CDN’dan, redirectsiz olinadi: har biri
+  512 KiB, RAM keshi jami 4 MiB, 2 ta parallel so‘rov. Imzolangan URL restartdan
+  keyin ham muqova manzilini tiklaydi. HEAD noto‘g‘ri Content-Length bermaydi.
+- Inline so‘rovlar oddiy xabarlar inbox’ini kutmaydi: 150 ms debounce,
+  foydalanuvchining faqat oxirgi so‘rovi, jami 32 ta task, eski update retry’si
+  yangi matnni almashtirmaydi. Majburiy obuna middleware’i saqlangan.
+- Bir foydalanuvchi/havola uchun 60 soniyada bitta limit tekshiruvi; davom
+  etayotgan tekshiruv cancellation’dan ajratilgan va tasklar soni chegaralangan.
+  Turli havolalar va foydalanuvchilar alohida hisoblanadi.
+- Javob kutishi 8 s; timeout bo‘lsa «Hali tayyorlanmoqda — botda yuklash»
+  ko‘rsatiladi. Media oqimi band bo‘lsa 5 s gacha joy kutiladi. Har bir qisqa
+  URL’ning fetch budjeti 16 ta, muddati yaqinlashgan URL qayta yaratiladi.
+- Inline result ID media manzili va slaydiga bog‘liq: boshqa havolalar bir xil
+  `1` ID’sini ishlatmaydi; tracking parametri esa ID’ni almashtirmaydi.
+- Mahalliy to‘liq suite: **787 passed, 38 skipped**, 99.94 s. Keyingi optional
+  thumbnail guard’lari alohida extractor/inline suite’da ham tekshiriladi.
+  `pip check`, `compileall`, `git diff --check`, `app.check_runtime` o‘tdi.
+- GitHub Actions va production relay tekshiruvi deploydan keyin alohida
+  hisobotga yoziladi; Telegram client’dagi haqiqiy inline tanlash bu mahalliy
+  testlarning o‘zi bilan tasdiqlanmaydi.

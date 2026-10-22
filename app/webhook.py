@@ -111,6 +111,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             )
             app.state.pool, app.state.bot, app.state.inbox = pool, bot, inbox
             app.state.inline_service = dispatcher["inline_service"]
+            app.state.dispatcher = dispatcher
             app.state.media_activity = activity
             app.state.scheduler, app.state.alerts = scheduler, alerts
             tasks = [asyncio.create_task(scheduler.run(), name="media-scheduler"), alert_task]
@@ -201,6 +202,10 @@ def create_app(config: Settings | None = None) -> FastAPI:
             update = Update.model_validate_json(body, context={"bot": app.state.bot})
         except (ValidationError, ValueError):
             raise HTTPException(status_code=400, detail="Invalid Telegram update") from None
+        if update.inline_query is not None:
+            if not app.state.inline_service.submit(app.state.dispatcher, app.state.bot, update):
+                raise HTTPException(503, 'Inline queries busy', headers={'Retry-After': '1'})
+            return {"ok": True}
         try:
             persisted_started = perf_counter()
             async with asyncio.timeout(8):

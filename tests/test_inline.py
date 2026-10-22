@@ -132,7 +132,8 @@ async def test_story_uses_public_scope_and_actual_expiry(service):
 async def test_each_carousel_slide_is_a_separate_selectable_inline_result(service):
     service.downloader.resolve.return_value = ResolveResult([item('photo'), item('video')])
     results = await service.results(URL)
-    assert [result.id for result in results] == ['1','2']
+    assert len({result.id for result in results}) == 2
+    assert all(len(result.id) <= 64 for result in results)
     assert [result.type for result in results] == ['photo','video']
     assert '1/2' in results[0].title and '2/2' in results[1].title
     inline.load_cached_media.assert_not_awaited()
@@ -292,7 +293,6 @@ async def relay(service, monkeypatch):
     app.state.inline_service = service
     app.state.bot = MagicMock()
     inline.add_inline_routes(app)
-    monkeypatch.setattr(inline, 'bot_audio_cover', AsyncMock(return_value=None))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://bot.example') as client:
         yield client
 
@@ -316,7 +316,7 @@ async def test_relay_preserves_source_bytes_closes_connections_and_uses_no_disk(
     assert head.status_code == 200 and 'content-length' not in head.headers and not requests
     response = await relay.get(url)
     assert response.status_code == 200 and response.content == body
-    assert stream.closed and ticket.remaining == 3
+    assert stream.closed and ticket.remaining == inline.FETCH_BUDGET-1
     assert response.headers['cache-control'] == 'private, no-store'
     assert service.transfers._value == inline.MAX_TRANSFERS
 
@@ -347,3 +347,157 @@ async def test_thumbnail_fallback_is_a_real_jpeg_and_expired_tokens_are_rejected
     ticket.expires_at = 0
     assert (await relay.get(f'/inline/media/{token}/video.mp4')).status_code == 404
     assert (await relay.get('/inline/media/random/video.mp4')).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_real_video_preview_survives_restart_and_is_cached_without_using_fetch_budget(service, relay):
+    body = b'\xff\xd8'+b'actual-instagram-video-cover'
+    requests = []
+
+    async def origin(request):
+        requests.append(request)
+        return httpx.Response(200, stream=Source(body))
+
+    await service.transport.client.aclose()
+    service.transport.client = httpx.AsyncClient(transport=httpx.MockTransport(origin))
+    token, _ = service.ticket(replace(item(), thumbnail_url='https://cdn.storysaver.org/video-cover.jpg'), story=False)
+    service.tickets.clear()
+    ticket = service.get_ticket(token)
+    assert ticket.item.thumbnail_url.endswith('/video-cover.jpg')
+    root = f'/inline/media/{token}/thumbnail.jpg'
+    head = await relay.head(root)
+    assert head.status_code == 200 and 'content-length' not in head.headers and not requests
+    responses = await asyncio.gather(*(relay.get(root) for _ in range(6)))
+    assert all(response.status_code == 200 and response.content == body for response in responses)
+    assert len(requests) == 1 and requests[0].url.path == '/video-cover.jpg'
+    assert ticket.remaining == inline.FETCH_BUDGET
+    assert service.preview_bytes == len(body)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('preview', ['http://127.0.0.1/secret', 'https://evil.test/cover.jpg'])
+async def test_thumbnail_never_fetches_unapproved_origin(service, relay, preview):
+    token, _ = service.ticket(replace(item(), thumbnail_url=preview), story=False)
+    service.transport.client.stream = MagicMock(side_effect=AssertionError('Must not fetch'))
+    response = await relay.get(f'/inline/media/{token}/thumbnail.jpg')
+    assert response.status_code == 200
+    service.transport.client.stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_thumbnail_rejects_oversize_body_and_redirect_without_following(service, monkeypatch):
+    requests = []
+
+    async def origin(request):
+        requests.append(request)
+        if request.url.path == '/redirect':
+            return httpx.Response(302, headers={'Location':'http://127.0.0.1/secret'})
+        return httpx.Response(200, stream=Source(b'\xff\xd8'+b'x'*100))
+
+    await service.transport.client.aclose()
+    service.transport.client = httpx.AsyncClient(transport=httpx.MockTransport(origin), follow_redirects=True)
+    monkeypatch.setattr(inline, 'MAX_PREVIEW_BYTES', 50)
+    for path in ('large', 'redirect'):
+        _, ticket = service.ticket(replace(item(), thumbnail_url='https://cdn.storysaver.org/'+path), story=False)
+        assert await service.preview(ticket) is None
+    assert len(requests) == 2 and service.preview_bytes == 0
+    assert service.preview_slots._value == 2
+
+
+@pytest.mark.asyncio
+async def test_repeated_query_shares_pending_limit_check_and_keeps_other_links_separate(service):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def allow(user):
+        entered.set()
+        await release.wait()
+        return True, True
+
+    service.limiter.allow_download.side_effect = allow
+    first = asyncio.create_task(service.allow_query(123, URL))
+    await entered.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    second = asyncio.create_task(service.allow_query(123, URL+'?igsh=tracking'))
+    release.set()
+    assert await second == (True, True)
+    assert await service.allow_query(123, URL) == (True, True)
+    assert service.limiter.allow_download.await_count == 1
+    await service.allow_query(124, URL)
+    await service.allow_query(123, URL.replace('InlineTest', 'Other'))
+    assert service.limiter.allow_download.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_latest_inline_query_replaces_old_work_without_waiting_for_it(service, monkeypatch):
+    monkeypatch.setattr(inline, 'QUERY_DEBOUNCE', 0)
+    old_entered, cancelled, new_entered = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def dispatch(bot, update):
+        if update.update_id == 1:
+            old_entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        else:
+            new_entered.set()
+
+    dispatcher = MagicMock(feed_update=AsyncMock(side_effect=dispatch))
+    user = User(id=123, is_bot=False, first_name='Test')
+    def update(identifier):
+        return Update(update_id=identifier, inline_query=InlineQuery(id=str(identifier), from_user=user, query=URL, offset=''))
+
+    assert service.submit(dispatcher, None, update(1))
+    await asyncio.wait_for(old_entered.wait(), 1)
+    assert service.submit(dispatcher, None, update(2))
+    await asyncio.wait_for(new_entered.wait(), 1)
+    await cancelled.wait()
+    assert service.submit(dispatcher, None, update(1))  # A delayed retry cannot overwrite new text.
+    assert dispatcher.feed_update.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_rapid_typing_is_debounced_and_query_tasks_are_bounded(service, monkeypatch):
+    monkeypatch.setattr(inline, 'MAX_QUERY_TASKS', 1)
+    dispatcher = MagicMock(feed_update=AsyncMock())
+    def update(identifier, user_id=123):
+        return Update(update_id=identifier, inline_query=InlineQuery(id=str(identifier),
+            from_user=User(id=user_id, is_bot=False, first_name='Test'), query=URL, offset=''))
+    for identifier in range(10):
+        assert service.submit(dispatcher, None, update(identifier))
+    assert not service.submit(dispatcher, None, update(10, 124))
+    await asyncio.gather(*service.query_tasks.values())
+    assert dispatcher.feed_update.await_count == 1
+    assert dispatcher.feed_update.await_args.args[1].update_id == 9
+
+
+@pytest.mark.asyncio
+async def test_relay_waits_for_busy_slot_instead_of_dropping_a_preview_fetch(service, relay):
+    async def origin(request):
+        return httpx.Response(200, stream=Source(b'\xff\xd8photo'))
+    await service.transport.client.aclose()
+    service.transport.client = httpx.AsyncClient(transport=httpx.MockTransport(origin))
+    token, _ = service.ticket(item('photo'), story=False)
+    for _ in range(inline.MAX_TRANSFERS):
+        await service.transfers.acquire()
+    request = asyncio.create_task(relay.get(f'/inline/media/{token}/photo.jpg'))
+    await asyncio.sleep(0.02)
+    assert not request.done()
+    service.transfers.release()
+    assert (await request).status_code == 200
+    service.transfers.release()
+    assert service.transfers._value == inline.MAX_TRANSFERS
+
+
+@pytest.mark.asyncio
+async def test_story_ticket_near_expiry_is_renewed_and_result_ids_follow_media(service, monkeypatch):
+    token, ticket = service.ticket(item(), story=True)
+    current = time()
+    monkeypatch.setattr(inline, 'time', lambda: current+28)
+    assert service.ticket(item(), story=True)[0] != token
+    first = (await service.results(URL))[0]
+    again = (await service.results(URL+'?igsh=tracking'))[0]
+    other = (await service.results(URL.replace('InlineTest','Other')))[0]
+    assert first.id == again.id and first.id != other.id
