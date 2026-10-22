@@ -152,7 +152,8 @@ def patch_lifespan(monkeypatch, *, startup_error=False):
     events = []
     pool = MagicMock(close=AsyncMock(side_effect=lambda: events.append("pool-close")))
     bot = MagicMock(id=123, session=MagicMock(close=AsyncMock(side_effect=lambda: events.append("bot-close"))),
-                    set_webhook=AsyncMock(side_effect=RuntimeError("Telegram unavailable") if startup_error else None), delete_webhook=AsyncMock())
+                    set_webhook=AsyncMock(side_effect=RuntimeError("Telegram unavailable") if startup_error else None),
+                    delete_webhook=AsyncMock(), send_message=AsyncMock())
     dispatcher = MagicMock(emit_startup=AsyncMock(), emit_shutdown=AsyncMock(), resolve_used_update_types=lambda: ["message", "callback_query"])
 
     async def background(*args):
@@ -165,7 +166,11 @@ def patch_lifespan(monkeypatch, *, startup_error=False):
     monkeypatch.setattr(webhook, "configure_logging", lambda: None)
     monkeypatch.setattr(webhook, "create_pool", AsyncMock(return_value=pool))
     monkeypatch.setattr(webhook, "Bot", lambda **kwargs: bot)
-    monkeypatch.setattr(webhook, "create_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr(webhook, "create_dispatcher", lambda *args, **kwargs: dispatcher)
+    monkeypatch.setattr(webhook, "RuntimeMarker", lambda *args: MagicMock(unclean=False))
+    monkeypatch.setattr(webhook, "DownloadScheduler", lambda *args: MagicMock(
+        run=background, close=AsyncMock(), pending_count=0,
+    ))
     monkeypatch.setattr(webhook, "InstagramDownloader", MagicMock())
     monkeypatch.setattr(webhook, "DownloadQueue", lambda *args: MagicMock(recover_stuck=AsyncMock()))
     monkeypatch.setattr(webhook, "WebhookInbox", lambda *args: MagicMock(recover=AsyncMock()))
@@ -182,11 +187,11 @@ async def test_shutdown_waits_for_all_workers_and_keeps_webhook(monkeypatch):
     async with app.router.lifespan_context(app):
         await asyncio.sleep(0)
         assert app.state.ready
-        expected_tasks = settings().worker_concurrency + settings().webhook_update_workers + 3
+        expected_tasks = settings().webhook_update_workers + 5
         assert len(app.state.tasks) == expected_tasks
-    assert events.count("worker-stop") == expected_tasks
+    assert events.count("worker-stop") == expected_tasks - 1  # alert sender has its own cleanup
     assert events.index("bot-close") > max(i for i, event in enumerate(events) if event == "worker-stop")
-    assert events[-1] == "pool-close"
+    assert events.index("pool-close") < events.index("bot-close")
     bot.delete_webhook.assert_not_called()
     kwargs = bot.set_webhook.call_args.kwargs
     assert kwargs["max_connections"] == 2 and kwargs["drop_pending_updates"] is False
@@ -203,6 +208,21 @@ async def test_startup_failure_closes_resources_without_removing_webhook(monkeyp
     pool.close.assert_awaited_once()
     bot.session.close.assert_awaited_once()
     bot.delete_webhook.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_database_startup_failure_alerts_owner_and_closes_bot(monkeypatch):
+    events, pool, bot = patch_lifespan(monkeypatch)
+    monkeypatch.setattr(webhook, "create_pool", AsyncMock(side_effect=OSError("PRIVATE_DSN")))
+    app = webhook.create_app(settings(ADMIN_IDS="123"))
+    with pytest.raises(OSError):
+        async with app.router.lifespan_context(app):
+            pytest.fail("Database startup should fail")
+    bot.send_message.assert_awaited_once()
+    message = bot.send_message.await_args.args[1]
+    assert "server_startup" in message and "OSError" in message and "PRIVATE_DSN" not in message
+    assert "ishga tushmadi" in message
+    bot.session.close.assert_awaited_once()
 
 
 def test_alwaysdata_sighup_uses_graceful_sigterm(monkeypatch):

@@ -11,6 +11,7 @@ __pycache__/
 mediahub.db
 /tmp/mediahub/
 artifacts/
+.runtime/
 cookies*.txt
 *.cookies
 nanohomezubayr.secretsmediahub-instagram-cookies.txt

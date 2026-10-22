@@ -199,11 +199,27 @@ CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_user_active
 CREATE TABLE IF NOT EXISTS mediahub_telegram_file_cache (
     source_key TEXT PRIMARY KEY,
     file_id TEXT NOT NULL,
-    media_type TEXT NOT NULL CHECK (media_type IN ('video', 'photo', 'document')),
+    media_type TEXT NOT NULL CHECK (media_type IN ('video', 'photo', 'document', 'audio')),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_mediahub_telegram_file_cache_updated
     ON mediahub_telegram_file_cache (updated_at);
+DO $audio_cache$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'mediahub_telegram_file_cache'::regclass
+          AND conname = 'mediahub_telegram_file_cache_media_type_check'
+          AND position('audio' in pg_get_constraintdef(oid)) > 0
+    ) THEN
+        ALTER TABLE mediahub_telegram_file_cache
+            DROP CONSTRAINT IF EXISTS mediahub_telegram_file_cache_media_type_check;
+        ALTER TABLE mediahub_telegram_file_cache
+            ADD CONSTRAINT mediahub_telegram_file_cache_media_type_check
+            CHECK (media_type IN ('video', 'photo', 'document', 'audio'));
+    END IF;
+END;
+$audio_cache$;
 
 CREATE TABLE IF NOT EXISTS mediahub_active_jobs (
     user_id BIGINT NOT NULL,
@@ -306,7 +322,11 @@ CREATE OR REPLACE FUNCTION mediahub_enqueue_download(
     p_status_message_id BIGINT,
     p_source_url TEXT,
     p_max_active_jobs INTEGER,
-    p_max_queue_size INTEGER
+    p_max_queue_size INTEGER,
+    p_audio_only BOOLEAN,
+    p_source_message_id BIGINT,
+    p_source_link_count INTEGER,
+    p_start_immediately BOOLEAN
 )
 RETURNS TABLE (outcome TEXT, queue_size BIGINT)
 LANGUAGE plpgsql
@@ -328,6 +348,9 @@ BEGIN
     IF p_max_active_jobs IS NULL OR p_max_queue_size IS NULL THEN
         RAISE EXCEPTION 'Download admission limits must be configured'
             USING ERRCODE = '22023';
+    END IF;
+    IF p_source_message_id IS NOT NULL AND (p_source_link_count IS NULL OR p_source_link_count < 1) THEN
+        RAISE EXCEPTION 'Source link count must be positive' USING ERRCODE = '22023';
     END IF;
     PERFORM pg_advisory_xact_lock({DOWNLOAD_ADMISSION_LOCK_NAMESPACE}, {DOWNLOAD_ADMISSION_LOCK_KEY});
 
@@ -357,24 +380,50 @@ BEGIN
         RETURN QUERY SELECT 'active_limit'::TEXT, NULL::BIGINT;
         RETURN;
     END IF;
-    SELECT count(*) INTO queued_count FROM mediahub_jobs WHERE status = 'queued';
-    IF queued_count >= p_max_queue_size THEN
-        RETURN QUERY SELECT 'queue_full'::TEXT, queued_count;
-        RETURN;
+    queued_count := 0;
+    IF NOT p_start_immediately THEN
+        SELECT count(*) INTO queued_count FROM mediahub_jobs WHERE status = 'queued';
+        IF queued_count >= p_max_queue_size THEN
+            RETURN QUERY SELECT 'queue_full'::TEXT, queued_count;
+            RETURN;
+        END IF;
     END IF;
 
     -- The durable queue row is also the active-slot record.  Older releases
     -- duplicated user_id/job_id in mediahub_active_jobs; retaining that table
     -- only for unmatched legacy reservations makes this admission one write.
     INSERT INTO mediahub_jobs
-        (job_id, user_id, chat_id, status_message_id, source_url, status)
-        VALUES (p_job_id, p_user_id, p_chat_id, p_status_message_id, p_source_url, 'queued');
-    RETURN QUERY SELECT 'accepted'::TEXT, queued_count + 1;
+        (job_id, user_id, chat_id, status_message_id, source_url, status,
+         audio_only, source_message_id, claimed_at)
+        VALUES (p_job_id, p_user_id, p_chat_id, p_status_message_id, p_source_url,
+                CASE WHEN p_start_immediately THEN 'processing' ELSE 'queued' END,
+                p_audio_only, p_source_message_id,
+                CASE WHEN p_start_immediately THEN now() ELSE NULL END);
+    IF p_source_message_id IS NOT NULL THEN
+        INSERT INTO mediahub_source_messages (chat_id, message_id, remaining)
+            VALUES (p_chat_id, p_source_message_id, p_source_link_count)
+            ON CONFLICT (chat_id, message_id) DO NOTHING;
+    END IF;
+    RETURN QUERY SELECT 'accepted'::TEXT, queued_count + CASE WHEN p_start_immediately THEN 0 ELSE 1 END;
 END;
 $admission$;
 
--- Request metadata stays in the admission transaction, with one client call.
--- Keep the old seven-argument signature for rolling upgrades.
+-- Keep old signatures for rolling upgrades and offline tools.
+CREATE OR REPLACE FUNCTION mediahub_enqueue_download(
+    p_job_id UUID, p_user_id BIGINT, p_chat_id BIGINT,
+    p_status_message_id BIGINT, p_source_url TEXT,
+    p_max_active_jobs INTEGER, p_max_queue_size INTEGER
+)
+RETURNS TABLE (outcome TEXT, queue_size BIGINT)
+LANGUAGE sql VOLATILE SECURITY INVOKER PARALLEL UNSAFE
+SET search_path FROM CURRENT
+AS $legacy$
+    SELECT * FROM mediahub_enqueue_download(
+        p_job_id, p_user_id, p_chat_id, p_status_message_id, p_source_url,
+        p_max_active_jobs, p_max_queue_size, false, NULL::BIGINT, 1, false
+    );
+$legacy$;
+
 CREATE OR REPLACE FUNCTION mediahub_enqueue_download(
     p_job_id UUID, p_user_id BIGINT, p_chat_id BIGINT,
     p_status_message_id BIGINT, p_source_url TEXT,
@@ -382,30 +431,14 @@ CREATE OR REPLACE FUNCTION mediahub_enqueue_download(
     p_audio_only BOOLEAN, p_source_message_id BIGINT, p_source_link_count INTEGER
 )
 RETURNS TABLE (outcome TEXT, queue_size BIGINT)
-LANGUAGE plpgsql VOLATILE SECURITY INVOKER PARALLEL UNSAFE
+LANGUAGE sql VOLATILE SECURITY INVOKER PARALLEL UNSAFE
 SET search_path FROM CURRENT
 AS $request$
-DECLARE
-    admitted RECORD;
-BEGIN
-    IF p_source_message_id IS NOT NULL AND (p_source_link_count IS NULL OR p_source_link_count < 1) THEN
-        RAISE EXCEPTION 'Source link count must be positive' USING ERRCODE = '22023';
-    END IF;
-    SELECT * INTO admitted FROM mediahub_enqueue_download(
+    SELECT * FROM mediahub_enqueue_download(
         p_job_id, p_user_id, p_chat_id, p_status_message_id,
-        p_source_url, p_max_active_jobs, p_max_queue_size
+        p_source_url, p_max_active_jobs, p_max_queue_size,
+        p_audio_only, p_source_message_id, p_source_link_count, false
     );
-    IF admitted.outcome = 'accepted' THEN
-        UPDATE mediahub_jobs SET audio_only = p_audio_only,
-            source_message_id = p_source_message_id WHERE job_id = p_job_id;
-        IF p_source_message_id IS NOT NULL THEN
-            INSERT INTO mediahub_source_messages (chat_id, message_id, remaining)
-                VALUES (p_chat_id, p_source_message_id, p_source_link_count)
-                ON CONFLICT (chat_id, message_id) DO NOTHING;
-        END IF;
-    END IF;
-    RETURN QUERY SELECT admitted.outcome::TEXT, admitted.queue_size::BIGINT;
-END;
 $request$;
 
 CREATE OR REPLACE FUNCTION mediahub_finish_download(
@@ -458,6 +491,9 @@ BEGIN
         pg_catalog.current_schema()
     )), pg_catalog.to_regprocedure(pg_catalog.format(
         '%I.mediahub_enqueue_download(pg_catalog.uuid,pg_catalog.int8,pg_catalog.int8,pg_catalog.int8,pg_catalog.text,pg_catalog.int4,pg_catalog.int4,pg_catalog.bool,pg_catalog.int8,pg_catalog.int4)',
+        pg_catalog.current_schema()
+    )), pg_catalog.to_regprocedure(pg_catalog.format(
+        '%I.mediahub_enqueue_download(pg_catalog.uuid,pg_catalog.int8,pg_catalog.int8,pg_catalog.int8,pg_catalog.text,pg_catalog.int4,pg_catalog.int4,pg_catalog.bool,pg_catalog.int8,pg_catalog.int4,pg_catalog.bool)',
         pg_catalog.current_schema()
     )), pg_catalog.to_regprocedure(pg_catalog.format(
         '%I.mediahub_finish_download(pg_catalog.uuid,pg_catalog.int8,pg_catalog.bool)',

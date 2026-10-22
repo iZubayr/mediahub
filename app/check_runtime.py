@@ -9,7 +9,9 @@ def check_runtime(settings: Settings) -> bool:
     print("Ordinary media: disk cache disabled; transcoding disabled; system FFmpeg/ffprobe not required")
     print("/audio: bounded temporary files + bundled FFmpeg; files removed after delivery")
     print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
-    print(f"Media workers: {settings.worker_concurrency}; at most 2 concurrent media uploads per worker")
+    print(f"Media slots: {settings.worker_concurrency}; immediate execution, overflow queued; no idle queue polling")
+    print(f"Audio preparation slots: {settings.audio_concurrency}; shared bounded HTTP client")
+    print(f"Owner error notifications: {'enabled' if settings.error_notification_recipient is not None else 'disabled'}")
     print(f"Webhook update workers: {settings.webhook_update_workers}")
     print(
         "Database pool: "

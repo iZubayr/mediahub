@@ -1,7 +1,7 @@
 """One process: webhook ingress (via HTTPS proxy), inbox and media workers."""
 
 import asyncio
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 import hashlib
 import hmac
 import logging
@@ -22,11 +22,15 @@ from .db import create_pool, fetchval_with_retry
 from .downloader import InstagramDownloader
 from .errors import QueueFull
 from .limits import RateLimiter
-from .logging_config import configure_logging, log_runtime_settings
+from .logging_config import configure_logging, log_runtime_settings, current_rss_mb
 from .queue import DownloadQueue
 from .webhook_inbox import WebhookInbox, inbox_recovery_loop, inbox_worker
 from .worker import _supervised_worker, rate_limit_cleanup_loop, stuck_job_recovery_loop
 from .worker_state import WorkerActivityTracker
+from .alerts import Fault, OwnerAlerts
+from .media_transport import MediaTransport
+from .runtime_marker import RuntimeMarker
+from .scheduler import DownloadScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -53,18 +57,45 @@ def create_app(config: Settings | None = None) -> FastAPI:
         app.state.revision = build_revision()
         app.state.ready = False
         async with AsyncExitStack() as stack:
-            pool = await create_pool(settings)
-            stack.push_async_callback(pool.close)
             bot = Bot(token=settings.telegram_bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
             stack.push_async_callback(bot.session.close)
+            alerts = OwnerAlerts(bot, settings.error_notification_recipient)
+            alerts.install()
+            alert_task = asyncio.create_task(alerts.run(), name="owner-alerts")
+
+            async def stop_alerts():
+                alerts.uninstall()
+                alert_task.cancel()
+                await asyncio.gather(alert_task, return_exceptions=True)
+
+            stack.push_async_callback(stop_alerts)
+
+            async def report_startup_failure(error_type, error, traceback):
+                if error_type is not None and issubclass(error_type, Exception):
+                    with suppress(Exception):
+                        await alerts.send(Fault("server_startup", error_type.__name__))
+
+            stack.push_async_exit(report_startup_failure)
+            marker = RuntimeMarker(bot.id)
+            stack.callback(marker.close)
+            if marker.unclean:
+                alerts.enqueue(Fault("server_restart", "UncleanShutdown"))
+            pool = await create_pool(settings)
+            stack.push_async_callback(pool.close)
+            transport = MediaTransport(settings)
+            stack.push_async_callback(transport.close)
             activity = WorkerActivityTracker(settings.worker_concurrency, "media")
-            downloader = InstagramDownloader(settings)
+            downloader = InstagramDownloader(settings, transport=transport)
             queue = DownloadQueue(pool, settings)
             limiter = RateLimiter(pool, settings)
-            dispatcher = create_dispatcher(settings, pool, activity, downloader)
+            scheduler = DownloadScheduler(bot, pool, queue, limiter, downloader, settings, activity)
+            dispatcher = create_dispatcher(settings, pool, activity, downloader, scheduler=scheduler)
             stack.push_async_callback(dispatcher.emit_shutdown, bot=bot)
+            stack.push_async_callback(scheduler.close)
             await dispatcher.emit_startup(bot=bot)
             inbox = WebhookInbox(pool, settings, bot.id)
+            if marker.unclean:
+                await queue.interrupt_running()
             await queue.recover_stuck()
             await inbox.recover()
             await setup_menu_button(bot, settings)
@@ -78,10 +109,10 @@ def create_app(config: Settings | None = None) -> FastAPI:
             )
             app.state.pool, app.state.bot, app.state.inbox = pool, bot, inbox
             app.state.media_activity = activity
-            tasks = [asyncio.create_task(_supervised_worker(bot, pool, queue, limiter, downloader, settings, index, activity))
-                     for index in range(settings.worker_concurrency)]
+            app.state.scheduler, app.state.alerts = scheduler, alerts
+            tasks = [asyncio.create_task(scheduler.run(), name="media-scheduler"), alert_task]
             tasks += [asyncio.create_task(inbox_worker(inbox, dispatcher, bot)) for _ in range(settings.webhook_update_workers)]
-            tasks += [asyncio.create_task(stuck_job_recovery_loop(queue, settings)),
+            tasks += [asyncio.create_task(stuck_job_recovery_loop(queue, settings, scheduler.request_recovery)),
                       asyncio.create_task(rate_limit_cleanup_loop(limiter)),
                       asyncio.create_task(inbox_recovery_loop(inbox))]
             app.state.tasks = tasks
@@ -92,6 +123,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 yield
             finally:
                 app.state.ready = False
+                await scheduler.close()
                 for task in tasks:
                     task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
@@ -128,6 +160,9 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 "active": media_activity.active_count,
                 "capacity": media_activity.capacity,
             },
+            "media_pending_local": getattr(getattr(app.state, "scheduler", None), "pending_count", 0),
+            "python_rss_mb": current_rss_mb(),
+            "owner_alerts_enabled": app.state.settings.error_notification_recipient is not None,
             "update_worker_slots": {
                 "active": inbox_activity.active_count,
                 "capacity": inbox_activity.capacity,
@@ -168,7 +203,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         except QueueFull:
             raise HTTPException(status_code=503, detail="Inbox full", headers={"Retry-After": "5"}) from None
         except Exception as error:
-            logger.warning("webhook_persist_failed update_id=%s error=%s", update.update_id, type(error).__name__)
+            logger.error("webhook_persist_failed update_id=%s error=%s", update.update_id, type(error).__name__)
             raise HTTPException(status_code=503, detail="Inbox unavailable", headers={"Retry-After": "5"}) from None
         logger.info("webhook_persisted update_id=%s new=%s elapsed_ms=%.0f",
                     update.update_id, admitted, (perf_counter() - persisted_started) * 1000)

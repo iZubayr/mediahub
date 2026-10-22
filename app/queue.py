@@ -32,11 +32,14 @@ class DownloadQueue:
             )
         return int(value)
 
-    async def _admit(self, conn, job: DownloadJob, active_limit: int, queue_limit: int):
+    async def _admit(self, conn, job: DownloadJob, active_limit: int, queue_limit: int,
+                     start_immediately: bool = False):
         arguments = [job.job_id, job.user_id, job.chat_id, job.status_message_id,
                      job.source_url, active_limit, queue_limit]
-        if job.audio_only or job.source_message_id is not None:
+        if start_immediately or job.audio_only or job.source_message_id is not None:
             arguments.extend([job.audio_only, job.source_message_id, job.source_link_count])
+        if start_immediately:
+            arguments.append(True)
         placeholders = ", ".join(f"${index}" for index in range(1, len(arguments) + 1))
         # Both signatures commit admission and request metadata on the server.
         # Audio used to need BEGIN, admission, UPDATE and COMMIT round trips.
@@ -57,7 +60,7 @@ class DownloadQueue:
             raise RuntimeError("Unexpected database download-admission outcome")
         logger.info("job_enqueued job_id=%s queue_size=%s", job.job_id, row["queue_size"])
 
-    async def enqueue_with_slot(self, job: DownloadJob) -> bool:
+    async def enqueue_with_slot(self, job: DownloadJob, *, start_immediately: bool = False) -> bool:
         """Atomically reserve a user slot and persist its job before returning.
 
         False means the active-job limit; QueueFull means queue capacity. The
@@ -71,7 +74,7 @@ class DownloadQueue:
         async with self.pool.acquire() as conn:
             # The function runs in one implicit transaction. Returning after
             # this call confirms commit without client-side BEGIN/COMMIT trips.
-            row = await self._admit(conn, job, active_limit, queue_limit)
+            row = await self._admit(conn, job, active_limit, queue_limit, start_immediately)
         outcome = row["outcome"] if row is not None else None
         if outcome == "active_limit":
             return False
@@ -105,6 +108,38 @@ class DownloadQueue:
             return None
         logger.info("job_claimed job_id=%s queue_wait_ms=%s", row["job_id"], row.get("queue_wait_ms"))
         return DownloadJob.from_row(row)
+
+    async def claim_job(self, job_id) -> DownloadJob | None:
+        """Claim a known overflow request without scanning the whole queue."""
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("""
+                WITH candidate AS (
+                    SELECT * FROM mediahub_jobs
+                    WHERE job_id = $1 AND status IN ('queued', 'interrupted')
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE mediahub_jobs AS claimed SET status = 'processing', claimed_at = now()
+                FROM candidate WHERE claimed.job_id = candidate.job_id RETURNING candidate.*
+            """, job_id)
+        return DownloadJob.from_row(row) if row is not None else None
+
+    async def interrupt_running(self) -> int:
+        """Only called after acquiring the exclusive process guard at startup."""
+        async with self.pool.acquire() as conn:
+            count = await conn.fetchval("""
+                WITH interrupted AS (
+                    UPDATE mediahub_jobs SET status = 'interrupted', claimed_at = NULL
+                    WHERE status = 'processing' RETURNING 1
+                ) SELECT count(*) FROM interrupted
+            """)
+        return int(count or 0)
+
+    async def requeue_unstarted(self, job: DownloadJob) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE mediahub_jobs SET status = 'queued', claimed_at = NULL "
+                "WHERE job_id = $1 AND status = 'processing'", job.job_id,
+            )
 
     async def acknowledge(self, job: DownloadJob, *, status: str = "completed") -> int | None:
         async with self.pool.acquire() as conn:

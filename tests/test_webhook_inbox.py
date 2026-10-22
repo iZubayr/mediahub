@@ -8,7 +8,8 @@ import pytest
 
 from app.config import Settings
 from app.errors import QueueFull
-from app.webhook_inbox import WebhookInbox, process_update, update_route
+from app.webhook_inbox import WebhookInbox, inbox_worker, process_update, update_route
+from app.worker_state import WorkerActivityTracker
 
 
 def pool_for(conn):
@@ -16,6 +17,30 @@ def pool_for(conn):
     pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
     pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
     return pool
+
+
+@pytest.mark.asyncio
+async def test_idle_inbox_waits_for_notification_instead_of_polling():
+    claimed = asyncio.Event()
+
+    async def claim():
+        claimed.set()
+        return None
+
+    inbox = MagicMock(activity=WorkerActivityTracker(), claim=AsyncMock(side_effect=claim))
+    task = asyncio.create_task(inbox_worker(inbox, MagicMock(), MagicMock()))
+    try:
+        await asyncio.wait_for(claimed.wait(), timeout=0.2)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert inbox.claim.await_count == 1
+        claimed.clear()
+        inbox.activity.notify_queued()
+        await asyncio.wait_for(claimed.wait(), timeout=0.2)
+        assert inbox.claim.await_count == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @pytest.mark.asyncio

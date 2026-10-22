@@ -92,12 +92,9 @@ def create_dispatcher(
     pool: asyncpg.Pool,
     activity_tracker: WorkerActivityTracker | None = None,
     downloader: InstagramDownloader | None = None,
+    scheduler=None,
 ) -> Dispatcher:
-    """Persist every request; the webhook server wakes its worker pool immediately.
-
-    The optional downloader argument is retained for callers of the previous
-    API, but the handler no longer starts untracked in-memory downloads.
-    """
+    """Persist each request once, then use the local scheduler when available."""
     dispatcher = Dispatcher()
     dispatcher.message.middleware(ForceSubscribeMiddleware(settings, pool))
     dispatcher.callback_query.middleware(ForceSubscribeMiddleware(settings, pool))
@@ -326,7 +323,7 @@ def create_dispatcher(
 
         try:
             admission_started = perf_counter()
-            has_slot = await queue.enqueue_with_slot(job)
+            has_slot = await (scheduler.submit(job) if scheduler is not None else queue.enqueue_with_slot(job))
             logger.info("job_admission_completed job_id=%s accepted=%s checks_ms=%.0f status_ms=%.0f admission_ms=%.0f",
                         job.job_id, has_slot, checks_ms, status_ms,
                         (perf_counter() - admission_started) * 1000)
@@ -335,7 +332,7 @@ def create_dispatcher(
                 return
 
             # The durable queue row is also the slot and is committed before wakeup.
-            if activity_tracker is not None:
+            if scheduler is None and activity_tracker is not None:
                 activity_tracker.notify_queued()
         except QueueFull:
             await status_message.edit_text(await get_text(pool, "queue_full"))

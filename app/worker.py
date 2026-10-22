@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import hashlib
 from html import escape
 from pathlib import Path
 from time import perf_counter
@@ -24,6 +25,7 @@ from .media_cache import (
     store_cached_media,
 )
 from .models import DownloadJob
+from .media_transport import MediaTransport, media_client, transport_for
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
 from .streaming import StreamingInputFile
@@ -36,6 +38,7 @@ from .validation import validate_instagram_url
 logger = logging.getLogger(__name__)
 CHAT_ACTION_TIMEOUT_SECONDS = 3
 _status_tasks: dict[str, set[asyncio.Task]] = {}
+_UNSET_COVER = object()
 
 
 async def _status_text(pool: asyncpg.Pool, key: str, **format_args) -> str:
@@ -256,7 +259,7 @@ async def send_item(
     timeout = httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15)
     try:
         async with asyncio.timeout(settings.upload_timeout_seconds):
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            async with media_client(transport_for(downloader), timeout) as client:
                 for attempt in range(settings.retry_attempts + 1):
                     direct_file = StreamingInputFile(item, settings, client)
                     upload_started = perf_counter()
@@ -301,6 +304,8 @@ async def _send_file(
             duration=item.duration,
             request_timeout=request_timeout,
         )
+    elif item.media_type == "audio":
+        return await bot.send_audio(chat_id=chat_id, audio=input_file, caption=caption, request_timeout=request_timeout)
     elif item.media_type == "photo":
         return await bot.send_photo(chat_id=chat_id, photo=input_file, caption=caption, request_timeout=request_timeout)
     return await bot.send_document(chat_id=chat_id, document=input_file, caption=caption, request_timeout=request_timeout)
@@ -308,6 +313,8 @@ async def _send_file(
 
 async def send_audio_items(
     bot: Bot, pool: asyncpg.Pool, settings: Settings, job: DownloadJob, items: list[MediaItem],
+    *, transport: MediaTransport | None = None,
+    cover=_UNSET_COVER, cache_record: list[CachedTelegramMedia] | None = None,
 ) -> int:
     # Never send carousel photos or a video fallback in audio mode.
     videos = [item for item in items if item.media_type == "video" and item.has_audio is not False]
@@ -317,9 +324,11 @@ async def send_audio_items(
     directory = Path(settings.temp_dir) / str(job.job_id)
     timeout = httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15)
     # Fetch once, in parallel with download/extraction; repeated jobs use RAM.
-    cover_task = asyncio.create_task(bot_audio_cover(bot))
+    async def resolve_cover():
+        return await bot_audio_cover(bot) if cover is _UNSET_COVER else cover
+    cover_task = asyncio.create_task(resolve_cover())
     try:
-        return await _send_audio_with_cover(bot, pool, settings, job, videos, caption_base, directory, timeout, cover_task)
+        return await _send_audio_with_cover(bot, pool, settings, job, videos, caption_base, directory, timeout, cover_task, transport, cache_record)
     finally:
         cover_task.cancel()
         await asyncio.gather(cover_task, return_exceptions=True)
@@ -329,22 +338,32 @@ async def _send_audio_with_cover(
     bot: Bot, pool: asyncpg.Pool, settings: Settings, job: DownloadJob,
     videos: list[MediaItem], caption_base: str, directory: Path,
     timeout: httpx.Timeout, cover_task: asyncio.Task[bytes | None],
+    transport: MediaTransport | None = None,
+    cache_record: list[CachedTelegramMedia] | None = None,
 ) -> int:
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+    async with media_client(transport, timeout) as client:
         for index, item in enumerate(videos, 1):
             notify_status_text(bot, job, pool, "audio_processing", index=index, total=len(videos))
-            target = await prepare_audio(bot, client, item, settings, directory, index)
+            if transport is None:
+                target = await prepare_audio(bot, client, item, settings, directory, index)
+            else:
+                async with transport.audio_slots:
+                    target = await prepare_audio(bot, client, item, settings, directory, index)
             cover = await cover_task
             caption = f"{caption_base} • {index}/{len(videos)}" if len(videos) > 1 else caption_base
             try:
                 async with asyncio.timeout(settings.upload_timeout_seconds):
                     for attempt in range(settings.retry_attempts + 1):
                         try:
-                            await bot.send_audio(
+                            sent = await bot.send_audio(
                                 chat_id=job.chat_id, audio=FSInputFile(target, filename="@hubm_bot.mp3"), caption=caption,
                                 request_timeout=settings.upload_timeout_seconds,
                                 thumbnail=audio_thumbnail(cover),
                             )
+                            if len(videos) == 1 and cache_record is not None:
+                                cached = cached_media_from_message(sent, "audio")
+                                if cached is not None:
+                                    cache_record.append(cached)
                             break
                         except TelegramRetryAfter as error:
                             if attempt >= settings.retry_attempts:
@@ -422,6 +441,9 @@ async def process_job(
     item_count = 0
     cancelled = False
     cache_to_store: CachedTelegramMedia | None = None
+    cache_options = {}
+    audio_cover = None
+    cover_task = asyncio.create_task(bot_audio_cover(bot)) if job.audio_only else None
     job_started = perf_counter()
     lease_task = asyncio.create_task(_keep_job_alive(queue, job))
     try:
@@ -438,10 +460,15 @@ async def process_job(
         cache_hit = False
         cached: CachedTelegramMedia | None = None
         try:
-            cached = None if job.audio_only else await load_cached_media(
+            audio_cover = await cover_task if cover_task is not None else None
+            if job.audio_only:
+                digest = hashlib.sha256(audio_cover or b"").hexdigest()
+                cache_options = {"variant": f"audio:mp3-192k-v1:{digest}"}
+            cached = await load_cached_media(
                 pool,
                 job.source_url,
                 settings.telegram_file_cache_ttl_seconds,
+                **cache_options,
             )
         except Exception as cache_error:
             # The cache is an optimization. A migration/pool issue must not
@@ -461,7 +488,7 @@ async def process_job(
                 # sent and it is safe to invalidate then use the normal path.
                 logger.warning("telegram_file_cache_rejected job_id=%s", job.job_id)
                 try:
-                    await invalidate_cached_media(pool, job.source_url)
+                    await invalidate_cached_media(pool, job.source_url, **cache_options)
                 except Exception as cache_error:
                     logger.warning(
                         "telegram_file_cache_invalidate_failed job_id=%s error=%s",
@@ -484,8 +511,14 @@ async def process_job(
             partial = result.partial
 
             if job.audio_only:
-                item_count = await send_audio_items(bot, pool, settings, job, items)
+                audio_cache = []
+                item_count = await send_audio_items(
+                    bot, pool, settings, job, items, transport=transport_for(downloader),
+                    cover=audio_cover, cache_record=audio_cache,
+                )
                 media_type = "audio"
+                if not partial and audio_cache:
+                    cache_to_store = audio_cache[0]
             else:
                 sent_cache = await _send_items_with_heartbeat(
                     bot, pool, downloader, settings, job, items, total
@@ -514,6 +547,9 @@ async def process_job(
         await _stop_status_updates(job)
         await update_status(bot, job, f"❌ {message}")
     finally:
+        if cover_task is not None:
+            cover_task.cancel()
+            await asyncio.gather(cover_task, return_exceptions=True)
         lease_task.cancel()
         await asyncio.gather(lease_task, return_exceptions=True)
         await _stop_status_updates(job)
@@ -548,6 +584,7 @@ async def process_job(
                         job.source_url,
                         cache_to_store,
                         settings.telegram_file_cache_ttl_seconds,
+                        **cache_options,
                     )
                 )
             results = await asyncio.gather(*finalizers, return_exceptions=True)
@@ -598,13 +635,15 @@ async def worker_loop(
                 await activity_tracker.exit()
 
 
-async def stuck_job_recovery_loop(queue: DownloadQueue, settings: Settings) -> None:
+async def stuck_job_recovery_loop(queue: DownloadQueue, settings: Settings, notify=None) -> None:
     # Heartbeats distinguish slow living jobs from abandoned ones. Do not
     # re-upload uncertain deliveries automatically after a process crash.
     while True:
         await asyncio.sleep(30)
         try:
-            await queue.recover_stuck()
+            recovered = await queue.recover_stuck()
+            if recovered and notify is not None:
+                notify()
         except Exception:
             logger.exception("stuck_job_recovery_failed")
 

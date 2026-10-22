@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 class WorkerActivityTracker:
     """Local worker activity and wakeup hints; Postgres owns all job state.
 
-    Missing a wakeup only delays a poll. It can never lose a download.
+    A generation counter prevents losing a wakeup during a database claim.
     """
 
     def __init__(self, capacity: int | None = None, name: str = "worker") -> None:
@@ -19,9 +19,11 @@ class WorkerActivityTracker:
         self._name = name
         self._lock = asyncio.Lock()
         self._queued = asyncio.Event()
+        self.work_generation = 0
 
     def notify_queued(self) -> None:
         """Wake fixed worker tasks only after the job is durable in Postgres."""
+        self.work_generation += 1
         self._queued.set()
         if self.is_saturated:
             logger.info(
@@ -31,10 +33,15 @@ class WorkerActivityTracker:
                 self._capacity,
             )
 
-    async def wait_for_work(self, timeout: float) -> None:
+    async def wait_for_work(self, timeout: float | None, *, after_generation: int | None = None) -> None:
+        if after_generation is not None:
+            if self.work_generation != after_generation:
+                return
+            self._queued.clear()
         try:
             await asyncio.wait_for(self._queued.wait(), timeout=timeout)
-            self._queued.clear()
+            if after_generation is None:
+                self._queued.clear()
         except TimeoutError:
             pass
 

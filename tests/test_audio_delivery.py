@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
-from aiogram.exceptions import TelegramNetworkError
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
 from aiogram.methods import SendAudio
 from aiogram.types import FSInputFile
 
@@ -90,7 +90,7 @@ async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, mo
     pool = MagicMock()
     queue = MagicMock(touch=AsyncMock(), acknowledge=AsyncMock())
     downloader = MagicMock(resolve=AsyncMock(return_value=ResolveResult(items=[video()])), cleanup=AsyncMock())
-    cached = AsyncMock()
+    cached = AsyncMock(return_value=None)
     store = AsyncMock()
     history = AsyncMock()
     monkeypatch.setattr(worker, "load_cached_media", cached)
@@ -99,7 +99,8 @@ async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, mo
 
     await worker.process_job(bot, pool, queue, MagicMock(), downloader, settings, request)
 
-    cached.assert_not_awaited()
+    cached.assert_awaited_once()
+    assert cached.await_args.kwargs["variant"].startswith("audio:mp3-192k-v1:")
     store.assert_not_awaited()
     bot.send_audio.assert_awaited_once()
     assert isinstance(bot.send_audio.await_args.kwargs["audio"], FSInputFile)
@@ -110,6 +111,33 @@ async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, mo
     queue.acknowledge.assert_awaited_once_with(request)
     bot.delete_message.assert_awaited_once_with(chat_id=2, message_id=3)
     assert not list(Path(settings.temp_dir).rglob("*.mp3"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected_cache", [False, True])
+async def test_confirmed_single_audio_is_cached_and_rejected_id_is_replaced(delivery, monkeypatch, rejected_cache):
+    from app.media_cache import CachedTelegramMedia
+    bot, settings, request = delivery
+    sent = SimpleNamespace(audio=SimpleNamespace(file_id="confirmed-new-mp3"))
+    if rejected_cache:
+        bot.send_audio.side_effect = [TelegramBadRequest(method=SendAudio(chat_id=2, audio="old"), message="wrong file id"), sent]
+    else:
+        bot.send_audio.return_value = sent
+    monkeypatch.setattr(worker, "bot_audio_cover", AsyncMock(return_value=b"bot-avatar"))
+    monkeypatch.setattr(worker, "load_cached_media", AsyncMock(return_value=CachedTelegramMedia("old", "audio") if rejected_cache else None))
+    store, invalidate = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(worker, "store_cached_media", store)
+    monkeypatch.setattr(worker, "invalidate_cached_media", invalidate)
+    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
+    downloader = MagicMock(resolve=AsyncMock(return_value=ResolveResult(items=[video()])), cleanup=AsyncMock())
+    queue = MagicMock(touch=AsyncMock(), acknowledge=AsyncMock())
+    await worker.process_job(bot, MagicMock(), queue, MagicMock(), downloader, settings, request)
+    assert store.await_args.args[2] == CachedTelegramMedia("confirmed-new-mp3", "audio")
+    variant = store.await_args.kwargs["variant"]
+    assert variant.startswith("audio:mp3-192k-v1:")
+    assert invalidate.await_count == int(rejected_cache)
+    if rejected_cache:
+        assert invalidate.await_args.kwargs["variant"] == variant
 
 
 @pytest.mark.asyncio

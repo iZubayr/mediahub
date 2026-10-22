@@ -1,0 +1,33 @@
+"""Shared bounded network connections; separate slots for CPU/disk audio work."""
+
+import asyncio
+from contextlib import asynccontextmanager
+
+import httpx
+
+
+class MediaTransport:
+    def __init__(self, settings):
+        self.client = httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15),
+            limits=httpx.Limits(max_connections=24, max_keepalive_connections=20, keepalive_expiry=30),
+        )
+        self.audio_slots = asyncio.Semaphore(settings.audio_concurrency)
+
+    async def close(self):
+        await self.client.aclose()
+
+
+def transport_for(downloader) -> MediaTransport | None:
+    value = getattr(downloader, "transport", None)
+    return value if isinstance(value, MediaTransport) else None
+
+
+@asynccontextmanager
+async def media_client(transport: MediaTransport | None, timeout):
+    if transport is not None:
+        yield transport.client
+    else:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            yield client

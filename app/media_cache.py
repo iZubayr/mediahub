@@ -16,7 +16,7 @@ from .validation import ALLOWED_HOSTS, is_story_url
 
 
 _PUBLIC_MEDIA_PATH = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)/?")
-_MEDIA_TYPES = {"video", "photo", "document"}
+_MEDIA_TYPES = {"video", "photo", "document", "audio"}
 # Previous entries can reference videos sent before audio validation was added.
 _CACHE_KEY_NAMESPACE = "instagram:v2"
 
@@ -27,7 +27,7 @@ class CachedTelegramMedia:
     media_type: str
 
 
-def source_cache_key(source_url: str) -> str | None:
+def source_cache_key(source_url: str, *, variant: str = "media") -> str | None:
     """Hash the public shortcode so raw user URLs are not persisted.
 
     Query strings are deliberately ignored and stories are never eligible.
@@ -44,17 +44,17 @@ def source_cache_key(source_url: str) -> str | None:
     match = _PUBLIC_MEDIA_PATH.fullmatch(parsed.path)
     if match is None:
         return None
-    return hashlib.sha256(
-        f"{_CACHE_KEY_NAMESPACE}:{match.group(1)}".encode()
-    ).hexdigest()
+    namespace = _CACHE_KEY_NAMESPACE if variant == "media" else f"{_CACHE_KEY_NAMESPACE}:{variant}"
+    return hashlib.sha256(f"{namespace}:{match.group(1)}".encode()).hexdigest()
 
 
 async def load_cached_media(
     pool: asyncpg.Pool,
     source_url: str,
     max_age_seconds: int,
+    *, variant: str = "media",
 ) -> CachedTelegramMedia | None:
-    key = source_cache_key(source_url)
+    key = source_cache_key(source_url, variant=variant)
     if key is None or max_age_seconds <= 0:
         return None
     async with pool.acquire() as conn:
@@ -73,6 +73,8 @@ async def load_cached_media(
     file_id, media_type = row["file_id"], row["media_type"]
     if not isinstance(file_id, str) or not file_id or media_type not in _MEDIA_TYPES:
         return None
+    if (media_type == "audio") != variant.startswith("audio:"):
+        return None
     return CachedTelegramMedia(file_id=file_id, media_type=media_type)
 
 
@@ -81,15 +83,17 @@ async def store_cached_media(
     source_url: str,
     media: CachedTelegramMedia,
     retention_seconds: int,
+    *, variant: str = "media",
 ) -> bool:
     """Upsert one verified file_id and prune old entries in one round trip."""
-    key = source_cache_key(source_url)
+    key = source_cache_key(source_url, variant=variant)
     if (
         key is None
         or retention_seconds <= 0
         or media.media_type not in _MEDIA_TYPES
         or not isinstance(media.file_id, str)
         or not media.file_id
+        or ((media.media_type == "audio") != variant.startswith("audio:"))
     ):
         return False
     async with pool.acquire() as conn:
@@ -121,8 +125,8 @@ async def store_cached_media(
     return bool(stored)
 
 
-async def invalidate_cached_media(pool: asyncpg.Pool, source_url: str) -> None:
-    key = source_cache_key(source_url)
+async def invalidate_cached_media(pool: asyncpg.Pool, source_url: str, *, variant: str = "media") -> None:
+    key = source_cache_key(source_url, variant=variant)
     if key is None:
         return
     async with pool.acquire() as conn:
@@ -137,6 +141,8 @@ def cached_media_from_message(message: object, media_type: str) -> CachedTelegra
     telegram_file = None
     if media_type == "video":
         telegram_file = getattr(message, "video", None)
+    elif media_type == "audio":
+        telegram_file = getattr(message, "audio", None)
     elif media_type == "document":
         telegram_file = getattr(message, "document", None)
     elif media_type == "photo":

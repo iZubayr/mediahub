@@ -172,9 +172,10 @@ async def process_update(inbox: WebhookInbox, dispatcher: Dispatcher, bot: Bot, 
 async def inbox_worker(inbox: WebhookInbox, dispatcher: Dispatcher, bot: Bot):
     while True:
         try:
+            generation = inbox.activity.work_generation
             row = await inbox.claim()
             if row is None:
-                await inbox.activity.wait_for_work(inbox.settings.poll_interval_seconds)
+                await inbox.activity.wait_for_work(None, after_generation=generation)
             else:
                 await inbox.activity.enter()
                 try:

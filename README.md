@@ -96,6 +96,15 @@ ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
 Audio muqovasiga botning Telegram profil rasmi qo‘yiladi. Uning 320 px’dan
 katta bo‘lmagan JPEG nusxasi 10 daqiqa RAM’da saqlanadi va audio tayyorlash
 bilan parallel olinadi. Rasm olinmasa, audio yuborish davom etadi.
+Audio tayyorlash `AUDIO_CONCURRENCY=2` bilan cheklangan; bu oddiy video
+oqimlarini to‘xtatmaydi. Yuborilgan bitta MP3 Telegram `file_id` orqali qayta
+ishlatiladi; bot rasmi o‘zgarsa, eski muqovali audio keshi ishlatilmaydi.
+Task xatosi qolgan yuklashlarni to‘xtatmaydi. Xatolar yagona `ADMIN_IDS`
+hisobiga yoki `ERROR_NOTIFY_CHAT_ID` bilan belgilangan bitta oluvchiga
+yuboriladi. Takroriy ogohlantirishlar cheklanadi, token va manba URL yuborilmaydi.
+Ikkinchi bot process’i Linux lock orqali rad etiladi. Keskin uzilish bo‘lsa,
+keyingi startda ogohlantirish yuboriladi; yuborilishi noma’lum media avtomatik
+takrorlanmaydi.
 Media to‘liq yuborilgach, kiruvchi havolali xabar o‘chiriladi. Bir xabardagi
 barcha havolalar muvaffaqiyatli yuborilishi kerak; qisman yuborish, xato yoki
 qabul qilinmagan havola bo‘lsa, kiruvchi xabar saqlanadi. Guruhlarda botga
@@ -109,10 +118,11 @@ albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
-WORKER_CONCURRENCY=2
+WORKER_CONCURRENCY=10
+AUDIO_CONCURRENCY=2
 WEBHOOK_UPDATE_WORKERS=4
 DATABASE_POOL_MIN_SIZE=2
-# 0 = worker/ingress/maintenance sonidan avtomatik hisoblash (standartda 20).
+# 0 = avtomatik hisoblash; ko‘pi bilan 20 ulanish.
 DATABASE_POOL_MAX_SIZE=0
 INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS=30
 TELEGRAM_FILE_CACHE_TTL_SECONDS=86400
@@ -138,7 +148,11 @@ tekshiruvni bajaradi. AlwaysData yo‘riqnomasi: [deploy](DEPLOY_ALWAYSDATA.md).
 
 Har bir uzatish 64 KiB bo‘laklarda ishlaydi. Bu butun botning RAM sarfi
 emas: Python, extractor, TLS va tarmoq buferlari ham xotira ishlatadi.
-Bitta worker bir vaqtda ko‘pi bilan ikkita media uzatadi. `UPLOAD_TIMEOUT_SECONDS`
+10 tagacha so‘rov darhol boshlanadi; faqat ortiqcha so‘rovlar navbatda turadi.
+Bo‘sh media navbati va webhook inbox bazadan davriy o‘qilmaydi: yangi ish
+kelganda uyg‘onadi. Restartda ishlar yo‘qolmasligi uchun bitta atomar admission
+yozuvi saqlanadi. HTTP ulanishlari umumiy, chegaralangan pool’da qayta ishlatiladi.
+Bir so‘rov ichida ko‘pi bilan ikkita media uzatiladi. `UPLOAD_TIMEOUT_SECONDS`
 bitta media uchun oqim, Telegram so‘rovi va qayta urinish kutishlarini
 birga chegaralaydi. Faqat Telegram aniq flood-limit bilan rad etganda
 qayta uriniladi; natijasi noma’lum uzilishda avtomatik qayta yuborilmaydi.
@@ -149,7 +163,7 @@ faylni konvertatsiya qilmaydi. Telefonga mos kelmaydigan manbani ushbu
 rejim tuzata olmaydi. Yuqori sifatli alohida DASH video/ovoz oqimlari
 serverda birlashtirilmaydi; tayyor, to‘liq MP4 afzal ko‘riladi.
 Server logida `delivery=stream disk_cache=False transcode=False
-yt_dlp=2026.08.19 media_workers=2 update_workers=4 db_pool_min=2 db_pool_max=20`
+yt_dlp=2026.08.19 media_workers=10 update_workers=4 db_pool_min=2 db_pool_max=20`
 va media uchun `stream_upload_started` / `stream_upload_completed` chiqadi.
 
 Ovoz yo‘qolishidan himoya: Instagram CDN’dagi MP4 yuborilishidan oldin

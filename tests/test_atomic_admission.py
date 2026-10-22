@@ -212,6 +212,46 @@ async def test_postgres_metadata_failure_rolls_back_admission(admission_db):
     await admission_db.assert_consistent(0)
 
 
+@pytest.mark.asyncio
+async def test_postgres_ten_immediate_requests_do_not_enter_the_waiting_queue(admission_db):
+    queue = admission_db.queue(queue_limit=0)
+    jobs = [replace(make_job(user), source_message_id=123) for user in range(10)]
+    assert all(await asyncio.gather(*(queue.enqueue_with_slot(job, start_immediately=True) for job in jobs)))
+    async with admission_db.pool.acquire() as conn:
+        rows = await conn.fetch("SELECT status, claimed_at, source_message_id FROM mediahub_jobs")
+        assert len(rows) == 10
+        assert all(row['status'] == 'processing' and row['claimed_at'] is not None and row['source_message_id'] == 123 for row in rows)
+    assert await queue.claim() is None
+    with pytest.raises(QueueFull):
+        await queue.enqueue_with_slot(make_job(11))
+
+
+@pytest.mark.asyncio
+async def test_postgres_specific_claim_is_atomic_and_not_replayed(admission_db):
+    queue = admission_db.queue()
+    job = make_job()
+    assert await queue.enqueue_with_slot(job)
+    results = await asyncio.gather(*(queue.claim_job(job.job_id) for _ in range(4)))
+    assert sum(result is not None for result in results) == 1
+    assert await queue.claim_job(job.job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_postgres_audio_cache_migration_preserves_old_video_and_accepts_audio(admission_db):
+    from app.media_cache import CachedTelegramMedia, load_cached_media, store_cached_media
+    url = "https://instagram.com/p/fixture/"
+    video = CachedTelegramMedia("old-video-id", "video")
+    audio = CachedTelegramMedia("new-audio-id", "audio")
+    assert await store_cached_media(admission_db.pool, url, video, 86400)
+    async with admission_db.pool.acquire() as conn:
+        await conn.execute("ALTER TABLE mediahub_telegram_file_cache DROP CONSTRAINT mediahub_telegram_file_cache_media_type_check")
+        await conn.execute("ALTER TABLE mediahub_telegram_file_cache ADD CONSTRAINT mediahub_telegram_file_cache_media_type_check CHECK (media_type IN ('video','photo','document'))")
+        await conn.execute(SCHEMA)
+    assert await store_cached_media(admission_db.pool, url, audio, 86400, variant="audio:avatar")
+    assert await load_cached_media(admission_db.pool, url, 86400, variant="audio:avatar") == audio
+    assert await load_cached_media(admission_db.pool, url, 86400) == video
+
+
 def validated_test_dsn() -> str | None:
     dsn = os.environ.get("TEST_DATABASE_URL")
     if not dsn:

@@ -124,8 +124,9 @@ class ResolveResult:
 
 
 class InstagramDownloader:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, transport=None) -> None:
         self.settings = settings
+        self.transport = transport
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
         self._cookie_file = (
             configured_cookie_file.strip()

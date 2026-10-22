@@ -34,9 +34,17 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
 - Working directory: `mediahub`.
 - Environment: `.env`dagi ilova sozlamalari; `WEBHOOK_HOST=::` va
   `WEBHOOK_PORT=8101`. Boshqa Site/hisobda **panel ko‘rsatgan portni** ishlating.
-- `WORKER_CONCURRENCY=2`: ikki media so‘rovi parallel ishlaydi; uzun yuklash
-  boshqa foydalanuvchining yagona worker’ini egallab turmaydi. Yuklama ikkita
-  worker’dan oshsa, qolgan so‘rovlar navbatda turadi.
+- `WORKER_CONCURRENCY=10`: 10 tagacha media so‘rovi darhol parallel ishlaydi;
+  faqat band joylar sonidan oshgan so‘rovlar navbatda turadi. Bo‘sh navbat
+  bazadan takror-takror tekshirilmaydi. Restart xavfsizligi uchun har bir
+  so‘rov bitta atomar admission yozuvi bilan saqlanadi.
+- `AUDIO_CONCURRENCY=2`: CPU va disk ishlatadigan audio tayyorlash alohida
+  cheklanadi. Oddiy video oqimlari bu limitni kutmaydi.
+- Xatolar yagona `ADMIN_IDS` hisobiga yuboriladi. Bir nechta admin bo‘lsa,
+  `ERROR_NOTIFY_CHAT_ID` bilan bitta oluvchini belgilang. Xabarlar maxfiy
+  URL yoki tokenlarni o‘z ichiga olmaydi; takroriy xabarlar cheklangan.
+- `.runtime/`dagi process lock bir botning ikkinchi nusxasini to‘xtatadi.
+  Keskin uzilish keyingi startda aniqlanadi va egasiga bildiriladi.
 - HTTPS yoqilgan, HTTP keshi o‘chirilgan bo‘lsin. Webhook maxfiy kalitini
   saqlang va Telegram update’larini tashlab yubormang.
 

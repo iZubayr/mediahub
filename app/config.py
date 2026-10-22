@@ -35,7 +35,9 @@ class Settings(BaseSettings):
     webhook_max_body_bytes: int = Field(default=262144, ge=4096, le=1048576, alias="WEBHOOK_MAX_BODY_BYTES")
 
     max_queue_size: int = Field(default=500, alias="MAX_QUEUE_SIZE")
-    worker_concurrency: int = Field(default=2, ge=1, le=16, alias="WORKER_CONCURRENCY")
+    worker_concurrency: int = Field(default=10, ge=1, le=16, alias="WORKER_CONCURRENCY")
+    audio_concurrency: int = Field(default=2, ge=1, le=4, alias="AUDIO_CONCURRENCY")
+    error_notify_chat_id: int | None = Field(default=None, alias="ERROR_NOTIFY_CHAT_ID")
     # Zero derives the pool ceiling from every source of concurrent database
     # work. Set a positive value only when the database plan imposes a lower
     # hard client limit; too small a value moves the queue inside asyncpg.
@@ -115,28 +117,36 @@ class Settings(BaseSettings):
         }
 
     @property
+    def error_notification_recipient(self) -> int | None:
+        if self.error_notify_chat_id is not None:
+            return self.error_notify_chat_id
+        admins = self.admin_id_set
+        return next(iter(admins)) if len(admins) == 1 else None
+
+    @property
     def max_media_size_bytes(self) -> int:
         return self.max_media_size_mb * 1024 * 1024
 
     @property
     def effective_database_pool_max_size(self) -> int:
-        """Connections needed without hiding runnable work inside asyncpg.
+        """Bound short DB operations without one connection per transfer.
 
         A media worker can briefly finalize three independent DB operations
         in parallel. An update worker runs two rate-limit operations in
         parallel on the legacy/admin paths. Webhook ingress has its own
         Telegram connections, while three maintenance loops plus /health
-        account for the final four slots.
+        account for the final four slots. Automatic sizing is capped at 20:
+        media streaming holds no connection and must not create 44 sessions.
         """
         if self.database_pool_max_size:
             return self.database_pool_max_size
-        return max(
+        return min(20, max(
             8,
             self.worker_concurrency * 3
             + self.webhook_update_workers * 2
             + self.webhook_max_connections
             + 4,
-        )
+        ))
 
     @property
     def effective_database_pool_min_size(self) -> int:
