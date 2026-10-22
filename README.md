@@ -109,7 +109,10 @@ Inline’ni yoqish uchun BotFather’da `/setinline` → bot username’i →
 `Instagram havolasini yuboring` placeholder’ini yuboring. Webhook ro‘yxatiga
 `inline_query` update’i avtomatik qo‘shiladi. Majburiy obuna va rate limitlar
 inline so‘rovlarda ham tekshiriladi. Faqat public media ishlatiladi;
-egasining Instagram cookie sessiyasi inline’da ishlatilmaydi.
+post ochiqligi avval cookiesiz tekshiriladi. Instagram anonim so‘rovga faqat
+ovozsiz nusxa bersa, shu public postning avval tekshirilgan Telegram fayli
+yoki odatiy yuklash yo‘lidagi ovozli nusxasi ishlatiladi. Login talab qilingan
+yoki private post bu yo‘lga o‘tmaydi.
 
 Tayyor Telegram fayli publicligi tekshirilgach qayta ishlatiladi. Yangi media
 qisqa muddatli imzolangan URL orqali serverdan oqimda uzatiladi; diskka
@@ -121,6 +124,8 @@ navbatini kutmaydi. Bir foydalanuvchining bir havolani 60 soniya ichida
 qayta tekshirishi limitdan bir marta sarflaydi. Video preview’i Instagram
 muqovasidan olinadi; JPEG muqovalar RAM’da jami 4 MB gacha saqlanadi.
 Natijani bosib yuborish yoki klaviatura bilan tanlash Telegram ilovasiga bog‘liq.
+Aniq public story keshda bo‘lsa, provider’ga qayta so‘rov berilmaydi;
+botning shaxsiy chati va inline bir public story metadata keshini ishlatadi.
 Tashqi pullik API kerak emas; server trafik va CPU limitlari saqlanadi.
 
 Oddiy media stream rejimida ishlaydi, tizim FFmpeg/ffprobe vositalari kerak emas.

@@ -9,6 +9,7 @@ import hmac
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 import secrets
 from time import monotonic, time
@@ -24,10 +25,11 @@ from starlette.background import BackgroundTask
 
 from .config import Settings
 from .downloader import InstagramDownloader, MediaItem
+from .errors import AudioUnavailable
 from .media_cache import load_cached_media
 from .limits import RateLimiter
 from .streaming import StreamingInputFile
-from .validation import extract_urls, is_story_url, validate_instagram_url
+from .validation import STORY_PATH, extract_urls, is_story_url, validate_instagram_url
 
 logger = logging.getLogger(__name__)
 MAX_ENTRIES = 256
@@ -62,11 +64,18 @@ class Ticket:
 
 
 class InlineService:
-    def __init__(self, settings: Settings, pool, transport=None):
+    def __init__(self, settings: Settings, pool, transport=None, *, downloader=None):
         self.settings, self.pool, self.transport = settings, pool, transport
         # Sharing a logged-in downloader could expose owner-only media inline.
         public = settings.model_copy(update={'instagram_cookies_file': ''})
         self.downloader = InstagramDownloader(public, transport=transport)
+        # This provider never uses Instagram cookies, even on the regular
+        # downloader. Share its public metadata cache instead of re-querying
+        # the provider when switching between private and group chats.
+        self._shared_stories = isinstance(downloader, InstagramDownloader) and downloader.public_stories is not None
+        if self._shared_stories:
+            self.downloader.public_stories = downloader.public_stories
+        self.audio_downloader = downloader if isinstance(downloader, InstagramDownloader) else None
         self.limiter = RateLimiter(pool, settings)
         self.inflight = {}
         self.tickets: OrderedDict[str, Ticket] = OrderedDict()
@@ -77,6 +86,7 @@ class InlineService:
         self.admissions = OrderedDict()
         self.admission_tasks = set()
         self.previews = OrderedDict()
+        self.audio_proofs = OrderedDict()
         self.preview_bytes = 0
         self.preview_slots = asyncio.Semaphore(2)
         self._signing_key = hmac.digest(settings.telegram_bot_token.encode(), b'mediahub:inline:relay:v1', 'sha256')
@@ -265,13 +275,19 @@ class InlineService:
             logger.info('inline_preview_unavailable error=%s', type(error).__name__)
             return None
 
-    async def resolve(self, source_url: str):
+    async def resolve(self, source_url: str, *, public_audio=False):
         key = self.downloader._resolve_cache_key(source_url)
+        downloader = self.downloader
+        if public_audio:
+            if self.audio_downloader is None or self.audio_proofs.get(key, 0) <= monotonic():
+                raise ValueError('Public metadata proof is required for audio recovery')
+            downloader = self.audio_downloader
+            key = 'public-audio:'+key
         task = self.inflight.get(key)
         if task is None:
             if len(self.inflight) >= MAX_LOOKUPS:
                 raise TimeoutError
-            task = asyncio.create_task(self.downloader.resolve(source_url, allow_story_session=False))
+            task = asyncio.create_task(downloader.resolve(source_url, allow_story_session=False))
             self.inflight[key] = task
 
             def finished(done):
@@ -285,10 +301,78 @@ class InlineService:
         # Another query for this URL can join it without another extraction.
         return await asyncio.shield(task)
 
+    @staticmethod
+    def result_id(source_url, index, media_type):
+        return hashlib.sha256(f'{InstagramDownloader._resolve_cache_key(source_url)}:{index}:{media_type}'.encode()).hexdigest()[:32]
+
+    @staticmethod
+    def cached_result(cached, source_url, index, caption, title):
+        common = {'id': InlineService.result_id(source_url, index, cached.media_type), 'caption': caption, 'parse_mode': 'HTML'}
+        if cached.media_type == 'video':
+            return InlineQueryResultCachedVideo(video_file_id=cached.file_id, title=title, **common)
+        if cached.media_type == 'photo':
+            return InlineQueryResultCachedPhoto(photo_file_id=cached.file_id, title=title, **common)
+        return None
+
+    async def read_cache(self, source_url, story):
+        from .worker import _story_cache_options
+        ttl = min(self.settings.story_cache_ttl_seconds, self.settings.telegram_file_cache_ttl_seconds) if story else self.settings.telegram_file_cache_ttl_seconds
+        options = _story_cache_options(self.settings) if story else {}
+        try:
+            async with asyncio.timeout(1):
+                return await load_cached_media(self.pool, source_url, ttl, **options)
+        except Exception as error:
+            logger.warning('inline_cache_read_failed error=%s', type(error).__name__)
+            return None
+
     async def results(self, source_url: str):
-        from .worker import build_caption, _story_cache_options
+        from .worker import build_caption
         story = is_story_url(source_url)
-        result = await self.resolve(source_url)
+        story_match = STORY_PATH.fullmatch(urlparse(source_url).path) if story else None
+        # Exact public story file_ids were already anonymously resolved and
+        # carry both their actual expiry and the short public scope TTL. A
+        # second provider request can fail even while "Botda yuklash" works.
+        # Never apply this shortcut to a session scope or a changing profile.
+        checked_public_story = bool(story_match and story_match.group(2) and self.settings.public_stories_enabled)
+        if checked_public_story:
+            cached = await self.read_cache(source_url, True)
+            if cached is not None and cached.media_type in {'photo', 'video'}:
+                caption = await build_caption(self.pool, source_url)
+                title = f'Instagram {"video" if cached.media_type == "video" else "rasm"}'
+                logger.info('inline_public_story_cache_hit')
+                return [self.cached_result(cached, source_url, 1, caption, title)]
+        key = self.downloader._resolve_cache_key(source_url)
+        public_audio = self.audio_proofs.get(key, 0) > monotonic()
+        if public_audio:
+            cached = await self.read_cache(source_url, story)
+            if cached is not None and cached.media_type == 'video':
+                caption = await build_caption(self.pool, source_url)
+                return [self.cached_result(cached, source_url, 1, caption, 'Instagram video')]
+        try:
+            result = await self.resolve(source_url, public_audio=public_audio and self.audio_downloader is not None)
+        except AudioUnavailable:
+            # The cookie-less downloader already resolved this public post's
+            # metadata. Rejecting its muted rendition must not hide a known
+            # good, previously audio-checked Telegram video of the same post.
+            cached = await self.read_cache(source_url, story) if not checked_public_story else None
+            # Keep this public-metadata proof as briefly as ordinary resolved
+            # metadata. Cache hits never extend the proof's original lifetime.
+            ttl = max(0, min(30, self.downloader._resolve_cache_ttl))
+            if not public_audio:
+                self.audio_proofs[key] = monotonic()+ttl
+                self.audio_proofs.move_to_end(key)
+                while len(self.audio_proofs) > MAX_ENTRIES:
+                    self.audio_proofs.popitem(last=False)
+            if cached is not None and cached.media_type == 'video':
+                caption = await build_caption(self.pool, source_url)
+                logger.info('inline_cached_audio_recovered')
+                return [self.cached_result(cached, source_url, 1, caption, 'Instagram video')]
+            if self.audio_downloader is None:
+                raise
+            # Same public URL, same audio checks as ordinary downloads. Only
+            # this typed public-metadata success may use the regular resolver;
+            # login/private failures never reach this path.
+            result = await self.resolve(source_url, public_audio=True)
         if result.partial:
             return []
         caption = await build_caption(self.pool, source_url)
@@ -302,23 +386,15 @@ class InlineService:
             # Posts are checked anonymously above before their existing file_id
             # can be shared. Never read an owner's session-scoped story cache.
             if cache_source and (story or len(result.items) == 1):
-                ttl = min(self.settings.story_cache_ttl_seconds, self.settings.telegram_file_cache_ttl_seconds) if story else self.settings.telegram_file_cache_ttl_seconds
-                options = _story_cache_options(self.settings) if story else {}
-                try:
-                    async with asyncio.timeout(1):
-                        cached = await load_cached_media(self.pool, cache_source, ttl, **options)
-                except Exception as error:
-                    logger.warning('inline_cache_read_failed error=%s', type(error).__name__)
+                if not (checked_public_story and self.downloader._resolve_cache_key(cache_source) == self.downloader._resolve_cache_key(source_url)):
+                    cached = await self.read_cache(cache_source, story)
             title = f'Instagram {"video" if item.media_type == "video" else "rasm"}'
             if len(result.items) > 1:
                 title += f' • {index}/{len(result.items)}'
-            identity = hashlib.sha256(f'{self.downloader._resolve_cache_key(source_url)}:{index}:{item.media_type}'.encode()).hexdigest()[:32]
+            identity = self.result_id(source_url, index, item.media_type)
             common = {'id': identity, 'caption': caption, 'parse_mode': 'HTML'}
             if cached is not None and cached.media_type == item.media_type:
-                if cached.media_type == 'video':
-                    results.append(InlineQueryResultCachedVideo(video_file_id=cached.file_id, title=title, **common))
-                else:
-                    results.append(InlineQueryResultCachedPhoto(photo_file_id=cached.file_id, title=title, **common))
+                results.append(self.cached_result(cached, source_url, index, caption, title))
                 continue
             if not base or not public_media_url(item.url):
                 continue
@@ -342,6 +418,8 @@ class InlineService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._shared_stories:
+            self.downloader.public_stories = None  # Its original downloader owns shutdown.
         await self.downloader.close()
         self.inflight.clear()
         self.tickets.clear()
@@ -351,6 +429,7 @@ class InlineService:
         self.admissions.clear()
         self.admission_tasks.clear()
         self.previews.clear()
+        self.audio_proofs.clear()
         self.preview_bytes = 0
 
 
@@ -381,14 +460,15 @@ def create_inline_router(service: InlineService) -> Router:
         except Exception as error:
             if isinstance(error, TimeoutError):
                 text = 'Hali tayyorlanmoqda — botda yuklash'
-            logger.info('inline_lookup_unavailable error=%s', type(error).__name__)
+            logger.info('inline_lookup_unavailable error=%s chat_type=%s', type(error).__name__, query.chat_type)
         try:
             await query.answer(results, cache_time=0, is_personal=True,
                 button=InlineQueryResultsButton(text=text, start_parameter=parameter), request_timeout=3)
-            logger.info('inline_answered results=%s elapsed_ms=%.0f', len(results), (monotonic()-started)*1000)
+            logger.info('inline_answered results=%s elapsed_ms=%.0f chat_type=%s', len(results), (monotonic()-started)*1000, query.chat_type)
         except TelegramAPIError as error:
             # Queries can expire while the user is typing or changing chats.
-            logger.info('inline_answer_unavailable error=%s', type(error).__name__)
+            reason = re.sub(r'https?://[^\s<>]+', '[url hidden]', error.message)[:180]
+            logger.info('inline_answer_unavailable error=%s chat_type=%s reason=%r', type(error).__name__, query.chat_type, reason)
 
     return router
 

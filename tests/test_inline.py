@@ -14,7 +14,8 @@ import pytest_asyncio
 from app import inline
 from app.bot import create_dispatcher
 from app.config import Settings
-from app.downloader import MediaItem, ResolveResult
+from app.downloader import InstagramDownloader, MediaItem, ResolveResult
+from app.errors import AudioUnavailable, AuthenticationRequired, PrivateMedia, UnsupportedMedia
 from app.media_cache import CachedTelegramMedia
 from app.media_transport import MediaTransport
 
@@ -501,3 +502,151 @@ async def test_story_ticket_near_expiry_is_renewed_and_result_ids_follow_media(s
     again = (await service.results(URL+'?igsh=tracking'))[0]
     other = (await service.results(URL.replace('InlineTest','Other')))[0]
     assert first.id == again.id and first.id != other.id
+
+
+@pytest.mark.asyncio
+async def test_group_inline_uses_known_audible_file_when_anonymous_rendition_has_no_audio(service):
+    from aiogram import Dispatcher
+    events = []
+
+    async def muted_public(*args, **kwargs):
+        events.append('public-metadata-resolved-audio-unavailable')
+        raise AudioUnavailable('No audible public rendition')
+
+    async def cache(*args, **kwargs):
+        events.append('audio-checked-file-cache')
+        return CachedTelegramMedia('known-audible-video', 'video')
+
+    service.downloader.resolve.side_effect = muted_public
+    inline.load_cached_media.side_effect = cache
+    dispatcher = Dispatcher()
+    dispatcher.include_router(inline.create_inline_router(service))
+    bot = Bot('123456:'+'a'*35, session=AsyncMock(return_value=True))
+    query = InlineQuery(id='group-query', from_user=User(id=123,is_bot=False,first_name='Test'),
+        query=URL, offset='', chat_type='supergroup')
+    await dispatcher.feed_update(bot, Update(update_id=1, inline_query=query))
+    answer = bot.session.await_args.args[1]
+    assert answer.results[0].video_file_id == 'known-audible-video'
+    assert events == ['public-metadata-resolved-audio-unavailable','audio-checked-file-cache']
+    assert not service.tickets  # Telegram sends its known file directly.
+    assert (await service.results(URL))[0].video_file_id == 'known-audible-video'
+    service.downloader.resolve.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cached_audio_public_proof_is_short_and_never_renewed_by_cache_hits(service, monkeypatch):
+    service.downloader.resolve.side_effect = AudioUnavailable('No audio')
+    inline.load_cached_media.return_value = CachedTelegramMedia('audible-video', 'video')
+    clock = [100.0]
+    monkeypatch.setattr(inline, 'monotonic', lambda: clock[0])
+    await service.results(URL)
+    key = service.downloader._resolve_cache_key(URL)
+    expiry = service.audio_proofs[key]
+    clock[0] += 20
+    await service.results(URL)
+    assert service.audio_proofs[key] == expiry
+    assert service.downloader.resolve.await_count == 1
+    clock[0] += 11
+    await service.results(URL)
+    assert service.downloader.resolve.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cached', [None, CachedTelegramMedia('unrelated-photo', 'photo')])
+async def test_muted_rendition_cannot_be_shared_without_known_audible_video(service, cached):
+    service.downloader.resolve.side_effect = AudioUnavailable('No audio')
+    inline.load_cached_media.return_value = cached
+    with pytest.raises(AudioUnavailable):
+        await service.results(URL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', [AuthenticationRequired('Login'), PrivateMedia('Private'), UnsupportedMedia('Provider failed')])
+async def test_only_audio_failure_can_reuse_unscoped_post_cache(service, error):
+    service.downloader.resolve.side_effect = error
+    inline.load_cached_media.return_value = CachedTelegramMedia('owner-only-video', 'video')
+    with pytest.raises(type(error)):
+        await service.results(URL)
+    inline.load_cached_media.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exact_public_story_file_cache_works_during_provider_failure(service):
+    service.downloader.resolve.side_effect = UnsupportedMedia('Provider temporarily unavailable')
+    inline.load_cached_media.return_value = CachedTelegramMedia('public-story-video', 'video', expires_at=time()+10)
+    results = await service.results('https://instagram.com/stories/person/123/')
+    assert results[0].video_file_id == 'public-story-video'
+    assert inline.load_cached_media.await_args.kwargs['story_scope'].startswith('public:')
+    assert inline.load_cached_media.await_args.args[2] == 30
+    service.downloader.resolve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_profile_story_link_still_refreshes_its_current_list(service):
+    service.downloader.resolve.side_effect = UnsupportedMedia('Provider unavailable')
+    inline.load_cached_media.return_value = CachedTelegramMedia('stale-story', 'video')
+    with pytest.raises(UnsupportedMedia):
+        await service.results('https://instagram.com/stories/person/')
+    inline.load_cached_media.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_switching_from_private_to_inline_shares_public_story_metadata_only(service):
+    normal = InstagramDownloader(service.settings, transport=service.transport)
+    normal._cookie_file = 'owner-session-must-not-be-copied'
+    profile = {
+        'user_info':{'username':'person','is_private':False},
+        'stories':[{'id':'123','media_type':'image','source':'https://cdn.storysaver.org/photo.jpg',
+                    'taken_at_raw':str(int(time()))}],
+    }
+    await service.transport.client.aclose()
+    service.transport.client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200,json=profile)))
+    normal.public_stories._profile = AsyncMock(wraps=normal.public_stories._profile)
+    candidate = inline.InlineService(service.settings, service.pool, service.transport, downloader=normal)
+    url = 'https://instagram.com/stories/person/123/'
+    try:
+        await normal.resolve(url)
+        results = await candidate.results(url)
+        assert results[0].type == 'photo'
+        assert candidate.downloader._cookie_file == ''
+        assert candidate.downloader.public_stories is normal.public_stories
+        await candidate.close()
+        assert (await normal.resolve(url)).items[0].media_type == 'photo'
+        assert normal.public_stories._profile.await_count == 1
+    finally:
+        await candidate.close()
+        await normal.close()
+
+
+@pytest.mark.asyncio
+async def test_fresh_public_video_can_recover_audible_rendition_using_regular_download_path(service):
+    normal = InstagramDownloader(service.settings, transport=service.transport)
+    normal.resolve = AsyncMock(return_value=ResolveResult([item()]))
+    service.audio_downloader = normal
+    service.downloader.resolve.side_effect = AudioUnavailable('Public metadata available, muted rendition')
+    try:
+        results = await service.results(URL)
+        assert results[0].video_url.endswith('/video.mp4')
+        assert service.downloader._cookie_file == ''
+        normal.resolve.assert_awaited_once_with(URL, allow_story_session=False)
+    finally:
+        await normal.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error', [PrivateMedia('Private'), AuthenticationRequired('Login required'), UnsupportedMedia('Unknown failure')])
+async def test_regular_audio_path_cannot_bypass_failed_public_validation(service, error):
+    normal = InstagramDownloader(service.settings, transport=service.transport)
+    normal.resolve = AsyncMock(return_value=ResolveResult([item()]))
+    service.audio_downloader = normal
+    service.downloader.resolve.side_effect = error
+    try:
+        with pytest.raises(type(error)):
+            await service.results(URL)
+        normal.resolve.assert_not_awaited()
+        assert not service.audio_proofs
+        with pytest.raises(ValueError, match='Public metadata proof'):
+            await service.resolve(URL, public_audio=True)
+        normal.resolve.assert_not_awaited()
+    finally:
+        await normal.close()

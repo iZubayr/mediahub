@@ -10,6 +10,10 @@ class UnsupportedMedia(MediaHubError):
     pass
 
 
+class AudioUnavailable(UnsupportedMedia):
+    """Metadata resolved, but Instagram exposed no usable audible rendition."""
+
+
 class MediaNotFound(MediaHubError):
     pass
 

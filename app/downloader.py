@@ -19,6 +19,7 @@ from yt_dlp.utils import DownloadError
 
 from .config import Settings
 from .errors import (
+    AudioUnavailable,
     AuthenticationRequired,
     MediaNotFound,
     MediaTooLarge,
@@ -359,7 +360,7 @@ class InstagramDownloader:
                 else:
                     # Do not report a successful download of an incomplete
                     # rendition. This also keeps muted results out of both caches.
-                    raise UnsupportedMedia(
+                    raise AudioUnavailable(
                         "Instagram bu videoning ovozli nusxasini bermadi. "
                         "Ovozsiz fayl yuborilmadi; birozdan keyin havolani qayta yuboring."
                     )

@@ -599,3 +599,27 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
 - GitHub Actions va production relay tekshiruvi deploydan keyin alohida
   hisobotga yoziladi; Telegram client’dagi haqiqiy inline tanlash bu mahalliy
   testlarning o‘zi bilan tasdiqlanmaydi.
+
+## Guruh inline natijasining yo‘qolishi (2026-10-22)
+
+- Server logida 6 ta yangi inline `UnsupportedMedia` va bo‘sh natijalar
+  kuzatildi. Egasining oxirgi muvaffaqiyatli yuklangan havolasi bilan anonim
+  inline yo‘li qayta sinalganda, 4380.92 ms’da «Instagram bu videoning ovozli
+  nusxasini bermadi» xatosi takrorlandi. Ovoz tekshiruvi tayyor Telegram fayli
+  keshidan oldin to‘xtayotgan edi. Xom havola va file_id hisobotga chiqarilmadi.
+- `AudioUnavailable` alohida `UnsupportedMedia` turi qilindi. Faqat anonim
+  public metadata muvaffaqiyatidan keyingi shu xato uchun avvalgi ovozli
+  Telegram videosi qayta ishlatiladi. Kesh bo‘lmasa, faqat tasdiqlangan shu
+  public URL odatiy ovoz tekshiriladigan resolver’da tiklanadi. Private/login
+  xatolari bu yo‘lga kirmaydi; yangi ovozsiz fayl yuborilmaydi.
+- Public metadata dalili eng ko‘pi 30 s, chegaralangan RAM’da saqlanadi;
+  takroriy kesh hit’i uning muddatini uzaytirmaydi. Tiklash ham 2 ta inline
+  aniqlash chegarasiga kiradi. Oddiy downloader’ni uning egasi yopadi.
+- Aniq public story uchun muddati tekshirilgan `public:` file_id keshi avval
+  o‘qiladi; username story ro‘yxati yangidan aniqlanadi. Session scope keshiga
+  o‘tilmaydi. Oddiy va inline yo‘l bitta anonim public story provider keshini
+  ishlatadi; Instagram cookie konteyneri ulashilmaydi.
+- Inline logiga chat turi va URL yashirilgan Telegram xato sababi qo‘shildi.
+- Mahalliy to‘liq suite: **798 passed, 38 skipped**, 119.21 s. Keyingi public
+  audio tiklash yo‘li va chegaralari alohida regression testlar bilan qoplandi.
+  CI va jonli guruhga mos inline API tekshiruvi alohida deploy hisobotiga yoziladi.

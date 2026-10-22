@@ -100,7 +100,8 @@ def create_dispatcher(
     dispatcher.message.middleware(ForceSubscribeMiddleware(settings, pool))
     dispatcher.callback_query.middleware(ForceSubscribeMiddleware(settings, pool))
     dispatcher.inline_query.middleware(ForceSubscribeMiddleware(settings, pool))
-    inline_service = InlineService(settings, pool, getattr(downloader, "transport", None) if isinstance(downloader, InstagramDownloader) else None)
+    inline_service = InlineService(settings, pool, getattr(downloader, "transport", None) if isinstance(downloader, InstagramDownloader) else None,
+        downloader=downloader)
     dispatcher["inline_service"] = inline_service
     dispatcher.include_router(create_inline_router(inline_service))
 
