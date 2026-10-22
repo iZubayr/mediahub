@@ -54,7 +54,7 @@ async def test_help_shows_admin_overridden_limits_not_env_defaults(monkeypatch) 
     class FakePool:
         pass
 
-    monkeypatch.setattr("app.bot.get_text", _fake_get_text)
+    monkeypatch.setattr("app.texts._cached_values", AsyncMock(return_value={}))
     monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
     monkeypatch.setattr("app.bot.upsert_user", AsyncMock(return_value=None))
 
@@ -84,7 +84,7 @@ async def test_help_shows_admin_overridden_limits_not_env_defaults(monkeypatch) 
 @pytest.mark.asyncio
 async def test_help_describes_public_stories_only_when_enabled(monkeypatch):
     settings = _settings(monkeypatch, STORY_ANONYMOUS_PROVIDER="storysaver")
-    monkeypatch.setattr("app.bot.get_text", _fake_get_text)
+    monkeypatch.setattr("app.texts._cached_values", AsyncMock(return_value={}))
     monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
     monkeypatch.setattr("app.bot.upsert_user", AsyncMock())
     monkeypatch.setattr("app.bot.get_int", AsyncMock(return_value=10))

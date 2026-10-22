@@ -342,7 +342,7 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
             key = action.split(":", 1)[1]
             caption_link_enabled = await get_bool(pool, "caption_link_enabled", True)
             await callback.message.edit_text(
-                await _text_detail_text(pool, key),
+                await _text_detail_text(pool, key, settings),
                 reply_markup=_text_detail_markup(key, caption_link_enabled),
             )
 
@@ -350,19 +350,25 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
             key = action.split(":", 1)[1]
             _pending[admin_id] = (PendingAction.EDIT_TEXT, key)
             text_def = TEXT_DEFS_BY_KEY[key]
+            current = await get_text(pool, key, include_public_story_help=settings.public_stories_enabled)
+            prompt = (f"«{text_def.label}» uchun yangi matn yuboring.\n{text_def.help}\n\n"
+                f"Joriy matn:\n<pre>{escape(current)}</pre>\n\nBekor qilish uchun /cancel.")
             await callback.message.edit_text(
-                f"«{text_def.label}» uchun yangi matn yuboring.\n"
-                f"{text_def.help}\n\n"
-                "Bekor qilish uchun /cancel.",
+                prompt if len(prompt) <= 4096 else (
+                    f"«{text_def.label}» uchun yangi matn yuboring.\n{text_def.help}\n\n"
+                    "Joriy matn pastdagi xabarlarda. Bekor qilish uchun /cancel."),
                 reply_markup=_back_markup(f"admin:edittext:{key}"),
             )
+            if len(prompt) > 4096:
+                for offset in range(0, len(current), 4000):
+                    await callback.message.answer(current[offset:offset + 4000], parse_mode=None)
 
         elif action.startswith("resettext:"):
             key = action.split(":", 1)[1]
             await reset_text(pool, key)
             caption_link_enabled = await get_bool(pool, "caption_link_enabled", True)
             await callback.message.edit_text(
-                await _text_detail_text(pool, key),
+                await _text_detail_text(pool, key, settings),
                 reply_markup=_text_detail_markup(key, caption_link_enabled),
             )
 
@@ -500,7 +506,7 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
 
         elif action is PendingAction.EDIT_TEXT and extra is not None:
             await set_text(pool, extra, message.text, updated_by=admin_id)
-            await message.answer(f"✅ Yangilandi.\n\n{await _text_detail_text(pool, extra)}")
+            await message.answer(f"✅ Yangilandi.\n\n{await _text_detail_text(pool, extra, settings)}")
 
         elif action is PendingAction.EDIT_LIMIT and extra is not None:
             limit_def = RATE_LIMIT_DEFS_BY_KEY[extra]
@@ -559,11 +565,12 @@ async def _channels_text(channels: list) -> str:
     return "Majburiy obuna kanallari:\n\n" + "\n".join(lines)
 
 
-async def _text_detail_text(pool: asyncpg.Pool, key: str) -> str:
+async def _text_detail_text(pool: asyncpg.Pool, key: str, settings: Settings | None = None) -> str:
     from .texts import TEXT_DEFS_BY_KEY, get_customized_keys
 
     text_def = TEXT_DEFS_BY_KEY[key]
-    current = await get_text(pool, key)
+    current = await get_text(pool, key,
+        include_public_story_help=bool(settings is not None and settings.public_stories_enabled))
     customized = key in await get_customized_keys(pool)
     status = "✏️ tahrirlangan" if customized else "standart"
     text = f"«{text_def.label}» ({status}):\n\n{escape(current)}"

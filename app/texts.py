@@ -20,6 +20,10 @@ class TextDef:
 # deploys; editing a DEFAULT here only changes what's shown to admins who
 # have never customized that key — anyone who already edited it via the
 # panel keeps their own text (see get_text: DB row always wins over default).
+PUBLIC_STORY_HELP_DEFAULT = "Public akkauntning story havolasini ham yuborishingiz mumkin. Instagram akkauntingizni ulash shart emas."
+HELP_TEMPLATE_VERSION_KEY = "_help_template_v2"
+
+
 TEXT_DEFS: list[TextDef] = [
     TextDef(
         key="start",
@@ -45,12 +49,6 @@ TEXT_DEFS: list[TextDef] = [
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
         ),
         help="/help buyrug‘iga javob. {requests_per_minute} va {daily_download_limit} avtomatik almashtiriladi.",
-    ),
-    TextDef(
-        key="public_story_help",
-        label="Public story yordami",
-        default="Public akkauntning story havolasini ham yuborishingiz mumkin. Instagram akkauntingizni ulash shart emas.",
-        help="Akkauntsiz public story funksiyasi yoqilganda /help oxiriga qo‘shiladi.",
     ),
     TextDef(
         key="audio_started",
@@ -277,13 +275,20 @@ async def _cached_values(pool: asyncpg.Pool) -> dict[str, str]:
             return state.values
 
 
-async def get_text(pool: asyncpg.Pool, key: str, **format_args: object) -> str:
+async def get_text(pool: asyncpg.Pool, key: str, *, include_public_story_help: bool = False,
+                   **format_args: object) -> str:
     """Returns the admin-customized text for `key` if one was saved,
     otherwise the built-in default. Unknown keys return the key itself
     (visibly wrong rather than silently empty, to make mistakes obvious)."""
     values = await _cached_values(pool)
     text_def = TEXT_DEFS_BY_KEY.get(key)
     template = values.get(key) or (text_def.default if text_def else key)
+    if key == "help" and include_public_story_help and HELP_TEMPLATE_VERSION_KEY not in values:
+        # Show the complete legacy/default help in both chat and editor.
+        # The first save replaces that complete template atomically, so edits
+        # may change or remove the story sentence without a hidden append.
+        story_help = values.get("public_story_help") or PUBLIC_STORY_HELP_DEFAULT
+        template += "\n\n" + story_help
     if format_args:
         try:
             return template.format(**format_args)
@@ -295,13 +300,17 @@ async def get_text(pool: asyncpg.Pool, key: str, **format_args: object) -> str:
 
 
 async def set_text(pool: asyncpg.Pool, key: str, value: str, updated_by: int) -> None:
+    rows = "($1, $2, $3, now())"
+    if key == "help":
+        rows += ", ('_help_template_v2', '1', $3, now())"
     async with pool.acquire() as conn:
         await conn.execute(
-            """
+            f"""
             INSERT INTO mediahub_texts (text_key, text_value, updated_by, updated_at)
-            VALUES ($1, $2, $3, now())
+            VALUES {rows}
             ON CONFLICT (text_key)
-            DO UPDATE SET text_value = $2, updated_by = $3, updated_at = now()
+            DO UPDATE SET text_value = EXCLUDED.text_value,
+                updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at
             """,
             key,
             value,
@@ -312,9 +321,10 @@ async def set_text(pool: asyncpg.Pool, key: str, value: str, updated_by: int) ->
 
 async def reset_text(pool: asyncpg.Pool, key: str) -> None:
     async with pool.acquire() as conn:
-        await conn.execute("DELETE FROM mediahub_texts WHERE text_key = $1", key)
+        await conn.execute("DELETE FROM mediahub_texts WHERE text_key = $1 "
+            "OR ($1 = 'help' AND text_key IN ('public_story_help', '_help_template_v2'))", key)
     _invalidate_cache(pool)
 
 
 async def get_customized_keys(pool: asyncpg.Pool) -> set[str]:
-    return set(await _cached_values(pool))
+    return set(await _cached_values(pool)) - {HELP_TEMPLATE_VERSION_KEY}

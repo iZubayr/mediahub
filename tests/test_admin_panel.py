@@ -195,6 +195,7 @@ async def test_edit_text_flow_updates_stored_text(monkeypatch) -> None:
 
     set_text_mock = AsyncMock()
     monkeypatch.setattr("app.admin.set_text", set_text_mock)
+    monkeypatch.setattr("app.admin.get_text", _fake_get_text)
     monkeypatch.setattr(
         "app.admin._text_detail_text", AsyncMock(return_value="«Salomlashuv» (tahrirlangan):\n\nYangi matn")
     )
@@ -214,6 +215,46 @@ async def test_edit_text_flow_updates_stored_text(monkeypatch) -> None:
     args = set_text_mock.call_args.args
     assert args[1] == "start"
     assert args[2] == "Yangi salomlashuv matni"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["edittext:help", "dotext:help"])
+async def test_help_editor_shows_the_same_complete_template_as_user_help(monkeypatch, action):
+    from app import texts
+    saved = {"help": "Mening yordamim: {requests_per_minute}", "public_story_help": "Story haqida <b>yangi</b> matn"}
+    monkeypatch.setattr(texts, "_cached_values", AsyncMock(return_value=saved))
+    monkeypatch.setattr("app.bot.get_text", texts.get_text)
+    monkeypatch.setattr("app.admin.get_bool", AsyncMock(return_value=True))
+    monkeypatch.setattr("app.bot.get_int", AsyncMock(return_value=10))
+    settings = _settings(monkeypatch, STORY_ANONYMOUS_PROVIDER="storysaver")
+    bot = _make_bot()
+    dispatcher = create_dispatcher(settings, MagicMock())
+    await dispatcher.feed_update(bot, Update(update_id=80, callback_query=_make_callback("admin:" + action)))
+    edits = [call.args[0] for call in bot.call_args_list if call.args[0].__class__.__name__ == "EditMessageText"]
+    assert len(edits) == 1
+    assert "Mening yordamim: {requests_per_minute}" in edits[0].text
+    assert "Story haqida &lt;b&gt;yangi&lt;/b&gt; matn" in edits[0].text
+    if action.startswith("dotext"):
+        assert "Joriy matn:" in edits[0].text
+    await dispatcher.feed_update(bot, Update(update_id=81, message=_make_message("/help")))
+    sent = [call.args[0] for call in bot.call_args_list if call.args[0].__class__.__name__ == "SendMessage"]
+    assert sent[-1].text == "Mening yordamim: 10\n\nStory haqida <b>yangi</b> matn"
+
+
+@pytest.mark.asyncio
+async def test_long_current_help_remains_visible_without_exceeding_message_limit(monkeypatch):
+    from app import texts
+    current = "x" * 4096
+    monkeypatch.setattr(texts, "_cached_values", AsyncMock(return_value={"help": current, texts.HELP_TEMPLATE_VERSION_KEY: "1"}))
+    settings = _settings(monkeypatch, STORY_ANONYMOUS_PROVIDER="storysaver")
+    bot = _make_bot()
+    await create_dispatcher(settings, MagicMock()).feed_update(bot,
+        Update(update_id=82, callback_query=_make_callback("admin:dotext:help")))
+    edits = [call.args[0] for call in bot.call_args_list if call.args[0].__class__.__name__ == "EditMessageText"]
+    sent = [call.args[0] for call in bot.call_args_list if call.args[0].__class__.__name__ == "SendMessage"]
+    assert len(edits[0].text) <= 4096
+    assert all(len(message.text) <= 4096 and message.parse_mode is None for message in sent)
+    assert "".join(message.text for message in sent) == current
 
 
 @pytest.mark.asyncio

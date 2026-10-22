@@ -152,11 +152,10 @@ def create_dispatcher(
         text = await get_text(
             pool,
             "help",
+            include_public_story_help=settings.public_stories_enabled,
             requests_per_minute=requests_per_minute,
             daily_download_limit=daily_download_limit,
         )
-        if settings.public_stories_enabled:
-            text += "\n\n" + await get_text(pool, "public_story_help")
         await message.answer(text)
 
     @router.message(Command("audio"), F.chat.type == ChatType.PRIVATE)

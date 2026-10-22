@@ -315,6 +315,25 @@ async def test_postgres_audio_cache_migration_preserves_old_video_and_accepts_au
     assert await load_cached_media(admission_db.pool, url, 86400) == video
 
 
+@pytest.mark.asyncio
+async def test_postgres_full_help_edit_replaces_hidden_legacy_append_and_reset_restores_default(admission_db):
+    from app.texts import get_text, get_customized_keys, set_text, reset_text, PUBLIC_STORY_HELP_DEFAULT
+    pool = admission_db.pool
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO mediahub_texts (text_key, text_value) VALUES ('help','Old help'), ('public_story_help','Old story sentence')")
+    assert await get_text(pool, 'help', include_public_story_help=True) == 'Old help\n\nOld story sentence'
+    replacement = 'New help\n\nMy edited story sentence'
+    await set_text(pool, 'help', replacement, 123)
+    assert await get_text(pool, 'help', include_public_story_help=True) == replacement
+    assert '_help_template_v2' not in await get_customized_keys(pool)
+    await set_text(pool, 'help', 'Help with no story sentence', 123)
+    assert await get_text(pool, 'help', include_public_story_help=True) == 'Help with no story sentence'
+    await reset_text(pool, 'help')
+    restored = await get_text(pool, 'help', include_public_story_help=True)
+    assert restored.endswith(PUBLIC_STORY_HELP_DEFAULT) and 'Old story sentence' not in restored
+    assert 'help' not in await get_customized_keys(pool)
+
+
 def validated_test_dsn() -> str | None:
     dsn = os.environ.get("TEST_DATABASE_URL")
     if not dsn:

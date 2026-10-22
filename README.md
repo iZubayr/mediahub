@@ -29,6 +29,9 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   sun’iy ravishda oshirmaydi va mos kelmaydigan kodekni tuzatmaydi;
 - **story yuklash** — akkauntsiz public storylar uchun ixtiyoriy StorySaver
   provayderi; cookie bilan olinadigan storylar faqat adminlar uchun;
+- `/help`ning to‘liq matni, shu jumladan story izohi, admin paneldagi
+  «Yordam (/help)» orqali tahrirlanadi. Tahrirlash oynasida joriy shablon
+  ko‘rinadi; saqlangandan keyin yashirin qo‘shimcha matn qo‘shilmaydi.
 - mustaqil PostgreSQL asosidagi queue va cheklangan worker pool — Redis kerak emas;
 - standart holatda 2 ta media worker va 4 ta webhook update worker; asyncpg
   pool’i barcha worker, ingress va maintenance vazifalariga mutanosib auto-size qilinadi;
