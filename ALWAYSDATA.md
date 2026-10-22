@@ -38,6 +38,8 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   faqat band joylar sonidan oshgan so‘rovlar navbatda turadi. Bo‘sh navbat
   bazadan takror-takror tekshirilmaydi. Restart xavfsizligi uchun har bir
   so‘rov bitta atomar admission yozuvi bilan saqlanadi.
+  Bitta foydalanuvchi ham shu 10 ta joydan foydalanishi va qolgan havolalarini
+  navbatga qo‘yishi mumkin; eski `MAX_ACTIVE_JOBS_PER_USER` bu yo‘lda ishlatilmaydi.
 - `AUDIO_CONCURRENCY=2`: CPU va disk ishlatadigan audio tayyorlash alohida
   cheklanadi. Oddiy video oqimlari bu limitni kutmaydi.
 - Xatolar yagona `ADMIN_IDS` hisobiga yuboriladi. Bir nechta admin bo‘lsa,

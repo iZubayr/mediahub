@@ -22,7 +22,8 @@ class Queue:
         self.claims = 0
         self.specific_claims = 0
 
-    async def enqueue_with_slot(self, request, *, start_immediately=False):
+    async def enqueue_with_slot(self, request, *, start_immediately=False, enforce_user_limit=True):
+        assert not enforce_user_limit
         self.admissions.append(start_immediately)
         self.rows[request.job_id] = [request, "processing" if start_immediately else "queued"]
         await asyncio.sleep(0)
@@ -130,7 +131,9 @@ async def test_admission_reservations_prevent_oversubscription_under_a_burst(mon
     runner = asyncio.create_task(manager.run())
     try:
         await until(lambda: not manager._scan_requested)
-        requests = [job(user) for user in range(35)]
+        # One user may submit the whole burst; the old per-user cap must not
+        # turn waiting work into a rejection before it reaches overflow.
+        requests = [job(777) for _ in range(35)]
         await asyncio.gather(*(manager.submit(request) for request in requests))
         await until(lambda: len(started) == 10)
         assert queue.admissions.count(True) == 10

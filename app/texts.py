@@ -39,6 +39,7 @@ TEXT_DEFS: list[TextDef] = [
             "Instagram media havolasini yuboring. Bot public Reel, video, rasm va "
             "carousel’larni qaytaradi.\n\n"
             "Bir daqiqalik limit: {requests_per_minute} ta so‘rov.\n"
+            "Bir xabardagi havolalar bitta so‘rov hisoblanadi.\n"
             "Kunlik limit: {daily_download_limit} ta yuklash.\n\n"
             "/audio — havolalardan faqat ovozni yuklash. Stop tugmasi rejimni o‘chiradi.\n\n"
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
@@ -81,7 +82,7 @@ TEXT_DEFS: list[TextDef] = [
     TextDef(
         key="daily_limit_reached",
         label="Kunlik limit tugadi",
-        default="Bugungi yuklash limitiga yetdingiz.",
+        default="Bugungi yuklash limiti bu so‘rov uchun yetarli emas.",
         help="Kunlik yuklash limitidan oshganda.",
     ),
     TextDef(

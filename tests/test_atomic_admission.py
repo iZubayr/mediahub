@@ -94,6 +94,22 @@ async def test_legacy_enqueue_reuses_one_call_atomic_admission(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_scheduled_admission_ignores_legacy_per_user_limit(monkeypatch):
+    queue, conn = mock_queue(monkeypatch, {"outcome": "accepted", "queue_size": 0})
+    keys = []
+
+    async def read_limit(pool, key, settings):
+        keys.append(key)
+        assert key == "max_queue_size"
+        return 25
+
+    monkeypatch.setattr("app.queue.get_int", read_limit)
+    assert await queue.enqueue_with_slot(make_job(), start_immediately=True, enforce_user_limit=False)
+    assert conn.fetchrow.await_args.args[6:8] == (2_147_483_647, 25)
+    assert keys == ["max_queue_size"]
+
+
+@pytest.mark.asyncio
 async def test_acknowledge_removes_job_and_legacy_slot_in_one_call(monkeypatch):
     queue, conn = mock_queue(monkeypatch)
     job = make_job()
@@ -234,6 +250,53 @@ async def test_postgres_specific_claim_is_atomic_and_not_replayed(admission_db):
     results = await asyncio.gather(*(queue.claim_job(job.job_id) for _ in range(4)))
     assert sum(result is not None for result in results) == 1
     assert await queue.claim_job(job.job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_postgres_one_user_can_admit_ten_immediate_plus_five_waiting(admission_db, monkeypatch):
+    from app import scheduler as module
+    from app.worker_state import WorkerActivityTracker
+    queue = admission_db.queue(active_limit=2, queue_limit=5)
+    jobs = [replace(make_job(777), source_message_id=123, source_link_count=15) for _ in range(15)]
+    manager = module.DownloadScheduler(MagicMock(), admission_db.pool, queue, MagicMock(), MagicMock(),
+        Settings(_env_file=None, WORKER_CONCURRENCY=10), WorkerActivityTracker(10))
+    releases = {job.job_id: asyncio.Event() for job in jobs}
+    started = set()
+    maximum = 0
+
+    async def process(*args):
+        nonlocal maximum
+        job = args[-1]
+        started.add(job.job_id)
+        maximum = max(maximum, manager.activity.active_count)
+        await releases[job.job_id].wait()
+        await queue.acknowledge(job)
+
+    async def until(predicate):
+        async with asyncio.timeout(5):
+            while not predicate():
+                await asyncio.sleep(0.001)
+
+    monkeypatch.setattr(module, "process_job", process)
+    runner = asyncio.create_task(manager.run())
+    try:
+        await until(lambda: not manager._scan_requested)
+        assert all(await asyncio.gather(*(manager.submit(job) for job in jobs)))
+        await until(lambda: len(started) == 10)
+        async with admission_db.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT status, count(*) AS n FROM mediahub_jobs GROUP BY status")
+            assert {row['status']: row['n'] for row in rows} == {'processing': 10, 'queued': 5}
+        with pytest.raises(QueueFull):
+            await manager.submit(make_job(777))
+        for release in releases.values():
+            release.set()
+        await until(lambda: len(started) == 15 and not manager._active)
+        assert maximum == 10
+        await admission_db.assert_consistent(0)
+    finally:
+        await manager.close()
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -447,6 +510,26 @@ async def test_postgres_minute_rejection_never_consumes_daily_credit(admission_d
         assert await conn.fetchval(
             "SELECT count(*) FROM mediahub_rate_daily WHERE user_id = 123"
         ) == 0
+
+
+@pytest.mark.asyncio
+async def test_postgres_fifteen_links_count_as_one_message_and_fifteen_daily_downloads(admission_db):
+    limiter = RateLimiter(admission_db.pool, Settings(_env_file=None, REQUESTS_PER_MINUTE=1, DAILY_DOWNLOAD_LIMIT=100))
+    assert await limiter.allow_download(777, count=15) == (True, True)
+    assert await limiter.allow_download(777, count=15) == (False, False)
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count FROM mediahub_rate_minute WHERE user_id=777") == 2
+        assert await conn.fetchval("SELECT count FROM mediahub_rate_daily WHERE user_id=777") == 15
+
+
+@pytest.mark.asyncio
+async def test_postgres_parallel_batches_never_overdraw_daily_credit(admission_db):
+    limiter = RateLimiter(admission_db.pool, Settings(_env_file=None, REQUESTS_PER_MINUTE=100, DAILY_DOWNLOAD_LIMIT=30))
+    decisions = await asyncio.gather(*(limiter.allow_download(777, count=12) for _ in range(10)))
+    assert decisions.count((True, True)) == 2
+    assert decisions.count((True, False)) == 8
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count FROM mediahub_rate_daily WHERE user_id=777") == 24
 
 
 @pytest.mark.asyncio

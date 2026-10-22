@@ -23,16 +23,9 @@ RATE_LIMIT_DEFS: list[RateLimitDef] = [
     RateLimitDef(
         key="requests_per_minute",
         label="Daqiqalik so‘rov limiti",
-        help="Bir foydalanuvchi bir daqiqada nechta so‘rov yubora oladi.",
+        help="Bir foydalanuvchi bir daqiqada nechta havolali xabar yubora oladi. Bir xabardagi havolalar bitta so‘rov hisoblanadi.",
         min_value=1,
         max_value=1000,
-    ),
-    RateLimitDef(
-        key="max_active_jobs_per_user",
-        label="Faol yuklashlar limiti",
-        help="Bir foydalanuvchida bir vaqtda nechta yuklash faol bo‘lishi mumkin.",
-        min_value=1,
-        max_value=50,
     ),
     RateLimitDef(
         key="daily_download_limit",

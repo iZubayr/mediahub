@@ -85,6 +85,41 @@ async def test_multiple_links_in_one_message_are_all_enqueued(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("link_count", [4, 15])
+async def test_one_users_batch_reaches_scheduler_and_charges_one_message(monkeypatch, link_count):
+    settings = _settings(monkeypatch, MAX_ACTIVE_JOBS_PER_USER="2", WORKER_CONCURRENCY="10")
+    limiter = AsyncMock(return_value=(True, True))
+    monkeypatch.setattr("app.limits.RateLimiter.allow_download", limiter)
+    scheduler = MagicMock(submit=AsyncMock(return_value=True))
+    queue = AsyncMock()
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", queue)
+    dispatcher = create_dispatcher(settings, MagicMock(), scheduler=scheduler)
+    shortcodes = ["DPdRnf5jEFX", "DexU9ecMrfL", "DexUhwMMJvA", "DeZ5rEasopZ"] if link_count == 4 else [f"batch{index}" for index in range(link_count)]
+    text = "\n".join(f"https://www.instagram.com/reel/{code}/?utm_source=ig_web_button_share_sheet" for code in shortcodes)
+    await dispatcher.feed_update(_make_bot(), Update(update_id=10, message=_make_message(text)))
+    limiter.assert_awaited_once_with(777, count=link_count)
+    assert scheduler.submit.await_count == link_count
+    jobs = [call.args[0] for call in scheduler.submit.await_args_list]
+    assert all(job.user_id == 777 and job.source_link_count == link_count for job in jobs)
+    assert len({job.source_url for job in jobs}) == link_count
+    queue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision,key", [((False, False), "rate_limited"), ((True, False), "daily_limit_reached")])
+async def test_rejected_batch_is_reported_once_before_scheduling(monkeypatch, decision, key):
+    monkeypatch.setattr("app.limits.RateLimiter.allow_download", AsyncMock(return_value=decision))
+    scheduler = MagicMock(submit=AsyncMock(return_value=True))
+    bot = _make_bot()
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock(), scheduler=scheduler)
+    await dispatcher.feed_update(bot, Update(update_id=11, message=_make_message(
+        "https://instagram.com/reel/one/ https://instagram.com/reel/two/")))
+    scheduler.submit.assert_not_awaited()
+    assert bot.await_count == 1
+    assert bot.call_args.args[0].text == TEXT_DEFS_BY_KEY[key].default
+
+
+@pytest.mark.asyncio
 async def test_single_link_still_works_as_before(monkeypatch) -> None:
     settings = _settings(monkeypatch)
 

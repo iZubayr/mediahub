@@ -149,6 +149,10 @@ tekshiruvni bajaradi. AlwaysData yo‘riqnomasi: [deploy](DEPLOY_ALWAYSDATA.md).
 Har bir uzatish 64 KiB bo‘laklarda ishlaydi. Bu butun botning RAM sarfi
 emas: Python, extractor, TLS va tarmoq buferlari ham xotira ishlatadi.
 10 tagacha so‘rov darhol boshlanadi; faqat ortiqcha so‘rovlar navbatda turadi.
+Bu bitta foydalanuvchi yuborgan havolalarga ham tegishli: eski 2 ta task
+cheklovi asosiy yuklash yo‘lida qo‘llanmaydi. Daqiqalik limit bitta havolali
+xabarni bir marta sanaydi; kunlik limit shu xabardagi haqiqiy havolalar sonini
+hisoblaydi. Xabardagi barcha havolalarga kunlik limit yetishi kerak.
 Bo‘sh media navbati va webhook inbox bazadan davriy o‘qilmaydi: yangi ish
 kelganda uyg‘onadi. Restartda ishlar yo‘qolmasligi uchun bitta atomar admission
 yozuvi saqlanadi. HTTP ulanishlari umumiy, chegaralangan pool’da qayta ishlatiladi.

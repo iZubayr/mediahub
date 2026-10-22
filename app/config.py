@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     stuck_job_timeout_seconds: int = Field(default=120, ge=60, alias="STUCK_JOB_TIMEOUT_SECONDS")
 
     requests_per_minute: int = Field(default=10, alias="REQUESTS_PER_MINUTE")
+    # Compatibility for legacy admission clients; the production scheduler
+    # uses global slots and overflow capacity, with no per-user task cap.
     max_active_jobs_per_user: int = Field(default=2, alias="MAX_ACTIVE_JOBS_PER_USER")
     daily_download_limit: int = Field(default=100, alias="DAILY_DOWNLOAD_LIMIT")
 

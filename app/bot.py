@@ -253,13 +253,28 @@ def create_dispatcher(
                 await message.answer(await get_text(pool, "invalid_instagram_url"))
             return
 
+        checks_started = perf_counter()
         try:
+            rate_decision, queued_text = await asyncio.gather(
+                limiter.allow_download(user_id, count=len(valid_urls)) if len(valid_urls) > 1
+                else limiter.allow_download(user_id),
+                get_text(pool, "queued"),
+            )
+            allowed_per_minute, allowed_per_day = rate_decision
+            if not allowed_per_minute:
+                await message.answer(await get_text(pool, "rate_limited"))
+                return
+            if not allowed_per_day:
+                await message.answer(await get_text(pool, "daily_limit_reached"))
+                return
             audio_only = message.chat.type == ChatType.PRIVATE and (
                 await get_audio_session(pool, message.chat.id, user_id) is not None
             )
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
+            logger.exception("download_checks_failed")
             await message.answer(await get_text(pool, "server_busy"))
             return
+        checks_ms = (perf_counter() - checks_started) * 1000
 
         await asyncio.gather(
             *(
@@ -267,6 +282,8 @@ def create_dispatcher(
                     message, bot, pool, queue, limiter, settings, activity_tracker, downloader, source_url,
                     audio_only,
                     len(valid_urls) + len(rejected),
+                    queued_text,
+                    checks_ms,
                 )
                 for source_url in valid_urls
             )
@@ -284,29 +301,12 @@ def create_dispatcher(
         source_url: str,
         audio_only: bool = False,
         source_link_count: int = 1,
+        queued_text: str = "",
+        checks_ms: float = 0,
     ) -> None:
         if message.from_user is None:
             return
         user_id = message.from_user.id
-
-        try:
-            checks_started = perf_counter()
-            rate_decision, queued_text = await asyncio.gather(
-                limiter.allow_download(user_id),
-                get_text(pool, "queued"),
-            )
-            allowed_per_minute, allowed_per_day = rate_decision
-            checks_ms = (perf_counter() - checks_started) * 1000
-            if not allowed_per_minute:
-                await message.answer(await get_text(pool, "rate_limited"))
-                return
-            if not allowed_per_day:
-                await message.answer(await get_text(pool, "daily_limit_reached"))
-                return
-        except asyncpg.PostgresError:
-            logger.exception("rate_limit_db_error user_id=%s", user_id)
-            await message.answer(await get_text(pool, "server_busy"))
-            return
 
         status_started = perf_counter()
         status_message = await message.answer(queued_text)

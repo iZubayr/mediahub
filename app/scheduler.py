@@ -54,7 +54,9 @@ class DownloadScheduler:
                 self._backlog_admissions += 1
         accepted = False
         try:
-            accepted = await self.queue.enqueue_with_slot(job, start_immediately=immediate)
+            accepted = await self.queue.enqueue_with_slot(
+                job, start_immediately=immediate, enforce_user_limit=False,
+            )
             return accepted
         except BaseException:
             # A lost admission response may still have committed. Recover

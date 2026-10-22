@@ -95,10 +95,11 @@ async def test_combined_limits_use_one_atomic_database_call(monkeypatch, row, ex
     assert await RateLimiter(pool_for(conn), Settings()).allow_download(123) == expected
 
     conn.fetchrow.assert_awaited_once()
-    query, user_id, _bucket, minute_limit, _day, daily_limit = conn.fetchrow.await_args.args
+    query, user_id, _bucket, minute_limit, _day, daily_limit, count = conn.fetchrow.await_args.args
     assert "INSERT INTO mediahub_rate_minute" in query
     assert "INSERT INTO mediahub_rate_daily" in query
     assert "FROM minute_counter" in query
     assert (user_id, minute_limit, daily_limit) == (123, 10, 100)
+    assert count == 1
     conn.execute.assert_not_awaited()
     conn.transaction.assert_not_called()

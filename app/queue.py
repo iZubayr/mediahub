@@ -60,17 +60,26 @@ class DownloadQueue:
             raise RuntimeError("Unexpected database download-admission outcome")
         logger.info("job_enqueued job_id=%s queue_size=%s", job.job_id, row["queue_size"])
 
-    async def enqueue_with_slot(self, job: DownloadJob, *, start_immediately: bool = False) -> bool:
+    async def enqueue_with_slot(self, job: DownloadJob, *, start_immediately: bool = False,
+                                enforce_user_limit: bool = True) -> bool:
         """Atomically reserve a user slot and persist its job before returning.
 
         False means the active-job limit; QueueFull means queue capacity. The
         durable queue row is also the active slot. Never retry an uncertain
         result: the server may have committed it before the response was lost.
+        Production schedulers disable the legacy per-user outstanding cap;
+        global running capacity and waiting capacity are enforced separately.
         """
-        active_limit, queue_limit = await asyncio.gather(
-            get_int(self.pool, "max_active_jobs_per_user", self.settings),
-            get_int(self.pool, "max_queue_size", self.settings),
-        )
+        if enforce_user_limit:
+            active_limit, queue_limit = await asyncio.gather(
+                get_int(self.pool, "max_active_jobs_per_user", self.settings),
+                get_int(self.pool, "max_queue_size", self.settings),
+            )
+        else:
+            # The scheduler owns global execution capacity. An overflow row
+            # is waiting work, not a reason to reject this user's next link.
+            active_limit = 2_147_483_647
+            queue_limit = await get_int(self.pool, "max_queue_size", self.settings)
         async with self.pool.acquire() as conn:
             # The function runs in one implicit transaction. Returning after
             # this call confirms commit without client-side BEGIN/COMMIT trips.

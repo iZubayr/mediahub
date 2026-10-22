@@ -27,15 +27,18 @@ class RateLimiter:
         self.pool = pool
         self.settings = settings
 
-    async def allow_download(self, user_id: int) -> tuple[bool, bool]:
+    async def allow_download(self, user_id: int, *, count: int = 1) -> tuple[bool, bool]:
         """Apply the minute and daily limits in one atomic database call.
 
-        The minute counter records every valid download request.  The daily
-        counter is consumed only when the minute check succeeds, which is the
+        The minute counter records one submitted message. The daily counter
+        charges its valid links together, only if the whole batch fits and the
+        minute check succeeds. For a single link this is the
         same final state as the old parallel checks followed by a compensating
         ``release_daily_download`` call, without exposing that compensation to
         a connection failure.
         """
+        if not isinstance(count, int) or count < 1:
+            raise ValueError("Download count must be a positive integer")
         minute_limit, daily_limit = await asyncio.gather(
             get_int(self.pool, "requests_per_minute", self.settings),
             get_int(self.pool, "daily_download_limit", self.settings),
@@ -54,12 +57,12 @@ class RateLimiter:
                 ),
                 daily_counter AS (
                     INSERT INTO mediahub_rate_daily (user_id, day, count)
-                    SELECT $1, $4::date, 1
+                    SELECT $1, $4::date, $6::integer
                     FROM minute_counter
-                    WHERE allowed AND $5 > 0
+                    WHERE allowed AND $5 >= $6
                     ON CONFLICT (user_id, day)
-                    DO UPDATE SET count = mediahub_rate_daily.count + 1
-                    WHERE mediahub_rate_daily.count < $5
+                    DO UPDATE SET count = mediahub_rate_daily.count + EXCLUDED.count
+                    WHERE mediahub_rate_daily.count <= $5 - EXCLUDED.count
                     RETURNING true AS allowed
                 )
                 SELECT
@@ -73,6 +76,7 @@ class RateLimiter:
                 minute_limit,
                 day,
                 daily_limit,
+                count,
             )
         if row is None:
             raise RuntimeError("Rate-limit statement returned no decision")
