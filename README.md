@@ -72,6 +72,13 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - takror yuborilgan public single-item post/Reel uchun qisqa Instagram
   resolve keshi va Telegram `file_id` keshi mavjud; yaroqsiz `file_id`
   avtomatik o‘chirilib, odatiy Instagram → Telegram oqimiga qaytiladi;
+- story uchun ham qisqa resolve va Telegram `file_id` keshi mavjud:
+  aniq story havolasi takror yuborilsa manbadan qayta uzatilmaydi;
+  username havolasi joriy ro‘yxatni aniqlab, har bir story faylini alohida
+  qayta ishlatadi. `STORY_CACHE_TTL_SECONDS=30` (0 — o‘chiq, eng ko‘pi 300 s);
+  storyning haqiqiy muddati tugasa cache ham darhol yaroqsiz bo‘ladi.
+  Public va admin sessiyasi orqali olingan fayllar hamda botlar alohida
+  keshlanadi; yaroqsiz fayl ID’sida faqat o‘sha story qayta uzatiladi;
 - **bitta process ichida webhook + workerlar** (`app/webhook.py`) —
   kiruvchi update bazaga saqlangach Telegram’ga javob qaytadi; takrorlar
   `update_id` bo‘yicha cheklanadi. Polling olib tashlangan;

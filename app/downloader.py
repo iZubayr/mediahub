@@ -1,6 +1,7 @@
 import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from html import unescape
 import logging
 import math
@@ -112,6 +113,8 @@ class MediaItem:
     height: int | None = None
     duration: int | None = None
     has_audio: bool | None = None
+    source_url: str | None = None
+    expires_at: float | None = None
 
 
 @dataclass(slots=True)
@@ -128,7 +131,7 @@ class InstagramDownloader:
     def __init__(self, settings: Settings, *, transport=None) -> None:
         self.settings = settings
         self.transport = transport
-        self.public_stories = PublicStories(transport) if settings.public_stories_enabled else None
+        self.public_stories = PublicStories(transport, cache_ttl=settings.story_cache_ttl_seconds) if settings.public_stories_enabled else None
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
         self._cookie_file = (
             configured_cookie_file.strip()
@@ -165,22 +168,20 @@ class InstagramDownloader:
         self._resolve_inflight: dict[str, asyncio.Task[ResolveResult]] = {}
 
     async def resolve(self, source_url: str, *, allow_story_session: bool = True) -> ResolveResult:
-        if is_story_url(source_url):
-            if self.public_stories is not None:
-                info = await self.public_stories.resolve(source_url)
-                return await self._resolve_result(source_url, info, False)
-            if not allow_story_session:
-                raise AuthenticationRequired("Public story uchun akkauntsiz olish xizmati yoqilmagan.")
+        story = is_story_url(source_url)
+        if story and self.public_stories is None and not allow_story_session:
+            raise AuthenticationRequired("Public story uchun akkauntsiz olish xizmati yoqilmagan.")
+        ttl = min(self._resolve_cache_ttl, self.settings.story_cache_ttl_seconds) if story else self._resolve_cache_ttl
         cache_key = self._resolve_cache_key(source_url)
-        if cache_key is None or self._resolve_cache_ttl <= 0:
-            return await self._resolve_uncached(source_url)
+        if cache_key is None or ttl <= 0:
+            return await self._resolve_source(source_url)
 
         now = monotonic()
         cached = self._resolve_cache.get(cache_key)
         if cached is not None:
             cached_at, result = cached
             age = now - cached_at
-            if age <= self._resolve_cache_ttl:
+            if age < ttl and not any(item.expires_at is not None and item.expires_at <= time.time() for item in result.items):
                 self._resolve_cache.move_to_end(cache_key)
                 logger.info(
                     "media_resolve_cache_hit key=%s age_ms=%.0f",
@@ -192,7 +193,7 @@ class InstagramDownloader:
 
         task = self._resolve_inflight.get(cache_key)
         if task is None:
-            task = asyncio.create_task(self._resolve_uncached(source_url))
+            task = asyncio.create_task(self._resolve_and_cache(cache_key, source_url))
             self._resolve_inflight[cache_key] = task
 
             def _finished(completed: asyncio.Task[ResolveResult]) -> None:
@@ -212,11 +213,26 @@ class InstagramDownloader:
         # another waiter. The underlying asyncio.to_thread call cannot be
         # force-stopped safely anyway; each network stage has its own bound.
         result = await asyncio.shield(task)
-        self._resolve_cache[cache_key] = (monotonic(), self._clone_result(result))
-        self._resolve_cache.move_to_end(cache_key)
-        while len(self._resolve_cache) > RESOLVE_CACHE_MAX_ENTRIES:
-            self._resolve_cache.popitem(last=False)
         return self._clone_result(result)
+
+    async def _resolve_and_cache(self, cache_key: str, source_url: str) -> ResolveResult:
+        result = await self._resolve_source(source_url)
+        # Capture the completion time in the shared task. A delayed waiter must
+        # never extend the lifetime of an old result/CDN URL when it resumes.
+        if not result.partial:
+            self._resolve_cache[cache_key] = (monotonic(), self._clone_result(result))
+            self._resolve_cache.move_to_end(cache_key)
+            while len(self._resolve_cache) > RESOLVE_CACHE_MAX_ENTRIES:
+                self._resolve_cache.popitem(last=False)
+        return result
+
+    async def _resolve_source(self, source_url: str) -> ResolveResult:
+        if is_story_url(source_url) and self.public_stories is not None:
+            info = await self.public_stories.resolve(source_url)
+            result = await self._resolve_result(source_url, info, False)
+        else:
+            result = await self._resolve_uncached(source_url)
+        return result
 
     async def _resolve_uncached(self, source_url: str) -> ResolveResult:
         try:
@@ -255,6 +271,17 @@ class InstagramDownloader:
             )
 
         items = await asyncio.to_thread(self._audio_checked_items, source_url, raw_entries)
+        if is_story_url(source_url):
+            match = STORY_PATH.fullmatch(urlparse(source_url).path)
+            for entry, item in zip(raw_entries, items):
+                identifier = str(entry.get("story_id") or entry.get("id", "")).split("_")[0]
+                if match and identifier.isascii() and identifier.isdecimal():
+                    item.source_url = f"https://www.instagram.com/stories/{match.group(1).lower()}/{identifier}/"
+                timestamp = entry.get("timestamp")
+                if isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool) and math.isfinite(timestamp):
+                    item.expires_at = timestamp + 86400
+                    if item.expires_at <= time.time():
+                        raise MediaNotFound("Story muddati tugagan. Yangi story havolasini yuboring.")
         for item in items:
             if item.size is not None and item.size > self.settings.max_media_size_bytes:
                 size_mb = item.size / (1024 * 1024)
@@ -272,6 +299,12 @@ class InstagramDownloader:
         )
 
     async def close(self):
+        tasks = list(self._resolve_inflight.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._resolve_inflight.clear()
+        self._resolve_cache.clear()
         if self.public_stories is not None:
             await self.public_stories.close()
 
@@ -329,7 +362,7 @@ class InstagramDownloader:
         # These are direct Instagram CDN files, not arbitrary page/manifest URLs.
         host = (urlparse(item.url).hostname or "").lower()
         if not any(host == suffix or host.endswith("." + suffix)
-                   for suffix in ("cdninstagram.com", "fbcdn.net")):
+                   for suffix in ("cdninstagram.com", "fbcdn.net", "cdn.storysaver.org")):
             return item.has_audio
         if not item.filename.lower().endswith((".mp4", ".m4v", ".mov")):
             return item.has_audio
@@ -386,14 +419,17 @@ class InstagramDownloader:
     def _resolve_cache_key(source_url: str) -> str | None:
         """Return a non-sensitive stable key for public post-like URLs.
 
-        Stories are intentionally excluded because their visibility and CDN
-        URLs are short-lived. Instagram shortcodes are case-sensitive, so the
+        Stories use a separate key with a normalized username and exact ID.
+        Instagram shortcodes are case-sensitive, so the
         captured value must not be lowercased.
         """
-        if is_story_url(source_url):
-            return None
         parsed = urlparse(source_url)
         if (parsed.hostname or "").lower().rstrip(".") not in ALLOWED_HOSTS:
+            return None
+        if is_story_url(source_url):
+            match = STORY_PATH.fullmatch(parsed.path)
+            if match and match.group(1).lower() != "highlights":
+                return f"story:{match.group(1).lower()}:{match.group(2) or 'all'}"
             return None
         shortcode = InstagramDownloader._extract_shortcode(source_url)
         return f"shortcode:{shortcode}" if shortcode else None
@@ -631,7 +667,12 @@ class InstagramDownloader:
                     url = story_item.video_url if story_item.is_video else story_item.url
                     if not url:
                         raise MediaNotFound("Media fayli topilmadi.")
-                    entries.append(self._instaloader_entry(url, story_item.is_video, len(entries) + 1))
+                    entry = self._instaloader_entry(url, story_item.is_video, len(entries) + 1)
+                    entry["id"] = str(story_item.mediaid)
+                    date = story_item.date_utc
+                    if isinstance(date, datetime):
+                        entry["timestamp"] = date.replace(tzinfo=timezone.utc).timestamp()
+                    entries.append(entry)
                     if story_id:
                         return entries[0]
             if not entries:

@@ -1,9 +1,11 @@
 import asyncio
 import logging
 import hashlib
+from dataclasses import replace
 from html import escape
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, time
+from urllib.parse import urlparse
 
 import asyncpg
 import httpx
@@ -32,13 +34,37 @@ from .streaming import StreamingInputFile
 from .texts import TEXT_DEFS_BY_KEY, get_text
 from .watchlist import record_download_if_watched
 from .worker_state import WorkerActivityTracker
-from .validation import is_story_url, validate_instagram_url
+from .validation import STORY_PATH, is_story_url, validate_instagram_url
 
 
 logger = logging.getLogger(__name__)
 CHAT_ACTION_TIMEOUT_SECONDS = 3
+CACHE_TIMEOUT_SECONDS = 2
 _status_tasks: dict[str, set[asyncio.Task]] = {}
 _UNSET_COVER = object()
+
+
+async def _cache_call(operation):
+    # A slow/missing cache must not hold up the established streaming path.
+    async with asyncio.timeout(CACHE_TIMEOUT_SECONDS):
+        return await operation
+
+
+def _story_cache_options(settings: Settings) -> dict[str, str]:
+    visibility = "public" if settings.public_stories_enabled else "session"
+    # Telegram file_ids belong to a bot. Never share session-only stories
+    # with public requests, including after a provider/configuration switch.
+    bot_key = hashlib.sha256(settings.telegram_bot_token.encode()).hexdigest()[:16]
+    return {"story_scope": f"{visibility}:{bot_key}"}
+
+
+def _story_cache_record(cached: CachedTelegramMedia | None, items: list[MediaItem], settings: Settings) -> CachedTelegramMedia | None:
+    if cached is None or settings.story_cache_ttl_seconds <= 0:
+        return None
+    expiries = [item.expires_at for item in items if item.expires_at is not None]
+    if len(expiries) != len(items) or not expiries:
+        return None
+    return replace(cached, expires_at=min(*expiries, time() + settings.story_cache_ttl_seconds))
 
 
 async def _status_text(pool: asyncpg.Pool, key: str, **format_args) -> str:
@@ -159,11 +185,46 @@ async def send_items(
     """
     caption_base = await build_caption(pool, job.source_url)
     semaphore = asyncio.Semaphore(2)
+    story_match = STORY_PATH.fullmatch(urlparse(job.source_url).path) if is_story_url(job.source_url) else None
+    # Exact links have a cache fast path before extraction. A username link
+    # must resolve its current list, then reuse/cache each exact story ID.
+    cache_story_items = story_match is not None and (not story_match.group(2) or total > 1)
+    options = _story_cache_options(settings) if cache_story_items else {}
+    ttl = min(settings.story_cache_ttl_seconds, settings.telegram_file_cache_ttl_seconds) if cache_story_items else 0
 
     async def _send_with_limit(index: int, item: MediaItem) -> CachedTelegramMedia | None:
         async with semaphore:
             notify_status_text(bot, job, pool, "uploading", index=index, total=total)
-            return await send_item(bot, downloader, settings, job, item, index, total, caption_base)
+            source_url = item.source_url if cache_story_items and ttl > 0 else None
+            if source_url:
+                try:
+                    cached = await _cache_call(load_cached_media(pool, source_url, ttl, **options))
+                except Exception as error:
+                    logger.warning("story_file_cache_read_failed error=%s", type(error).__name__)
+                    cached = None
+                if cached is not None and cached.media_type == item.media_type:
+                    caption = f"{caption_base} • {index}/{total}" if total > 1 else caption_base
+                    try:
+                        await send_cached_item(bot, pool, settings, job, cached, caption=caption)
+                    except TelegramBadRequest:
+                        try:
+                            await _cache_call(invalidate_cached_media(pool, source_url, **options))
+                        except Exception as error:
+                            logger.warning("story_file_cache_invalidate_failed error=%s", type(error).__name__)
+                    else:
+                        return cached
+            sent = await send_item(bot, downloader, settings, job, item, index, total, caption_base)
+            if source_url and (item.media_type != "video" or item.has_audio is True):
+                record = _story_cache_record(sent, [item], settings)
+                if record is not None:
+                    try:
+                        # Global retention avoids pruning day-long post entries
+                        # whenever a short-lived story is inserted.
+                        await _cache_call(store_cached_media(pool, source_url, record,
+                            settings.telegram_file_cache_ttl_seconds, **options))
+                    except Exception as error:
+                        logger.warning("story_file_cache_write_failed error=%s", type(error).__name__)
+            return sent
 
     tasks = [asyncio.create_task(_send_with_limit(index, item)) for index, item in enumerate(items, start=1)]
     try:
@@ -384,9 +445,11 @@ async def send_cached_item(
     settings: Settings,
     job: DownloadJob,
     cached: CachedTelegramMedia,
+    *, caption: str | None = None,
 ) -> None:
     """Send Telegram's own stored copy without contacting Instagram."""
-    caption = await build_caption(pool, job.source_url)
+    if caption is None:
+        caption = await build_caption(pool, job.source_url)
     item = MediaItem(url="", filename="cached", media_type=cached.media_type)
     started = perf_counter()
     try:
@@ -456,6 +519,11 @@ async def process_job(
         # enqueueing, or a job may have bypassed the message router.
         validate_instagram_url(job.source_url,
             allow_stories=job.user_id in settings.admin_id_set or settings.public_stories_enabled)
+        story = is_story_url(job.source_url)
+        cache_ttl = settings.telegram_file_cache_ttl_seconds
+        if story:
+            cache_options.update(_story_cache_options(settings))
+            cache_ttl = min(cache_ttl, settings.story_cache_ttl_seconds)
         notify_status_text(bot, job, pool, "checking")
         partial = False
         cache_hit = False
@@ -464,13 +532,13 @@ async def process_job(
             audio_cover = await cover_task if cover_task is not None else None
             if job.audio_only:
                 digest = hashlib.sha256(audio_cover or b"").hexdigest()
-                cache_options = {"variant": f"audio:mp3-192k-v1:{digest}"}
-            cached = await load_cached_media(
+                cache_options["variant"] = f"audio:mp3-192k-v1:{digest}"
+            cached = await _cache_call(load_cached_media(
                 pool,
                 job.source_url,
-                settings.telegram_file_cache_ttl_seconds,
+                cache_ttl,
                 **cache_options,
-            )
+            ))
         except Exception as cache_error:
             # The cache is an optimization. A migration/pool issue must not
             # prevent the established Instagram streaming path from working.
@@ -489,7 +557,7 @@ async def process_job(
                 # sent and it is safe to invalidate then use the normal path.
                 logger.warning("telegram_file_cache_rejected job_id=%s", job.job_id)
                 try:
-                    await invalidate_cached_media(pool, job.source_url, **cache_options)
+                    await _cache_call(invalidate_cached_media(pool, job.source_url, **cache_options))
                 except Exception as cache_error:
                     logger.warning(
                         "telegram_file_cache_invalidate_failed job_id=%s error=%s",
@@ -534,6 +602,8 @@ async def process_job(
                     and (items[0].media_type != "video" or items[0].has_audio is True)
                 ):
                     cache_to_store = sent_cache
+            if story:
+                cache_to_store = _story_cache_record(cache_to_store, items, settings)
         await _stop_status_updates(job)
 
         if partial:
@@ -585,13 +655,13 @@ async def process_job(
             if cache_to_store is not None:
                 operations += ("file_cache",)
                 finalizers.append(
-                    store_cached_media(
+                    _cache_call(store_cached_media(
                         pool,
                         job.source_url,
                         cache_to_store,
                         settings.telegram_file_cache_ttl_seconds,
                         **cache_options,
-                    )
+                    ))
                 )
             results = await asyncio.gather(*finalizers, return_exceptions=True)
         for operation, result in zip(operations, results):

@@ -316,6 +316,36 @@ async def test_postgres_audio_cache_migration_preserves_old_video_and_accepts_au
 
 
 @pytest.mark.asyncio
+async def test_postgres_story_cache_migration_expiry_and_visibility(admission_db):
+    from time import time
+    from app.media_cache import CachedTelegramMedia, load_cached_media, store_cached_media, source_cache_key
+    pool = admission_db.pool
+    post = "https://instagram.com/p/kept/"
+    story = "https://instagram.com/stories/person/123/"
+    saved = CachedTelegramMedia("post-id", "photo")
+    assert await store_cached_media(pool, post, saved, 86400)
+    async with pool.acquire() as conn:
+        # Simulate the previous schema; migration must preserve stored posts.
+        await conn.execute("ALTER TABLE mediahub_telegram_file_cache DROP COLUMN expires_at CASCADE")
+        await conn.execute(SCHEMA)
+        await conn.execute(SCHEMA)
+        await conn.execute("UPDATE mediahub_telegram_file_cache SET updated_at=now()-interval '1 hour'")
+    live = CachedTelegramMedia("story-id", "photo", time() + 30)
+    assert await store_cached_media(pool, story, live, 86400, story_scope="public:bot1")
+    loaded = await load_cached_media(pool, story, 30, story_scope="public:bot1")
+    assert loaded.file_id == "story-id" and abs(loaded.expires_at - live.expires_at) < .001
+    assert await load_cached_media(pool, story, 30, story_scope="session:bot1") is None
+    assert await load_cached_media(pool, post, 86400) == saved
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE mediahub_telegram_file_cache SET expires_at=now()-interval '1 second' WHERE source_key=$1",
+            source_cache_key(story, story_scope="public:bot1"))
+    assert await load_cached_media(pool, story, 30, story_scope="public:bot1") is None
+    # Refreshing an expired row must survive its sibling pruning CTE.
+    assert await store_cached_media(pool, story, live, 86400, story_scope="public:bot1")
+    assert (await load_cached_media(pool, story, 30, story_scope="public:bot1")).file_id == "story-id"
+
+
+@pytest.mark.asyncio
 async def test_postgres_full_help_edit_replaces_hidden_legacy_append_and_reset_restores_default(admission_db):
     from app.texts import get_text, get_customized_keys, set_text, reset_text, PUBLIC_STORY_HELP_DEFAULT
     pool = admission_db.pool

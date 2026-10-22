@@ -204,6 +204,10 @@ CREATE TABLE IF NOT EXISTS mediahub_telegram_file_cache (
 );
 CREATE INDEX IF NOT EXISTS idx_mediahub_telegram_file_cache_updated
     ON mediahub_telegram_file_cache (updated_at);
+ALTER TABLE mediahub_telegram_file_cache
+    ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_mediahub_telegram_file_cache_expires
+    ON mediahub_telegram_file_cache (expires_at) WHERE expires_at IS NOT NULL;
 DO $audio_cache$
 BEGIN
     IF NOT EXISTS (

@@ -67,6 +67,7 @@ def story_entries(data, username, requested_id):
         if kind not in {"image", "video"}:
             raise UnsupportedMedia("Bu story turi qo‘llab-quvvatlanmaydi.")
         entries.append({"id": identifier, "title": f"instagram_story_{identifier}",
+            "timestamp": int(taken_at),
             "url": media_url(story.get("source")), "ext": "mp4" if kind == "video" else "jpg",
             "vcodec": "h264" if kind == "video" else "none", "http_headers": HEADERS.copy()})
     if not entries:
@@ -75,7 +76,7 @@ def story_entries(data, username, requested_id):
 
 
 class PublicStories:
-    def __init__(self, transport=None):
+    def __init__(self, transport=None, *, cache_ttl=30):
         self.transport = transport
         self.visitor_id = str(uuid4())
         self.slots = asyncio.Semaphore(2)
@@ -83,6 +84,7 @@ class PublicStories:
         self.cache_bytes = 0
         self.inflight = {}
         self.blocked_until = 0.0
+        self.cache_ttl = cache_ttl
 
     async def _profile(self, username):
         try:
@@ -118,11 +120,13 @@ class PublicStories:
                     data = {"user_info": {"username": username, "is_private": False},
                         "stories": [{key: item.get(key) for key in ("id", "source", "media_type", "taken_at_raw")}
                                     for item in data["stories"]]}
+                    if self.cache_ttl <= 0:
+                        return data
                     size = len(json.dumps(data).encode())
                     old = self.cache.pop(username, None)
                     if old is not None:
                         self.cache_bytes -= old[2]
-                    self.cache[username] = (monotonic() + 30, data, size)
+                    self.cache[username] = (monotonic() + self.cache_ttl, data, size)
                     self.cache_bytes += size
                     self.cache.move_to_end(username)
                     while len(self.cache) > 32 or self.cache_bytes > MAX_CACHE_BYTES:
@@ -140,7 +144,15 @@ class PublicStories:
         username = username.lower()
         cached = self.cache.get(username)
         if cached is not None and cached[0] > monotonic():
-            return story_entries(cached[1], username, requested_id)
+            try:
+                result = story_entries(cached[1], username, requested_id)
+            except MediaNotFound:
+                # A newly posted exact ID can be absent from a cached profile.
+                # Refresh once, sharing the lookup with concurrent callers.
+                pass
+            else:
+                self.cache.move_to_end(username)
+                return result
         task = self.inflight.get(username)
         if task is None:
             task = asyncio.create_task(self._profile(username))
@@ -160,3 +172,6 @@ class PublicStories:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.inflight.clear()
+        self.cache.clear()
+        self.cache_bytes = 0

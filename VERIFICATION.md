@@ -491,3 +491,51 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   `check_runtime` faqat mahalliy sozlamalarni tekshiradi, ulanishni isbotlamaydi.
 - O‘zgarishlar lokal. Jonli Instagram/Telegram orqali media yuborish,
   production baza o‘zgarishi, push, deploy va server restart bajarilmadi.
+
+## Story cache va bot tekshiruvi — 2026-10-22
+
+- Story metadata va tayyor media natijalari parallel bir xil so‘rovlarda
+  bitta extraction/probe orqali olinadi. Standart `STORY_CACHE_TTL_SECONDS=30`,
+  chegarasi 0–300 soniya; 0 qayta ishlatishni o‘chiradi. Qisman natija
+  resolve cache’ga saqlanmaydi; shutdown umumiy extraction tasklarini yopadi.
+- Aniq story ID uchun Telegram `file_id` bazada saqlanadi. Username havolasi
+  joriy ro‘yxatni aniqlab, har bir story ID’sini alohida qayta ishlatadi.
+  Public/admin sessiyasi, bot tokeni va audio varianti alohida kalitlarga ega.
+  Worker ruxsatni cache’dan oldin tekshiradi. Faylning ma’lum haqiqiy muddati
+  yoki qisqa cache muddati tugasa nusxa qayta yuborilmaydi; cache hit muddati
+  uzaytirilmaydi. Muddati noma’lum story file_id’si bazaga saqlanmaydi.
+- Yangi story ID eski profil cache’ida yo‘q bo‘lsa profil bir marta yangilanadi.
+  yt-dlp `id`ni shortcode sifatida qaytargani sabab numeric story PK alohida
+  saqlanadi. StorySaver videolari ham cheklangan audio probe’dan o‘tadi,
+  shuning uchun ovozi tasdiqlangan videolar ham file cache’dan foydalanadi.
+- Yaroqsiz file_id faqat tegishli story uchun bekor qilinadi; boshqa yuborilgan
+  storylar takror uzatilmaydi. Natijasi noaniq network upload avtomatik qayta
+  yuborilmaydi. Cache read/write/invalidation 2 soniya bilan chegaralangan;
+  cache bazasi xatosi oddiy oqim orqali yuborishni buzmaydi.
+- `expires_at` ustuni va indeksi idempotent migratsiya bilan qo‘shiladi.
+  Story yozishdagi qisqa TTL oldingi 24 soatlik post cache’ini tozalamasligi
+  tekshirildi. Production bazasiga migratsiya ushbu ish davomida bajarilmadi.
+- Yakuniy `.venv\Scripts\python.exe -m pytest -q`: **745 passed, 38 skipped,
+  11 warnings**, 71.11 s. Skip qilingan tekshiruvlar orasida mahalliy alohida
+  PostgreSQL bazasi talab qilinadigan testlar va platforma/tool talablari bor;
+  Docker daemon ishlamayapti. Ogohlantirishlar aiohttp multipart deprecation’i.
+  `pip check`, `compileall`, `app.check_runtime`, `git diff --check` o‘tdi.
+- Yangi lokal HTTP testida haqiqiy aiogram birinchi storyni multipart oqimida,
+  ikkinchisini `file_id` orqali yubordi: metadata 1 marta, media 1 marta
+  o‘qildi, ikkala yuborish bajarildi, baytlar solishtirildi. Bu loopback test;
+  haqiqiy foydalanuvchiga Telegram xabari yuborilmadi.
+- Production kodidan olingan SQL PGlite’da bajarildi: eski sxema migratsiyasi,
+  TTL/expiry, public/session ajratilishi, expired row refresh/prune va eski
+  postlarni saqlash o‘tdi. Bu bitta DB sessiyasi; haqiqiy PostgreSQL concurrency
+  natijasi emas. Skriptlar `artifacts/sql-performance/*story-cache*` ichida.
+- Read-only jonli `/health`, Telegram webhook va HTTPX `getMe` tekshiruvlari
+  o‘tdi; pending update 0, oxirgi service → DB tekshiruvi 2 ms. Shu kompyuterdan
+  aiogram `getMe` tekshiruvi `TelegramNetworkError` berdi; HTTPX orqali ayni
+  bot identifikatori tekshirildi. Lokal HTTP aiogram testi yuqorida alohida.
+- Alohida public StorySaver probe’da NASA video storysi olindi: ovozi
+  tekshirildi, **302 690 bayt** to‘liq oqimda o‘qildi. Birinchi aniqlash
+  3131.94 ms, qayta aniqlash 0.079 ms, media o‘qish 2285 ms. Bu lokal resolve
+  cache o‘lchovi; haqiqiy Telegram upload vaqti emas. Sozlamadagi provider
+  o‘zgartirilmadi. Natija `artifacts/story-cache-live-result.json` ichida.
+- O‘zgarishlar lokal: commit/push/deploy/restart bajarilmadi. Jonli botga
+  yangi kod chiqarilmadi va haqiqiy Telegram’ga media yuklash tekshirilmadi.

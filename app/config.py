@@ -113,6 +113,11 @@ class Settings(BaseSettings):
         le=604800,
         alias="TELEGRAM_FILE_CACHE_TTL_SECONDS",
     )
+    # Stories change frequently. Revalidate metadata/file_ids after this age;
+    # known 24-hour story expiry always takes precedence. Zero disables reuse.
+    story_cache_ttl_seconds: int = Field(
+        default=30, ge=0, le=300, alias="STORY_CACHE_TTL_SECONDS",
+    )
 
     # Admin panel: comma-separated Telegram numeric user IDs, e.g. "111,222".
     # These are the only accounts allowed to use /admin, /broadcast, /stats,
