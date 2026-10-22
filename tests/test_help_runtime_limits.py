@@ -79,3 +79,15 @@ async def test_help_shows_admin_overridden_limits_not_env_defaults(monkeypatch) 
     assert "25 ta so‘rov" in sent_request.text
     # The stale .env value (10) must NOT appear in the sent text.
     assert "10 ta so‘rov" not in sent_request.text
+
+
+@pytest.mark.asyncio
+async def test_help_describes_public_stories_only_when_enabled(monkeypatch):
+    settings = _settings(monkeypatch, STORY_ANONYMOUS_PROVIDER="storysaver")
+    monkeypatch.setattr("app.bot.get_text", _fake_get_text)
+    monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
+    monkeypatch.setattr("app.bot.upsert_user", AsyncMock())
+    monkeypatch.setattr("app.bot.get_int", AsyncMock(return_value=10))
+    bot = _make_bot()
+    await create_dispatcher(settings, object()).feed_update(bot, Update(update_id=2, message=_make_message("/help")))
+    assert "Public akkauntning story" in bot.call_args.args[0].text

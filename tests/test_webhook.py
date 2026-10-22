@@ -171,7 +171,7 @@ def patch_lifespan(monkeypatch, *, startup_error=False):
     monkeypatch.setattr(webhook, "DownloadScheduler", lambda *args: MagicMock(
         run=background, close=AsyncMock(), pending_count=0,
     ))
-    monkeypatch.setattr(webhook, "InstagramDownloader", MagicMock())
+    monkeypatch.setattr(webhook, "InstagramDownloader", MagicMock(return_value=MagicMock(close=AsyncMock())))
     monkeypatch.setattr(webhook, "DownloadQueue", lambda *args: MagicMock(recover_stuck=AsyncMock()))
     monkeypatch.setattr(webhook, "WebhookInbox", lambda *args: MagicMock(recover=AsyncMock()))
     monkeypatch.setattr(webhook, "setup_menu_button", AsyncMock())

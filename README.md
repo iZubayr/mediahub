@@ -27,8 +27,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   FFmpeg/ffprobe va qayta kodlash ishlatilmaydi;
 - video manbadagi baytlar bilan yuboriladi: bot sifatni pasaytirmaydi,
   sun’iy ravishda oshirmaydi va mos kelmaydigan kodekni tuzatmaydi;
-- **adminlar uchun story yuklash** — rasm va video, bitta story havolasi yoki
-  foydalanuvchining barcha faol storylari; Instagram cookie sessiyasi kerak;
+- **story yuklash** — akkauntsiz public storylar uchun ixtiyoriy StorySaver
+  provayderi; cookie bilan olinadigan storylar faqat adminlar uchun;
 - mustaqil PostgreSQL asosidagi queue va cheklangan worker pool — Redis kerak emas;
 - standart holatda 2 ta media worker va 4 ta webhook update worker; asyncpg
   pool’i barcha worker, ingress va maintenance vazifalariga mutanosib auto-size qilinadi;
@@ -80,10 +80,14 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - `/health` endpoint (webhook rejimida);
 - Telegram webhook va webhook-secret validation.
 
-Story yuklash faqat `ADMIN_IDS` dagi foydalanuvchilar uchun. Cookie hisobiga
-ko‘rinmaydigan, o‘chirilgan yoki muddati tugagan kontent yuklanmaydi. Instagram
-avtomatik so‘rovlarni cheklashi mumkin; shaxsiy asosiy hisob o‘rniga alohida
-hisobdan foydalaning. Cookie faylini hech kimga yubormang va Git’ga qo‘shmang.
+`STORY_ANONYMOUS_PROVIDER=storysaver` yoqilsa, barcha foydalanuvchilar public
+storylarni Instagram akkaunti/cookie/API kalitisiz yuklay oladi. Username
+StorySaver’ga yuboriladi; metadata va media manzillarini tashqi servis beradi.
+Bu bepul web interfeysi, barqarorligi yoki cheksiz ishlashi kafolatlanmaydi.
+Chrome/Selenium yoki qo‘shimcha paket o‘rnatilmaydi. Yopiq, o‘chirilgan yoki
+muddati tugagan story qaytarilmaydi; so‘ralgan ID o‘rniga boshqa story yuborilmaydi.
+Standart `disabled` rejimida oldingi cookie bilan story olish faqat `ADMIN_IDS`
+uchun qoladi. Cookie faylini hech kimga yubormang va Git’ga qo‘shmang.
 
 ### Story va video sozlamalari
 
@@ -118,6 +122,7 @@ albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
+STORY_ANONYMOUS_PROVIDER=storysaver
 WORKER_CONCURRENCY=10
 AUDIO_CONCURRENCY=2
 WEBHOOK_UPDATE_WORKERS=4
@@ -199,7 +204,7 @@ Docker’da worker uchun faylni read-only volume bilan ulang va konteyner
 ichidagi yo‘lni `INSTAGRAM_COOKIES_FILE` ga yozing; tekshiruv uchun bot
 konteyneriga ham shu faylni shu yo‘lda ulash kerak. Fayl image’ga kiritilmaydi.
 
-Admin hisobidan havolani chatga to‘g‘ridan-to‘g‘ri yuboring. Cookie faylining
+Akkauntsiz provayder o‘chirilgan bo‘lsa, admin hisobidan havolani yuboring. Cookie faylining
 mavjudligi va muddati so‘rov qabul qilinishidan oldin tekshiriladi; Instagram
 sessiyani amalda qabul qilishi esa yuklash paytida tekshiriladi. Story uchun
 avval yt-dlp web transporti, kerak bo‘lsa Instaloader ishlatiladi:
@@ -207,8 +212,11 @@ avval yt-dlp web transporti, kerak bo‘lsa Instaloader ishlatiladi:
 - `https://www.instagram.com/stories/username/123456/` — aynan shu story;
 - `https://www.instagram.com/stories/username/` — barcha ko‘rinadigan faol storylar.
 
-Oddiy foydalanuvchilar story yuklay olmaydi; worker navbatdan olganda ham
-admin ruxsatini qayta tekshiradi. Highlights bu oqimga kirmaydi.
+Oddiy foydalanuvchilar faqat akkauntsiz provayder yoqilganda public story
+yuklay oladi; worker egasining cookie sessiyasini ularga bermaydi. Provayder
+yoqilganda admin uchun ham public yo‘l ishlatiladi, cookie’ga avtomatik fallback
+qilinmaydi. Profil metadata keshi 30 soniya, jami ko‘pi bilan 2 MiB; bitta
+profilga parallel so‘rovlar bitta HTTP so‘rovini bo‘lishadi. Highlights bu oqimga kirmaydi.
 
 ## Admin panel
 

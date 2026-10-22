@@ -32,7 +32,7 @@ from .streaming import StreamingInputFile
 from .texts import TEXT_DEFS_BY_KEY, get_text
 from .watchlist import record_download_if_watched
 from .worker_state import WorkerActivityTracker
-from .validation import validate_instagram_url
+from .validation import is_story_url, validate_instagram_url
 
 
 logger = logging.getLogger(__name__)
@@ -454,7 +454,8 @@ async def process_job(
             )
         # Recheck queued jobs too: an admin may have been removed since
         # enqueueing, or a job may have bypassed the message router.
-        validate_instagram_url(job.source_url, allow_stories=job.user_id in settings.admin_id_set)
+        validate_instagram_url(job.source_url,
+            allow_stories=job.user_id in settings.admin_id_set or settings.public_stories_enabled)
         notify_status_text(bot, job, pool, "checking")
         partial = False
         cache_hit = False
@@ -502,7 +503,12 @@ async def process_job(
 
         if not cache_hit:
             resolve_started = perf_counter()
-            result = await downloader.resolve(job.source_url)
+            if is_story_url(job.source_url) and job.user_id not in settings.admin_id_set:
+                # Public mode must never borrow the owner's cookie session,
+                # even if it could see a private profile that this user cannot.
+                result = await downloader.resolve(job.source_url, allow_story_session=False)
+            else:
+                result = await downloader.resolve(job.source_url)
             logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
             items = result.items
             total = len(items)

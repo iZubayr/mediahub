@@ -42,6 +42,13 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   navbatga qo‘yishi mumkin; eski `MAX_ACTIVE_JOBS_PER_USER` bu yo‘lda ishlatilmaydi.
 - `AUDIO_CONCURRENCY=2`: CPU va disk ishlatadigan audio tayyorlash alohida
   cheklanadi. Oddiy video oqimlari bu limitni kutmaydi.
+- `STORY_ANONYMOUS_PROVIDER=storysaver`: public story rasm/video barcha
+  foydalanuvchilar uchun akkauntsiz olinadi. Chrome, yangi paket yoki API kaliti
+  kerak emas. Username StorySaver’ga yuboriladi; bepul web interfeysining
+  ishlashi kafolatlanmaydi. 15 soniyalik so‘rov chegarasi, ikki parallel metadata
+  so‘rovi, bitta profilga single-flight va 30 soniya/2 MiB umumiy kesh mavjud.
+  Rate-limit bo‘lsa qayta urinish to‘foni o‘rniga vaqtinchalik xabar qaytariladi.
+  Cookie yo‘li hamon adminlarga tegishli; oddiy foydalanuvchi uni ishlata olmaydi.
 - Xatolar yagona `ADMIN_IDS` hisobiga yuboriladi. Bir nechta admin bo‘lsa,
   `ERROR_NOTIFY_CHAT_ID` bilan bitta oluvchini belgilang. Xabarlar maxfiy
   URL yoki tokenlarni o‘z ichiga olmaydi; takroriy xabarlar cheklangan.

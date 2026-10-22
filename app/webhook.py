@@ -86,6 +86,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             stack.push_async_callback(transport.close)
             activity = WorkerActivityTracker(settings.worker_concurrency, "media")
             downloader = InstagramDownloader(settings, transport=transport)
+            stack.push_async_callback(downloader.close)
             queue = DownloadQueue(pool, settings)
             limiter = RateLimiter(pool, settings)
             scheduler = DownloadScheduler(bot, pool, queue, limiter, downloader, settings, activity)
@@ -163,6 +164,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             "media_pending_local": getattr(getattr(app.state, "scheduler", None), "pending_count", 0),
             "python_rss_mb": current_rss_mb(),
             "owner_alerts_enabled": app.state.settings.error_notification_recipient is not None,
+            "public_story_provider": app.state.settings.anonymous_story_provider,
             "update_worker_slots": {
                 "active": inbox_activity.active_count,
                 "capacity": inbox_activity.capacity,

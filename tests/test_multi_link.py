@@ -200,6 +200,20 @@ async def test_admin_without_cookie_is_rejected_before_limits_and_queue(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_public_story_mode_accepts_regular_user_without_a_cookie(monkeypatch):
+    settings = _settings(monkeypatch, ADMIN_IDS="555", STORY_ANONYMOUS_PROVIDER="storysaver")
+    enqueue = AsyncMock(return_value=True)
+    session = MagicMock(side_effect=AssertionError("No cookie precheck in public mode"))
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)
+    monkeypatch.setattr("app.bot.require_story_session", session)
+    dispatcher = create_dispatcher(settings, MagicMock())
+    await dispatcher.feed_update(_make_bot(), Update(update_id=12,
+        message=_make_message("https://instagram.com/stories/nasa/4012912506531989349/", user_id=777)))
+    enqueue.assert_awaited_once()
+    session.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_mixed_valid_and_invalid_links_processes_only_valid_ones(monkeypatch) -> None:
     settings = _settings(monkeypatch)
 

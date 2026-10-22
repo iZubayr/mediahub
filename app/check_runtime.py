@@ -12,6 +12,7 @@ def check_runtime(settings: Settings) -> bool:
     print(f"Media slots: {settings.worker_concurrency}; immediate execution, overflow queued; no idle queue polling")
     print(f"Audio preparation slots: {settings.audio_concurrency}; shared bounded HTTP client")
     print(f"Owner error notifications: {'enabled' if settings.error_notification_recipient is not None else 'disabled'}")
+    print(f"Public story provider: {settings.anonymous_story_provider}; Instagram cookie session stays admin-only")
     print(f"Webhook update workers: {settings.webhook_update_workers}")
     print(
         "Database pool: "

@@ -86,6 +86,15 @@ class Settings(BaseSettings):
     # This is only needed for posts that Instagram lets a logged-in account
     # view but deliberately hides from anonymous server requests.
     instagram_cookies_file: str = Field(default="", alias="INSTAGRAM_COOKIES_FILE")
+    # Opt-in public story lookup through a third-party service, without IG
+    # credentials. Keep disabled until its network path has been verified.
+    anonymous_story_provider: Literal["disabled", "storysaver"] = Field(
+        default="disabled", alias="STORY_ANONYMOUS_PROVIDER",
+    )
+
+    @property
+    def public_stories_enabled(self) -> bool:
+        return self.anonymous_story_provider == "storysaver"
     # Resolved Instagram CDN URLs are signed, so keep this deliberately
     # short. Zero disables the process-local resolve cache/single-flight
     # result reuse (single-flight itself remains unnecessary in that mode).

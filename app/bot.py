@@ -155,6 +155,8 @@ def create_dispatcher(
             requests_per_minute=requests_per_minute,
             daily_download_limit=daily_download_limit,
         )
+        if settings.public_stories_enabled:
+            text += "\n\n" + await get_text(pool, "public_story_help")
         await message.answer(text)
 
     @router.message(Command("audio"), F.chat.type == ChatType.PRIVATE)
@@ -222,14 +224,13 @@ def create_dispatcher(
         rejected: list[str] = []
         for raw_url in source_urls:
             try:
-                # Stories need an Instagram session. Only the account owner
-                # and admins may submit them; all other users keep receiving
-                # a generic permission/unsupported-link validation message.
+                # Public provider mode is open to everyone. Cookie sessions
+                # remain limited to admins and are rechecked by the worker.
                 validated = validate_instagram_url(
                     raw_url,
-                    allow_stories=is_admin(settings, user_id),
+                    allow_stories=is_admin(settings, user_id) or settings.public_stories_enabled,
                 )
-                if is_story_url(validated):
+                if is_story_url(validated) and not settings.public_stories_enabled:
                     await asyncio.to_thread(require_story_session, settings.instagram_cookies_file)
                 valid_urls.append(validated)
             except (InvalidInstagramUrl, AuthenticationRequired) as validation_error:

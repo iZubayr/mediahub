@@ -47,6 +47,12 @@ TEXT_DEFS: list[TextDef] = [
         help="/help buyrug‘iga javob. {requests_per_minute} va {daily_download_limit} avtomatik almashtiriladi.",
     ),
     TextDef(
+        key="public_story_help",
+        label="Public story yordami",
+        default="Public akkauntning story havolasini ham yuborishingiz mumkin. Instagram akkauntingizni ulash shart emas.",
+        help="Akkauntsiz public story funksiyasi yoqilganda /help oxiriga qo‘shiladi.",
+    ),
+    TextDef(
         key="audio_started",
         label="Audio rejimi (/audio)",
         default=(

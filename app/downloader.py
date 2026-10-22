@@ -27,6 +27,7 @@ from .errors import (
 from .instagram_session import load_instagram_cookies, require_story_session
 from .mp4_audio import probe_mp4_audio
 from .story_extractor import InstagramStoryMediaIE
+from .public_stories import PublicStories
 from .validation import ALLOWED_HOSTS, STORY_PATH, is_story_url
 
 
@@ -127,6 +128,7 @@ class InstagramDownloader:
     def __init__(self, settings: Settings, *, transport=None) -> None:
         self.settings = settings
         self.transport = transport
+        self.public_stories = PublicStories(transport) if settings.public_stories_enabled else None
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
         self._cookie_file = (
             configured_cookie_file.strip()
@@ -162,7 +164,13 @@ class InstagramDownloader:
         self._resolve_cache: OrderedDict[str, tuple[float, ResolveResult]] = OrderedDict()
         self._resolve_inflight: dict[str, asyncio.Task[ResolveResult]] = {}
 
-    async def resolve(self, source_url: str) -> ResolveResult:
+    async def resolve(self, source_url: str, *, allow_story_session: bool = True) -> ResolveResult:
+        if is_story_url(source_url):
+            if self.public_stories is not None:
+                info = await self.public_stories.resolve(source_url)
+                return await self._resolve_result(source_url, info, False)
+            if not allow_story_session:
+                raise AuthenticationRequired("Public story uchun akkauntsiz olish xizmati yoqilmagan.")
         cache_key = self._resolve_cache_key(source_url)
         if cache_key is None or self._resolve_cache_ttl <= 0:
             return await self._resolve_uncached(source_url)
@@ -216,6 +224,10 @@ class InstagramDownloader:
         except DownloadError as exc:
             raise self._map_download_error(exc) from None
 
+        return await self._resolve_result(source_url, info, partial)
+
+    async def _resolve_result(self, source_url: str, info: dict[str, Any], partial: bool) -> ResolveResult:
+
         if not isinstance(info, dict):
             raise MediaNotFound("Media ma’lumotlari topilmadi.")
 
@@ -258,6 +270,10 @@ class InstagramDownloader:
             items=items,
             partial=partial and len(items) == 1 and urlparse(source_url).path.startswith("/p/"),
         )
+
+    async def close(self):
+        if self.public_stories is not None:
+            await self.public_stories.close()
 
     def _audio_checked_items(
         self, source_url: str, raw_entries: list[dict[str, Any]],

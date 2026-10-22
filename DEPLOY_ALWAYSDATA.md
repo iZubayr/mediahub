@@ -256,7 +256,8 @@ yubormang: navbat commit’i va claim vaqti bir-birini qisman qoplaydi.
   saqlanadi. «Tekshirish» callback’i salbiy cache’ni majburan yangilaydi;
   admin kanalni o‘zgartirsa barcha membership shortcutlar bekor qilinadi.
 - Instagram resolve natijasi 30 soniya process-local saqlanadi va bir xil
-  parallel resolve’lar bitta requestni bo‘lishadi. Story keshlanmaydi.
+  parallel resolve’lar bitta requestni bo‘lishadi. Cookie bilan olinadigan story
+  keshlanmaydi; akkauntsiz provayder metadata keshi alohida 30 soniya/2 MiB.
 - Muvaffaqiyatli, to‘liq single-item public post/Reel Telegram `file_id`i
   24 soat saqlanadi. Cache hit Instagram resolve/streamni butunlay chetlab
   o‘tadi; Telegram IDni rad etsa u o‘chirilib, shu job normal oqimda davom etadi.
