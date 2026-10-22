@@ -649,3 +649,16 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
 - Mahalliy to‘liq suite: **815 passed, 38 skipped**, 108.23 s.
   `pip check`, `compileall`, `git diff --check`, `app.check_runtime` o‘tdi.
   Jonli tezlik va Telegram tekshiruvi deploy hisobotiga alohida yoziladi.
+
+## Downloader ogohlantirishining xato turi (2026-10-22)
+
+- Production logida bitta `all_fallbacks_exhausted` hodisasi topildi:
+  yt-dlp bo‘sh Instagram media javobidan keyin qayta uringan, Instaloader va
+  Open Graph ham natija bermagan; jami 3692 ms. Server va database sog‘lom,
+  oddiy worker `job_failed` hodisasi yo‘q edi.
+- Owner alert handler traceback bo‘lmagan ERROR loglarga oldin avtomatik
+  `RuntimeError` deb yozar edi. Endi downloader haqiqiy exception klassini
+  `fault_type` sifatida beradi. Traceback mavjud bo‘lsa, haqiqiy exception
+  ustuvor; turi ma’lum bo‘lmagan ERROR log `LoggedError` deb belgilanadi.
+- Exception matni, havola va diagnostika Telegram bildirishnomasiga
+  ko‘chirilmaydi. Deduplication, limit va fon orqali yuborish saqlangan.

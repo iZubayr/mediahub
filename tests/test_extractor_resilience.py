@@ -48,6 +48,19 @@ def test_inline_metadata_handles_media_aliases_without_loading_other_sites(host)
     assert observed==[('https://www.instagram.com/reel/Example/',{'Instagram'})]
 
 
+def test_exhausted_extractor_fallbacks_attach_actual_exception_class(caplog):
+    downloader=InstagramDownloader(Settings())
+    with (
+        patch('app.downloader.YoutubeDL.extract_info',side_effect=DownloadError('There is no video in this post')),
+        patch.object(downloader,'_extract_via_instaloader',side_effect=UnsupportedMedia('No media')),
+        patch.object(downloader,'_extract_open_graph',side_effect=UnsupportedMedia('No public metadata')),
+        pytest.raises(DownloadError),
+    ):
+        downloader._extract_info('https://instagram.com/reel/Example/')
+    records=[record for record in caplog.records if record.msg.startswith('all_fallbacks_exhausted')]
+    assert len(records)==1 and records[0].fault_type is DownloadError
+
+
 def test_video_thumbnail_is_preserved_when_selecting_a_different_format():
     item = InstagramDownloader(Settings())._to_media_item({
         'id':'video','thumbnails':[{'url':'https://scontent.cdninstagram.com/small.jpg'},

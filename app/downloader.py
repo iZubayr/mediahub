@@ -654,6 +654,7 @@ class InstagramDownloader:
                         "all_fallbacks_exhausted url=%s total_ms=%.0f",
                         source_url,
                         (perf_counter() - chain_started) * 1000,
+                        extra={"fault_type": type(exc)},
                     )
                 raise
         if not isinstance(info, dict):

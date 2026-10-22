@@ -7,6 +7,7 @@ import pytest
 from app.alerts import Fault, OwnerAlerts
 from app.config import Settings
 from app.runtime_marker import RuntimeMarker
+from yt_dlp.utils import DownloadError
 
 
 @pytest.mark.asyncio
@@ -48,6 +49,40 @@ async def test_notification_failure_does_not_stop_the_sender():
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_extractor_alert_reports_download_error_without_copying_diagnostics():
+    bot=MagicMock(send_message=AsyncMock())
+    alerts=OwnerAlerts(bot,123)
+    alerts.install()
+    try:
+        logging.getLogger('app.downloader').error('all_fallbacks_exhausted SECRET_URL',extra={'fault_type':DownloadError})
+        await asyncio.sleep(0)
+        fault=await alerts.queue.get()
+        assert fault==Fault('downloader','DownloadError')
+        await alerts.send(fault)
+        payload=bot.send_message.await_args.args[1]
+        assert 'DownloadError' in payload and 'RuntimeError' not in payload and 'SECRET_URL' not in payload
+    finally:
+        alerts.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_alert_does_not_invent_runtime_error_and_preserves_real_exception_type():
+    alerts=OwnerAlerts(MagicMock(),123)
+    alerts.install()
+    try:
+        logging.getLogger('app.downloader').error('SECRET_MESSAGE',extra={'fault_type':'SECRET_TYPE'})
+        try:
+            raise RuntimeError('SECRET_EXCEPTION')
+        except RuntimeError:
+            logging.getLogger('app.downloader').exception('SECRET_LOG',extra={'fault_type':DownloadError})
+        await asyncio.sleep(0)
+        faults=[alerts.queue.get_nowait(),alerts.queue.get_nowait()]
+        assert [fault.kind for fault in faults]==['LoggedError','RuntimeError']
+    finally:
+        alerts.uninstall()
 
 
 def test_alert_recipient_is_only_the_explicit_owner_or_unique_admin():

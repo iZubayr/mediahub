@@ -26,7 +26,9 @@ class _ErrorHandler(logging.Handler):
         if not record.name.startswith("app.") or record.name == __name__:
             return
         # Never copy exception messages, URLs, SQL arguments or tracebacks.
-        kind = record.exc_info[0].__name__ if record.exc_info and record.exc_info[0] else "RuntimeError"
+        error_type = record.exc_info[0] if record.exc_info and record.exc_info[0] else getattr(record, "fault_type", None)
+        kind = (error_type.__name__ if isinstance(error_type, type) and issubclass(error_type, BaseException)
+                else "LoggedError")
         stage = record.name.removeprefix("app.")
         fault = Fault(re.sub(r"[^a-zA-Z0-9_.]", "", stage)[:50], kind[:80])
         try:
