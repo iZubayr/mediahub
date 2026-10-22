@@ -662,3 +662,28 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   ustuvor; turi ma’lum bo‘lmagan ERROR log `LoggedError` deb belgilanadi.
 - Exception matni, havola va diagnostika Telegram bildirishnomasiga
   ko‘chirilmaydi. Deduplication, limit va fon orqali yuborish saqlangan.
+
+## Inline qidiruv va muqova kechikishi (2026-10-22)
+
+- O‘zgarishdan oldingi server o‘lchovi: yangi public metadata + tayyor
+  Telegram video natijasi 1397.71 ms, takroriy natija 2.64 ms; muqova
+  150978 bayt va CDN’dan birinchi olish 18.37 ms. Bu Telegram ilovasida
+  foydalanuvchiga ko‘rinish vaqtining to‘liq o‘lchovi emas.
+- Inline uchun cookiesiz yt-dlp ulanishlari ko‘pi bilan ikkita bo‘sh
+  sessiyada saqlanadi; har biri bir vaqtning o‘zida bitta thread’ga beriladi.
+  Xato bergan yoki 60 soniya ishlatilmagan sessiya yopiladi. Owner session
+  bu pool’ga tushmaydi, metadata/public proof muddati o‘zgarmagan.
+- Inline tarmoq bosqichlari uchun timeout 4 soniya, yt-dlp yashirin
+  retry’lari o‘chirilgan; oddiy yuklashning timeout va retry’lari saqlangan.
+  Bu sekin ulanishlar inline slotlarni egallab turish vaqtini kamaytiradi.
+- Inline eng kichik kamida 240px muqovani tanlaydi; asl media sifati
+  saqlanadi. Muqova olish audio tekshiruvi bilan bir vaqtda boshlanadi,
+  parallel Telegram so‘rovlari bitta CDN so‘roviga birlashadi. Fon ishlari,
+  kutayotgan yuklashlar, baytlar va takroriy xatolar chegaralangan.
+- Muvaffaqiyatli post uchun shaxsiy Telegram cache 25 soniyagacha,
+  har doim qolgan public proof muddatidan qisqa. Story va bo‘sh natijalar
+  Telegram’da cache qilinmaydi. Muqova HTTP cache ham signed ticket
+  muddatidan oshmaydi.
+- Mahalliy to‘liq suite: **825 passed, 38 skipped**, 123.06 s.
+  Windows’da Linux/PostgreSQL muhitiga tegishli tekshiruvlar skip bo‘lgan;
+  GitHub Actions PostgreSQL bilan to‘liq tekshiradi.

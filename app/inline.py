@@ -42,7 +42,7 @@ TICKET_TTL = 120
 FETCH_BUDGET = 16
 MAX_PREVIEW_BYTES = 512 * 1024
 MAX_PREVIEW_CACHE_BYTES = 4 * 1024 * 1024
-PERSONAL_CACHE_SECONDS = 5
+PERSONAL_CACHE_SECONDS = 25
 
 
 def public_media_url(url: str) -> bool:
@@ -88,6 +88,9 @@ class InlineService:
         self.admissions = OrderedDict()
         self.admission_tasks = set()
         self.previews = OrderedDict()
+        self.preview_tasks = {}
+        self.preview_warmers = set()
+        self.preview_failures = OrderedDict()
         self.audio_proofs = OrderedDict()
         self.verified_audio = OrderedDict()
         self.verified_audio_items = 0
@@ -258,6 +261,47 @@ class InlineService:
         if cached and cached[0] > time():
             self.previews.move_to_end(url)
             return cached[1]
+        if self.preview_failures.get(url, 0) > monotonic():
+            return None
+        task = self.preview_tasks.get(url)
+        if task is None:
+            if len(self.preview_tasks) >= 4:
+                return None
+            task = asyncio.create_task(self._fetch_preview(ticket), name='inline-preview')
+            self.preview_tasks[url] = task
+
+            def finished(done):
+                if self.preview_tasks.get(url) is done:
+                    self.preview_tasks.pop(url, None)
+                if not done.cancelled():
+                    done.exception()
+
+            task.add_done_callback(finished)
+        # Telegram's HEAD/GET and prefetch all share one origin request. A
+        # superseded query must not cancel a cover already needed by Telegram.
+        return await asyncio.shield(task)
+
+    def warm_preview(self, item, *, story):
+        if (self.transport is None or not isinstance(item.thumbnail_url, str)
+                or not public_media_url(item.thumbnail_url) or not public_media_url(item.url)
+                or len(self.preview_warmers) >= 4):
+            return
+        _, ticket = self.ticket(item, story=story)
+        # preview() itself owns and bounds the fetch. Track the short launcher
+        # too, so shutdown cannot leave an unobserved task behind.
+        task = asyncio.create_task(self.preview(ticket), name='inline-preview-warm')
+        self.preview_warmers.add(task)
+
+        def finished(done):
+            self.preview_warmers.discard(done)
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(finished)
+
+    async def _fetch_preview(self, ticket):
+        url = ticket.item.thumbnail_url
+        started = monotonic()
         try:
             async with asyncio.timeout(4):
                 async with self.preview_slots:
@@ -269,6 +313,9 @@ class InlineService:
                     async with self.transport.client.stream('GET', url,
                         headers=ticket.item.headers, follow_redirects=False) as response:
                         response.raise_for_status()
+                        advertised = response.headers.get('content-length', '')
+                        if advertised.isascii() and advertised.isdecimal() and int(advertised) > MAX_PREVIEW_BYTES:
+                            raise ValueError('Preview too large')
                         async for chunk in response.aiter_bytes(chunk_size=65536):
                             if len(content)+len(chunk) > MAX_PREVIEW_BYTES:
                                 raise ValueError('Preview too large')
@@ -276,6 +323,8 @@ class InlineService:
                     if not content.startswith(b'\xff\xd8'):
                         raise ValueError('Not a JPEG preview')
                     body = bytes(content)
+                    if ticket.expires_at <= time():
+                        return None
                     previous = self.previews.pop(url, None)
                     if previous:
                         self.preview_bytes -= len(previous[1])
@@ -284,8 +333,13 @@ class InlineService:
                     while self.preview_bytes > MAX_PREVIEW_CACHE_BYTES or len(self.previews) > MAX_ENTRIES:
                         _, expired = self.previews.popitem(last=False)
                         self.preview_bytes -= len(expired[1])
+                    logger.info('inline_preview_ready elapsed_ms=%.0f bytes=%s', (monotonic()-started)*1000, len(body))
                     return body
         except Exception as error:
+            self.preview_failures[url] = monotonic()+1
+            self.preview_failures.move_to_end(url)
+            while len(self.preview_failures) > MAX_ENTRIES:
+                self.preview_failures.popitem(last=False)
             logger.info('inline_preview_unavailable error=%s', type(error).__name__)
             return None
 
@@ -462,6 +516,9 @@ class InlineService:
             if cache_source and (story or len(result.items) == 1):
                 if not (checked_public_story and self.downloader._resolve_cache_key(cache_source) == key):
                     cached_items[index] = await self.read_cache(cache_source, story)
+        for index, item in enumerate(result.items[:2], 1):
+            if cached_items.get(index) is None:
+                self.warm_preview(item, story=story)
         if any(item.media_type == 'video' and item.has_audio is not True
                and (cached_items.get(index) is None or cached_items[index].media_type != 'video')
                for index, item in enumerate(result.items[:50], 1)):
@@ -498,12 +555,14 @@ class InlineService:
                     thumbnail_url=root+'/thumbnail.jpg', title=title,
                     video_width=item.width, video_height=item.height, video_duration=item.duration, **common))
             else:
-                results.append(InlineQueryResultPhoto(photo_url=root+'/photo.jpg', thumbnail_url=root+'/photo.jpg',
+                results.append(InlineQueryResultPhoto(photo_url=root+'/photo.jpg',
+                    thumbnail_url=root+('/thumbnail.jpg' if item.thumbnail_url else '/photo.jpg'),
                     title=title, photo_width=item.width, photo_height=item.height, **common))
         return results
 
     async def close(self):
-        tasks = list(self.query_tasks.values()) + list(self.admission_tasks) + list(self.inflight.values())
+        tasks = (list(self.query_tasks.values()) + list(self.admission_tasks) + list(self.inflight.values())
+                 + list(self.preview_tasks.values()) + list(self.preview_warmers))
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -521,6 +580,9 @@ class InlineService:
         self.admissions.clear()
         self.admission_tasks.clear()
         self.previews.clear()
+        self.preview_tasks.clear()
+        self.preview_warmers.clear()
+        self.preview_failures.clear()
         self.audio_proofs.clear()
         self.verified_audio.clear()
         self.verified_audio_items = 0
@@ -582,6 +644,8 @@ def add_inline_routes(app):
                 return response
             cover = await service.preview(ticket)
             content = cover or Path(__file__).with_name('assets').joinpath('inline-preview.jpg').read_bytes()
+            if cover:
+                headers['Cache-Control'] = f'private, max-age={max(0, int(ticket.expires_at-time()))}'
             return Response(content=content, media_type='image/jpeg', headers=headers)
         expected = 'photo.jpg' if ticket.item.media_type == 'photo' else 'video.mp4'
         if filename != expected:

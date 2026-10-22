@@ -781,3 +781,61 @@ async def test_checked_audio_cache_bounds_total_items(service,monkeypatch):
         service.remember_audio(url,ResolveResult([item(),item()]))
     assert service.verified_audio_items==2
     assert len(service.verified_audio)==1
+
+
+@pytest.mark.asyncio
+async def test_preview_prefetch_overlaps_audio_and_survives_query_cancellation(service, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    requests = []
+    async def origin(request):
+        requests.append(request)
+        started.set()
+        await release.wait()
+        return httpx.Response(200, content=b'\xff\xd8actual-cover')
+    await service.transport.client.aclose()
+    service.transport.client = httpx.AsyncClient(transport=httpx.MockTransport(origin))
+    media = replace(item(),has_audio=None,thumbnail_url='https://cdn.storysaver.org/cover.jpg')
+    service.downloader.resolve.return_value = ResolveResult([media])
+    async def audio(url, result):
+        await started.wait()
+        await release.wait()
+        return ResolveResult([replace(media,has_audio=True)])
+    monkeypatch.setattr(service,'probe_selected_audio',audio)
+    query = asyncio.create_task(service.results(URL))
+    await asyncio.wait_for(started.wait(),1)
+    ticket = next(iter(service.tickets.values()))
+    followers = [asyncio.create_task(service.preview(ticket)) for _ in range(5)]
+    query.cancel()
+    await asyncio.gather(query,return_exceptions=True)
+    release.set()
+    assert await asyncio.gather(*followers) == [b'\xff\xd8actual-cover']*5
+    assert len(requests) == 1
+    assert service.preview_slots._value == 2
+
+
+@pytest.mark.asyncio
+async def test_preview_origin_failure_is_briefly_deduplicated_and_can_recover(service, monkeypatch):
+    calls = []
+    async def origin(request):
+        calls.append(request)
+        return httpx.Response(503) if len(calls)==1 else httpx.Response(200,content=b'\xff\xd8cover')
+    await service.transport.client.aclose()
+    service.transport.client = httpx.AsyncClient(transport=httpx.MockTransport(origin))
+    _,ticket = service.ticket(replace(item(),thumbnail_url='https://cdn.storysaver.org/cover.jpg'),story=False)
+    clock = [100.0]
+    monkeypatch.setattr(inline,'monotonic',lambda:clock[0])
+    assert await service.preview(ticket) is None
+    assert await service.preview(ticket) is None
+    assert len(calls)==1
+    clock[0] += 1.1
+    assert await service.preview(ticket) == b'\xff\xd8cover'
+    assert len(calls)==2
+
+
+@pytest.mark.asyncio
+async def test_photo_card_uses_small_preview_but_delivers_original_photo(service):
+    media = replace(item('photo'),thumbnail_url='https://cdn.storysaver.org/small.jpg')
+    service.downloader.resolve.return_value=ResolveResult([media])
+    result=(await service.results(URL))[0]
+    assert result.thumbnail_url.endswith('/thumbnail.jpg')
+    assert result.photo_url.endswith('/photo.jpg')

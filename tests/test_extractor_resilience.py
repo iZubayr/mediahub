@@ -41,6 +41,8 @@ def test_inline_metadata_handles_media_aliases_without_loading_other_sites(host)
     observed=[]
     def extract(client,url,**kwargs):
         observed.append((url,set(client._ies)))
+        assert client.params['socket_timeout'] == 4
+        assert client.params['retries'] == client.params['extractor_retries'] == 0
         return {'url':'https://scontent.cdninstagram.com/video.mp4','ext':'mp4'}
     with patch('app.downloader.YoutubeDL.extract_info',autospec=True,side_effect=extract):
         info,partial=downloader._extract_info(f'https://{host}/reel/Example/')
@@ -218,3 +220,83 @@ def test_instaloader_nonfatal_errors_do_not_print_raw_sensitive_diagnostics(caps
         downloader._extract_via_instaloader("https://instagram.com/p/example/")
     output = capsys.readouterr()
     assert "private-session-value" not in output.out + output.err + caplog.text
+
+
+@pytest.mark.asyncio
+async def test_inline_reuses_only_exclusive_healthy_anonymous_sessions(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=True)
+    clients = []
+    def create(*args):
+        client = MagicMock()
+        client._mediahub_failed = False
+        clients.append(client)
+        return client
+    monkeypatch.setattr(downloader, '_metadata_client', create)
+    url = 'https://www.instagram.com/reel/Example/'
+    with downloader._extraction_client({}, url) as first:
+        pass
+    with downloader._extraction_client({}, url) as reused:
+        assert reused is first
+    barrier = Barrier(2)
+    def lease():
+        with downloader._extraction_client({}, url) as client:
+            barrier.wait(timeout=5)
+            return id(client)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert len(set(executor.map(lambda _: lease(), range(2)))) == 2
+    assert len(downloader._metadata_sessions) == 2
+    await downloader.close()
+    assert not downloader._metadata_sessions
+    assert all(client.close.call_count == 1 for client in clients)
+
+
+@pytest.mark.asyncio
+async def test_failed_or_expired_anonymous_session_is_discarded(monkeypatch):
+    import app.downloader as module
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=True)
+    clients = []
+    def create(*args):
+        client = MagicMock()
+        client._mediahub_failed = False
+        clients.append(client)
+        return client
+    monkeypatch.setattr(downloader, '_metadata_client', create)
+    clock = [100.0]
+    monkeypatch.setattr(module, 'monotonic', lambda: clock[0])
+    url = 'https://www.instagram.com/reel/Example/'
+    with downloader._extraction_client({}, url) as failed:
+        failed._mediahub_failed = True
+    assert failed.close.call_count == 1 and not downloader._metadata_sessions
+    with downloader._extraction_client({}, url) as expired:
+        pass
+    clock[0] += 61
+    with downloader._extraction_client({}, url) as fresh:
+        assert fresh is not expired and fresh is not failed
+    assert expired.close.call_count == 1
+    await downloader.close()
+
+
+def test_owner_session_is_never_reused_by_inline_pool(monkeypatch):
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=True)
+    downloader._cookie_file = 'owner-session'
+    factory = MagicMock()
+    monkeypatch.setattr(downloader, '_metadata_client', factory)
+    with downloader._extraction_client({}, 'https://www.instagram.com/reel/Example/'):
+        pass
+    assert not downloader._metadata_sessions
+    factory.return_value.__exit__.assert_called_once()
+
+
+def test_inline_selects_small_cover_without_reducing_delivered_photo_quality():
+    info = {'url':'https://scontent.cdninstagram.com/full.jpg','ext':'jpg',
+            'thumbnail':'https://scontent.cdninstagram.com/full.jpg',
+            'thumbnails':[{'url':'https://scontent.cdninstagram.com/tiny.jpg','width':64,'height':64},
+                          {'url':'https://scontent.cdninstagram.com/small.jpg','width':320,'height':320},
+                          {'url':'https://scontent.cdninstagram.com/full.jpg','width':1080,'height':1080}]}
+    normal = InstagramDownloader(Settings())._to_media_item(info,index=1)
+    small = InstagramDownloader(Settings(),metadata_only=True)._to_media_item(info,index=1)
+    assert normal.thumbnail_url.endswith('/full.jpg')
+    assert small.thumbnail_url.endswith('/small.jpg')
+    assert small.url == normal.url == info['url']

@@ -1,5 +1,6 @@
 import asyncio
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from html import unescape
@@ -8,6 +9,7 @@ import math
 from pathlib import Path
 import re
 import time
+from threading import Lock
 from time import monotonic, perf_counter
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -180,6 +182,9 @@ class InstagramDownloader:
         )
         self._resolve_cache: OrderedDict[str, tuple[float, ResolveResult]] = OrderedDict()
         self._resolve_inflight: dict[str, asyncio.Task[ResolveResult]] = {}
+        self._metadata_sessions = []
+        self._metadata_session_lock = Lock()
+        self._metadata_sessions_closed = False
 
     async def resolve(self, source_url: str, *, allow_story_session: bool = True) -> ResolveResult:
         story = is_story_url(source_url)
@@ -324,6 +329,11 @@ class InstagramDownloader:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._resolve_inflight.clear()
         self._resolve_cache.clear()
+        with self._metadata_session_lock:
+            self._metadata_sessions_closed = True
+            sessions, self._metadata_sessions = self._metadata_sessions, []
+        for _, client in sessions:
+            client.close()
         if self.public_stories is not None:
             await self.public_stories.close()
 
@@ -510,11 +520,15 @@ class InstagramDownloader:
             # (observed in production logs: usually 1-3s) while still
             # failing fast enough that a stuck request doesn't block
             # capacity for other users for minutes.
-            "socket_timeout": 15,
+            "socket_timeout": 4 if self.metadata_only else 15,
         }
+        if self.metadata_only:
+            # An inline answer has an eight-second deadline. Hidden network
+            # retries must not occupy its bounded lookup slots for minutes.
+            options.update(retries=0, extractor_retries=0)
         # YoutubeDL keeps and mutates the params mapping it receives. Always
         # pass a copy so a later cookie-less client starts with clean options.
-        with self._metadata_client(options.copy(), source_url) as ydl:
+        with self._extraction_client(options.copy(), source_url) as ydl:
             if self._cookie_file:
                 # cookiefile makes yt-dlp write the jar on close. Separate
                 # in-memory jars avoid concurrent writes and support a
@@ -530,6 +544,8 @@ class InstagramDownloader:
                     (perf_counter() - chain_started) * 1000,
                 )
             except DownloadError as exc:
+                # A rejected anonymous session must not poison later links.
+                ydl._mediahub_failed = True
                 logger.info(
                     "instagram_extract_stage stage=ytdlp outcome=failed elapsed_ms=%.0f error=%s",
                     (perf_counter() - stage_started) * 1000,
@@ -670,6 +686,34 @@ class InstagramDownloader:
             return client
         return YoutubeDL(options)
 
+    @contextmanager
+    def _extraction_client(self, options, source_url):
+        # Each anonymous client owns its cookie jar, initialized extractor and
+        # HTTP connections. Lease it to one thread at a time; never put an
+        # owner-authenticated client in this pool. Public visibility is still
+        # checked for every uncached URL, using the same extractor as before.
+        if not self.metadata_only or self._cookie_file or not InstagramIE.suitable(source_url):
+            with self._metadata_client(options, source_url) as client:
+                yield client
+            return
+        with self._metadata_session_lock:
+            idle = self._metadata_sessions.pop() if self._metadata_sessions else None
+        if idle is not None and monotonic()-idle[0] >= 60:
+            idle[1].close()
+            idle = None
+        client = idle[1] if idle else self._metadata_client(options, source_url)
+        reusable = False
+        try:
+            yield client
+            reusable = not getattr(client, '_mediahub_failed', False)
+        finally:
+            with self._metadata_session_lock:
+                keep = reusable and not self._metadata_sessions_closed and len(self._metadata_sessions) < 2
+                if keep:
+                    self._metadata_sessions.append((monotonic(), client))
+            if not keep:
+                client.close()
+
     def _extract_story(self, source_url: str) -> dict[str, Any]:
         jar = require_story_session(self._cookie_file)
         match = STORY_PATH.fullmatch(urlparse(source_url).path)
@@ -763,7 +807,7 @@ class InstagramDownloader:
             save_metadata=False,
             compress_json=False,
             max_connection_attempts=1,
-            request_timeout=20,
+            request_timeout=4 if self.metadata_only else 20,
         )
         loader.context.error = _instaloader_error
         try:
@@ -827,7 +871,7 @@ class InstagramDownloader:
         """
         try:
             with httpx.Client(
-                timeout=30.0,
+                timeout=4.0 if self.metadata_only else 30.0,
                 follow_redirects=True,
                 headers={"User-Agent": "Mozilla/5.0"},
             ) as client:
@@ -947,10 +991,24 @@ class InstagramDownloader:
             width=self._positive_dimension(entry.get("width")),
             height=self._positive_dimension(entry.get("height")),
             duration=self._positive_dimension(entry.get("duration")),
-            thumbnail_url=entry.get("thumbnail") or next((thumb.get("url")
-                for thumb in reversed(entry.get("thumbnails") or []) if isinstance(thumb, dict) and thumb.get("url")), None),
+            thumbnail_url=self._thumbnail_url(entry),
             has_audio=False if entry.get("acodec") == "none" and media_type == "video" else None,
         )
+
+    def _thumbnail_url(self, entry):
+        thumbnails = [thumb for thumb in entry.get('thumbnails') or []
+                      if isinstance(thumb, dict) and isinstance(thumb.get('url'), str)]
+        if self.metadata_only:
+            sized = [(max(self._positive_dimension(thumb.get('width')) or 0,
+                          self._positive_dimension(thumb.get('height')) or 0), thumb['url'])
+                     for thumb in thumbnails]
+            # Inline cards need a small cover, not the full-resolution image.
+            # Prefer the smallest source at least 240px across; photo delivery
+            # continues to use the original full-resolution media URL.
+            useful = [candidate for candidate in sized if candidate[0] >= 240]
+            if useful:
+                return min(useful)[1]
+        return entry.get('thumbnail') or next((thumb['url'] for thumb in reversed(thumbnails)), None)
 
     @staticmethod
     def _audio_rank(entry: dict[str, Any]) -> int:
