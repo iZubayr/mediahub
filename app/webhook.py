@@ -22,6 +22,7 @@ from .db import create_pool, fetchval_with_retry
 from .downloader import InstagramDownloader
 from .errors import QueueFull
 from .limits import RateLimiter
+from .inline import add_inline_routes
 from .logging_config import configure_logging, log_runtime_settings, current_rss_mb
 from .queue import DownloadQueue
 from .webhook_inbox import WebhookInbox, inbox_recovery_loop, inbox_worker
@@ -109,6 +110,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 request_timeout=20,
             )
             app.state.pool, app.state.bot, app.state.inbox = pool, bot, inbox
+            app.state.inline_service = dispatcher["inline_service"]
             app.state.media_activity = activity
             app.state.scheduler, app.state.alerts = scheduler, alerts
             tasks = [asyncio.create_task(scheduler.run(), name="media-scheduler"), alert_task]
@@ -133,6 +135,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="MediaHub Webhook", version="0.4.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
+    add_inline_routes(app)
 
     @app.get("/live")
     async def live():

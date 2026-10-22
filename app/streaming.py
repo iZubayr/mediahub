@@ -22,13 +22,14 @@ class StreamingInputFile(InputFile):
     an upload-body exception in TelegramNetworkError.
     """
 
-    def __init__(self, item: "MediaItem", settings: Settings, client: httpx.AsyncClient):
+    def __init__(self, item: "MediaItem", settings: Settings, client: httpx.AsyncClient, *, follow_redirects: bool | None = None):
         super().__init__(filename=item.filename, chunk_size=STREAM_CHUNK_SIZE)
         self.item = item
         self.settings = settings
         self.client = client
         self.source_error: MediaHubError | None = None
         self.bytes_sent = 0
+        self.follow_redirects = follow_redirects
 
     async def read(self, bot: Bot) -> AsyncGenerator[bytes, None]:
         self.source_error = None
@@ -40,7 +41,8 @@ class StreamingInputFile(InputFile):
             # comparable with the bytes actually relayed.
             headers = httpx.Headers(self.item.headers)
             headers["Accept-Encoding"] = "identity"
-            async with self.client.stream("GET", self.item.url, headers=headers) as response:
+            options = {} if self.follow_redirects is None else {"follow_redirects": self.follow_redirects}
+            async with self.client.stream("GET", self.item.url, headers=headers, **options) as response:
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 if content_type.startswith("text/") or content_type in {"application/json", "application/xhtml+xml"}:

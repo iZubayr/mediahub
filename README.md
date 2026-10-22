@@ -11,6 +11,10 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   `⏹ Stop` rejimni o‘chiradi, `/audio` va tugmali holat xabarlarini o‘chiradi;
   keyingi havolalar odatiy media sifatida ishlanadi. Navbatga kirgan ish o‘z
   rejimini saqlaydi. Ovozsiz video yoki rasmdan audio yuborilmaydi;
+- **inline rejim** — boshqa chatda `@hubm_bot <Instagram havolasi>` yozilganda
+  public video va rasmlar tanlash uchun chiqadi. Natija bosilganda o‘sha
+  chatga media yuboriladi; carousel elementlari alohida tanlanadi.
+  `/start`, `/audio`, story va admin panel odatdagidek ishlaydi;
 - public Reel, video, rasm va carousel uchun downloader adapteri —
   `yt-dlp` orqali, `ignore_no_formats_error=True` bilan carousel’dagi har
   bir slaydni alohida qayta ishlaydi; format topilmagan (rasm) slaydlar
@@ -100,6 +104,19 @@ Standart `disabled` rejimida oldingi cookie bilan story olish faqat `ADMIN_IDS`
 uchun qoladi. Cookie faylini hech kimga yubormang va Git’ga qo‘shmang.
 
 ### Story va video sozlamalari
+
+Inline’ni yoqish uchun BotFather’da `/setinline` → bot username’i →
+`Instagram havolasini yuboring` placeholder’ini yuboring. Webhook ro‘yxatiga
+`inline_query` update’i avtomatik qo‘shiladi. Majburiy obuna va rate limitlar
+inline so‘rovlarda ham tekshiriladi. Faqat public media ishlatiladi;
+egasining Instagram cookie sessiyasi inline’da ishlatilmaydi.
+
+Tayyor Telegram fayli publicligi tekshirilgach qayta ishlatiladi. Yangi media
+qisqa muddatli imzolangan URL orqali serverdan oqimda uzatiladi; diskka
+yozilmaydi. Rasmlar uchun Telegram inline JPEG/5 MB cheklovi qo‘llanadi.
+Har bir process’da eng ko‘pi 2 ta inline aniqlash va 2 ta inline oqim ishlaydi;
+uzoq davom etgan yoki qo‘llanmagan natija uchun «Botda yuklash» tugmasi bor.
+Tashqi pullik API kerak emas; server trafik va CPU limitlari saqlanadi.
 
 Oddiy media stream rejimida ishlaydi, tizim FFmpeg/ffprobe vositalari kerak emas.
 `/audio` uchun standartda `imageio-ffmpeg` wheel bilan keladigan kichikroq

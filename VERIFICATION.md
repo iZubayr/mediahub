@@ -539,3 +539,37 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   o‘zgartirilmadi. Natija `artifacts/story-cache-live-result.json` ichida.
 - O‘zgarishlar lokal: commit/push/deploy/restart bajarilmadi. Jonli botga
   yangi kod chiqarilmadi va haqiqiy Telegram’ga media yuklash tekshirilmadi.
+
+## Inline rejim — 2026-10-22
+
+- `inline_query` handler va webhook subscription avtomatik qo‘shildi.
+  Oddiy `/start`, `/audio`, story, admin panel va yuklash handlerlari saqlangan.
+  Inline javoblar personal, Telegram query cache’i 0; obuna va minute/daily
+  limitlar har bir yaroqli inline havolasi uchun tekshiriladi.
+- Alohida cookiesiz downloader faqat public media aniqlaydi. Tayyor Telegram
+  file_id publicligi tekshirilgach ishlatiladi; admin sessiyasi orqali olingan
+  story cache’i o‘qilmaydi. Carousel elementlari alohida tanlanadi.
+- Yangi JPEG/MP4 uchun serverdan oqim orqali o‘qiladigan qisqa muddatli
+  imzolangan relay URL’lari yaratiladi. Metadata public CDN manzili va ruxsat
+  etilgan User-Agent/Referer’dan iborat; bot tokeni va cookie URL’da yo‘q.
+  Imzo, muddat, host/scheme/port tekshiriladi, HTTP redirect kuzatilmaydi.
+  Imzolangan URL restartdan keyin ham o‘z qisqa muddati ichida ishlaydi.
+- RAM’da eng ko‘pi 256 ta relay yozuvi va 256 ta private-fallback yozuvi;
+  2 ta parallel lookup va 2 ta parallel relay. Inline javob uchun kutish 5 s,
+  yakunlanmagan lookup o‘z joyini ish tugaguncha egallab turadi. Fayl diskka
+  yozilmaydi; JPEG 5 MB, video joriy media limiti bilan cheklangan.
+- Tashqi yoki ichki private URL relay qilinmaydi. 404/502 javoblari manba
+  diagnostikasini oshkor qilmaydi. Oqim tugashi, xato va uzilishda HTTP
+  ulanishi hamda semaphore joyi bo‘shatiladi. Preview uchun mavjud bot avatari
+  yoki loyihadagi 1275 baytli haqiqiy JPEG ishlatiladi.
+- «Botda yuklash» fallback’i foydalanuvchiga bog‘langan qisqa /start parametri
+  orqali odatiy tekshiriladigan yuklash yo‘liga o‘tadi. Yangi `inline_help`
+  matni admin paneldan tahrirlanadi. Oldin tahrirlangan help almashtirilmadi.
+- Mahalliy to‘liq suite: **775 passed, 38 skipped, 11 warnings**, 90.65 s.
+  30 ta yangi inline testi; `pip check`, `compileall`, `git diff --check`
+  va `app.check_runtime` o‘tdi. Mahalliy skip’lar avvalgi muhit cheklovlari.
+- BotFather sozlamasini foydalanuvchi yoqdi; read-only Telegram `getMe`
+  `@hubm_bot` uchun `supports_inline_queries=true` qaytardi.
+- Bu bo‘limdagi raqamlar deploydan oldingi tekshiruv. GitHub Actions,
+  serverdagi revision va Telegram orqali haqiqiy relay tekshiruvi natijalari
+  alohida deploy hisobotida qayd etiladi.

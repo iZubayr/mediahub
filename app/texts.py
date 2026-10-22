@@ -46,9 +46,16 @@ TEXT_DEFS: list[TextDef] = [
             "Bir xabardagi havolalar bitta so‘rov hisoblanadi.\n"
             "Kunlik limit: {daily_download_limit} ta yuklash.\n\n"
             "/audio — havolalardan faqat ovozni yuklash. Stop tugmasi rejimni o‘chiradi.\n\n"
+            "Inline: boshqa chatda bot username’i va Instagram havolasini yozib, chiqqan mediani tanlang.\n\n"
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
         ),
         help="/help buyrug‘iga javob. {requests_per_minute} va {daily_download_limit} avtomatik almashtiriladi.",
+    ),
+    TextDef(
+        key="inline_help",
+        label="Inline rejim yordami",
+        default="Boshqa chatda @{bot_username} va Instagram havolasini yozing. Natijani bossangiz media o‘sha chatga yuboriladi.",
+        help="Inline oynasidan botga o‘tilganda ko‘rinadi. {bot_username} avtomatik almashtiriladi.",
     ),
     TextDef(
         key="audio_started",

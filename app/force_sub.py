@@ -225,6 +225,11 @@ class ForceSubscribeMiddleware(BaseMiddleware):
         return is_missing
 
     async def _prompt_join(self, event: TelegramObject, missing: list[ForceSubChannel]) -> None:
+        from aiogram.types import InlineQuery, InlineQueryResultsButton
+        if isinstance(event, InlineQuery):
+            await event.answer([], cache_time=0, is_personal=True,
+                button=InlineQueryResultsButton(text="Obunani tekshirish uchun botni oching", start_parameter="inline_join"))
+            return
         buttons: list[list[InlineKeyboardButton]] = []
         for index, channel in enumerate(missing, start=1):
             link = channel.invite_link or self._public_link(channel.chat_ref)

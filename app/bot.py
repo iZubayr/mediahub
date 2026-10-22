@@ -7,7 +7,7 @@ import asyncpg
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     BotCommand,
     BotCommandScopeChat,
@@ -28,6 +28,7 @@ from .config import Settings
 from .downloader import InstagramDownloader
 from .errors import AuthenticationRequired, InvalidInstagramUrl, QueueFull
 from .instagram_session import require_story_session
+from .inline import InlineService, create_inline_router
 from .force_sub import ForceSubscribeMiddleware
 from .limits import RateLimiter
 from .models import DownloadJob
@@ -98,6 +99,14 @@ def create_dispatcher(
     dispatcher = Dispatcher()
     dispatcher.message.middleware(ForceSubscribeMiddleware(settings, pool))
     dispatcher.callback_query.middleware(ForceSubscribeMiddleware(settings, pool))
+    dispatcher.inline_query.middleware(ForceSubscribeMiddleware(settings, pool))
+    inline_service = InlineService(settings, pool, getattr(downloader, "transport", None) if isinstance(downloader, InstagramDownloader) else None)
+    dispatcher["inline_service"] = inline_service
+    dispatcher.include_router(create_inline_router(inline_service))
+
+    @dispatcher.shutdown()
+    async def close_inline():
+        await inline_service.close()
 
     queue = DownloadQueue(pool, settings)
     limiter = RateLimiter(pool, settings)
@@ -133,7 +142,15 @@ def create_dispatcher(
         await callback.answer()
 
     @router.message(CommandStart())
-    async def start_handler(message: Message) -> None:
+    async def start_handler(message: Message, bot: Bot, command: CommandObject) -> None:
+        if command.args and command.args.startswith("inline_") and message.from_user is not None and message.chat.type == ChatType.PRIVATE:
+            source_url = inline_service.pending_source(command.args, message.from_user.id)
+            if source_url:
+                await link_handler(message.model_copy(update={"text": source_url}), bot)
+            else:
+                identity = await bot.me()
+                await message.answer(await get_text(pool, "inline_help", bot_username=identity.username))
+            return
         text = await get_text(pool, "start")
         if message.from_user is not None and is_admin(settings, message.from_user.id):
             await message.answer(
