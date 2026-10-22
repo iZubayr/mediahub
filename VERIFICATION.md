@@ -629,3 +629,23 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   yoqiladi; odatiy yuklash ovoz tekshiruvini saqlaydi. Shu sabab tayyor ovozli
   faylni ishlatishdan oldin ovozsiz CDN nusxasi tekshirilmaydi. Metadata keshi va
   odatiy tekshirilgan resolver keshi alohida instance’larda qoladi.
+
+## Inline tezligi (2026-10-22)
+
+- To‘liq havola uchun 150 ms debounce olib tashlandi. Tugallanmagan matnda
+  debounce va foydalanuvchining faqat oxirgi so‘rovini ishlash saqlanadi.
+- Anonim metadata downloader faqat Instagram extractor’ini yuklaydi;
+  `instagr.am` aliaslari Instagram canonical host’iga normallashtiriladi.
+  Odatiy yuklash va mustaqil fallback zanjiri o‘zgarmaydi.
+- Keshda bo‘lmagan yangi videoda avval tanlangan MP4’ning ovoz treki tekshiriladi.
+  Ovoz bor bo‘lsa, metadata qayta olinmaydi. Ovozsiz nusxada mavjud tiklash yo‘li
+  ishlaydi. Tekshirilgan natija keshi jami 256 tagacha media metadata saqlaydi,
+  muddati public dalil yoki haqiqiy story muddatidan oshmaydi.
+- Tekshirish va tiklashlar bir xil 2 ta parallel ish chegarasidan foydalanadi.
+  Natija nusxalari alohida: boshqa so‘rov cached media’ni mutatsiya qilmaydi.
+- Muvaffaqiyatli post javobi Telegram’da 5 s gacha `is_personal=True` bilan
+  keshlanadi. Muddati public tekshiruv dalilidan oshmaydi; bo‘sh javoblar va
+  story natijalari Telegram keshi uchun 0 s bo‘lib qoladi.
+- Mahalliy to‘liq suite: **815 passed, 38 skipped**, 108.23 s.
+  `pip check`, `compileall`, `git diff --check`, `app.check_runtime` o‘tdi.
+  Jonli tezlik va Telegram tekshiruvi deploy hisobotiga alohida yoziladi.

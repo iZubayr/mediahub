@@ -35,6 +35,19 @@ def test_open_graph_video_does_not_include_its_preview_or_alternate_tags():
     assert downloader._to_media_item(info, index=1).thumbnail_url == 'https://cdn.test/cover.jpg'
 
 
+@pytest.mark.parametrize('host', ['www.instagram.com','instagram.com','instagr.am','www.instagr.am'])
+def test_inline_metadata_handles_media_aliases_without_loading_other_sites(host):
+    downloader = InstagramDownloader(Settings(), metadata_only=True)
+    observed=[]
+    def extract(client,url,**kwargs):
+        observed.append((url,set(client._ies)))
+        return {'url':'https://scontent.cdninstagram.com/video.mp4','ext':'mp4'}
+    with patch('app.downloader.YoutubeDL.extract_info',autospec=True,side_effect=extract):
+        info,partial=downloader._extract_info(f'https://{host}/reel/Example/')
+    assert info['ext']=='mp4' and not partial
+    assert observed==[('https://www.instagram.com/reel/Example/',{'Instagram'})]
+
+
 def test_video_thumbnail_is_preserved_when_selecting_a_different_format():
     item = InstagramDownloader(Settings())._to_media_item({
         'id':'video','thumbnails':[{'url':'https://scontent.cdninstagram.com/small.jpg'},

@@ -672,14 +672,112 @@ async def test_public_metadata_reads_cached_video_before_any_cdn_audio_probe(ser
 
 
 @pytest.mark.asyncio
-async def test_uncached_metadata_only_video_still_requires_regular_audio_validation(service):
+async def test_uncached_metadata_only_video_still_requires_regular_audio_validation(service, monkeypatch):
     normal = InstagramDownloader(service.settings, transport=service.transport)
     normal.resolve = AsyncMock(return_value=ResolveResult([item()]))
     service.audio_downloader = normal
     service.downloader.resolve.return_value = ResolveResult([replace(item(), has_audio=False)])
+    monkeypatch.setattr(service.downloader, '_probe_item_audio', MagicMock(return_value=False))
     try:
         results = await service.results(URL)
         assert results[0].video_url.endswith('/video.mp4')
         normal.resolve.assert_awaited_once_with(URL, allow_story_session=False)
     finally:
         await normal.close()
+
+
+@pytest.mark.asyncio
+async def test_fresh_audible_video_does_not_fetch_instagram_metadata_twice(service, monkeypatch):
+    metadata_item = replace(item(), has_audio=None)
+    service.downloader.resolve.return_value = ResolveResult([metadata_item])
+    probe = MagicMock(return_value=True)
+    monkeypatch.setattr(service.downloader, '_probe_item_audio', probe)
+    normal = InstagramDownloader(service.settings, transport=service.transport)
+    normal.resolve = AsyncMock(side_effect=AssertionError('Must not repeat metadata lookup'))
+    service.audio_downloader = normal
+    try:
+        assert (await service.results(URL))[0].video_url.endswith('/video.mp4')
+        assert (await service.results(URL))[0].video_url.endswith('/video.mp4')
+        service.downloader.resolve.assert_awaited_once()
+        normal.resolve.assert_not_awaited()
+        probe.assert_called_once()
+        assert metadata_item.has_audio is None  # Do not mutate shared metadata.
+    finally:
+        await normal.close()
+
+
+@pytest.mark.asyncio
+async def test_complete_pasted_link_skips_typing_delay(service, monkeypatch):
+    monkeypatch.setattr(inline, 'QUERY_DEBOUNCE', 30)
+    called = asyncio.Event()
+    dispatcher = MagicMock(feed_update=AsyncMock(side_effect=lambda *args: called.set()))
+    update = Update(update_id=1,inline_query=InlineQuery(id='paste',
+        from_user=User(id=123,is_bot=False,first_name='Test'),query=URL,offset=''))
+    assert service.submit(dispatcher,None,update)
+    await asyncio.wait_for(called.wait(), 1)
+
+
+@pytest.mark.asyncio
+async def test_unfinished_link_keeps_typing_debounce(service, monkeypatch):
+    monkeypatch.setattr(inline, 'QUERY_DEBOUNCE', 30)
+    dispatcher = MagicMock(feed_update=AsyncMock())
+    update = Update(update_id=1,inline_query=InlineQuery(id='typing',
+        from_user=User(id=123,is_bot=False,first_name='Test'),query=URL.rstrip('/'),offset=''))
+    assert service.submit(dispatcher,None,update)
+    await asyncio.sleep(0.01)
+    dispatcher.feed_update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_successful_post_answer_uses_short_personal_telegram_cache(service):
+    from aiogram import Dispatcher
+    dispatcher = Dispatcher()
+    dispatcher.include_router(inline.create_inline_router(service))
+    bot = Bot('123456:'+'a'*35,session=AsyncMock(return_value=True))
+    query=InlineQuery(id='personal',from_user=User(id=123,is_bot=False,first_name='Test'),query=URL,offset='')
+    await dispatcher.feed_update(bot,Update(update_id=1,inline_query=query))
+    answer=bot.session.await_args.args[1]
+    assert 0 < answer.cache_time <= inline.PERSONAL_CACHE_SECONDS
+    assert answer.is_personal
+    assert service.answer_cache_time(URL, []) == 0
+    assert service.answer_cache_time('https://instagram.com/stories/person/123/',answer.results) == 0
+
+
+@pytest.mark.asyncio
+async def test_telegram_cache_does_not_outlive_public_visibility_proof(service, monkeypatch):
+    results=await service.results(URL)
+    clock=100.0
+    monkeypatch.setattr(inline,'monotonic',lambda:clock)
+    key=service.downloader._resolve_cache_key(URL)
+    service.audio_proofs[key]=clock+1.9
+    assert service.answer_cache_time(URL,results)==1
+    service.audio_proofs[key]=clock-1
+    assert service.answer_cache_time(URL,results)==0
+
+
+@pytest.mark.asyncio
+async def test_checked_audio_cache_keeps_original_proof_and_story_expiry(service, monkeypatch):
+    clock=[100.0]
+    monkeypatch.setattr(inline,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(inline,'time',lambda:1000.0)
+    key=service.downloader._resolve_cache_key(URL)
+    service.audio_proofs[key]=130.0
+    service.remember_audio(URL,ResolveResult([replace(item(),expires_at=1003.0)]))
+    assert service.verified_audio[key][0]==103.0
+    clock[0]=101.0
+    cached=await service.resolve(URL,public_audio=True)
+    cached.items[0].headers['test']='caller-mutation'
+    assert 'test' not in service.verified_audio[key][1].items[0].headers
+    assert service.verified_audio[key][0]==103.0
+
+
+@pytest.mark.asyncio
+async def test_checked_audio_cache_bounds_total_items(service,monkeypatch):
+    monkeypatch.setattr(inline,'MAX_ENTRIES',3)
+    for name in ('first','second'):
+        url=URL.replace('InlineTest',name)
+        key=service.downloader._resolve_cache_key(url)
+        service.audio_proofs[key]=inline.monotonic()+30
+        service.remember_audio(url,ResolveResult([item(),item()]))
+    assert service.verified_audio_items==2
+    assert len(service.verified_audio)==1

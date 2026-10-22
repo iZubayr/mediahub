@@ -25,7 +25,7 @@ from starlette.background import BackgroundTask
 
 from .config import Settings
 from .downloader import InstagramDownloader, MediaItem
-from .errors import AudioUnavailable
+from .errors import AudioUnavailable, InvalidInstagramUrl
 from .media_cache import load_cached_media
 from .limits import RateLimiter
 from .streaming import StreamingInputFile
@@ -42,6 +42,7 @@ TICKET_TTL = 120
 FETCH_BUDGET = 16
 MAX_PREVIEW_BYTES = 512 * 1024
 MAX_PREVIEW_CACHE_BYTES = 4 * 1024 * 1024
+PERSONAL_CACHE_SECONDS = 5
 
 
 def public_media_url(url: str) -> bool:
@@ -88,6 +89,8 @@ class InlineService:
         self.admission_tasks = set()
         self.previews = OrderedDict()
         self.audio_proofs = OrderedDict()
+        self.verified_audio = OrderedDict()
+        self.verified_audio_items = 0
         self.preview_bytes = 0
         self.preview_slots = asyncio.Semaphore(2)
         self._signing_key = hmac.digest(settings.telegram_bot_token.encode(), b'mediahub:inline:relay:v1', 'sha256')
@@ -113,7 +116,17 @@ class InlineService:
 
         async def dispatch():
             try:
-                await asyncio.sleep(QUERY_DEBOUNCE)
+                # A complete pasted link needs no typing delay. Keep the
+                # debounce for unfinished text, and yield once for coalescing.
+                urls = extract_urls(update.inline_query.query)
+                complete = False
+                if len(urls) == 1:
+                    try:
+                        url = validate_instagram_url(urls[0], allow_stories=self.settings.public_stories_enabled)
+                        complete = urlparse(url).path.endswith('/')
+                    except InvalidInstagramUrl:
+                        pass
+                await asyncio.sleep(0 if complete else QUERY_DEBOUNCE)
                 await dispatcher.feed_update(bot, update)
             except asyncio.CancelledError:
                 raise
@@ -282,17 +295,46 @@ class InlineService:
         if public_audio:
             if self.audio_proofs.get(key, 0) <= monotonic():
                 raise ValueError('Public metadata proof is required for audio recovery')
+            cached = self.verified_audio.get(key)
+            if cached and cached[0] > monotonic():
+                self.verified_audio.move_to_end(key)
+                return self.downloader._clone_result(cached[1])
             if self.audio_downloader is None and self._strict_public_downloader is None:
                 public = self.settings.model_copy(update={'instagram_cookies_file': ''})
                 self._strict_public_downloader = InstagramDownloader(public, transport=self.transport)
                 self._strict_public_downloader.public_stories = self.downloader.public_stories
             downloader = self.audio_downloader or self._strict_public_downloader
             key = 'public-audio:'+key
+        result = await self.lookup(key, lambda: downloader.resolve(source_url, allow_story_session=False))
+        if public_audio:
+            self.remember_audio(source_url, result)
+        return result
+
+    def remember_audio(self, source_url, result):
+        key = self.downloader._resolve_cache_key(source_url)
+        expiry = self.audio_proofs.get(key, 0)
+        story_expiries = [item.expires_at for item in result.items if item.expires_at is not None]
+        if story_expiries:
+            expiry = min(expiry, monotonic()+min(story_expiries)-time())
+        if expiry <= monotonic() or result.partial:
+            return
+        previous = self.verified_audio.pop(key, None)
+        if previous:
+            self.verified_audio_items -= len(previous[1].items)
+        result = self.downloader._clone_result(result)
+        result.items = result.items[:50]
+        self.verified_audio[key] = (expiry, result)
+        self.verified_audio_items += len(result.items)
+        while self.verified_audio_items > MAX_ENTRIES:
+            _, removed = self.verified_audio.popitem(last=False)
+            self.verified_audio_items -= len(removed[1].items)
+
+    async def lookup(self, key, start):
         task = self.inflight.get(key)
         if task is None:
             if len(self.inflight) >= MAX_LOOKUPS:
                 raise TimeoutError
-            task = asyncio.create_task(downloader.resolve(source_url, allow_story_session=False))
+            task = asyncio.create_task(start())
             self.inflight[key] = task
 
             def finished(done):
@@ -305,6 +347,29 @@ class InlineService:
         # Keep a timed-out lookup in its bounded slot until it actually ends.
         # Another query for this URL can join it without another extraction.
         return await asyncio.shield(task)
+
+    async def probe_selected_audio(self, source_url, result):
+        def probe():
+            items = [replace(item, headers=dict(item.headers)) for item in result.items]
+            for item in items:
+                if item.media_type == 'video' and item.has_audio is not True:
+                    item.has_audio = self.downloader._probe_item_audio(item)
+                    if item.has_audio is False:
+                        return None
+            return replace(result, items=items)
+
+        key = 'audio-probe:'+self.downloader._resolve_cache_key(source_url)
+        checked = await self.lookup(key, lambda: asyncio.to_thread(probe))
+        if checked is not None:
+            self.remember_audio(source_url, checked)
+        return checked
+
+    def answer_cache_time(self, source_url, results):
+        if not source_url or not results or is_story_url(source_url):
+            return 0
+        key = self.downloader._resolve_cache_key(source_url)
+        ttl = int(min(PERSONAL_CACHE_SECONDS, self.audio_proofs.get(key, 0)-monotonic()))
+        return max(0, ttl)
 
     @staticmethod
     def result_id(source_url, index, media_type):
@@ -400,7 +465,9 @@ class InlineService:
         if any(item.media_type == 'video' and item.has_audio is not True
                and (cached_items.get(index) is None or cached_items[index].media_type != 'video')
                for index, item in enumerate(result.items[:50], 1)):
-            result = await self.resolve(source_url, public_audio=True)
+            # Most fresh MP4s already have sound. Probe that selected file
+            # before fetching the same Instagram metadata a second time.
+            result = await self.probe_selected_audio(source_url, result) or await self.resolve(source_url, public_audio=True)
             if result.partial:
                 return []
         caption = await build_caption(self.pool, source_url)
@@ -455,6 +522,8 @@ class InlineService:
         self.admission_tasks.clear()
         self.previews.clear()
         self.audio_proofs.clear()
+        self.verified_audio.clear()
+        self.verified_audio_items = 0
         self.preview_bytes = 0
 
 
@@ -487,7 +556,7 @@ def create_inline_router(service: InlineService) -> Router:
                 text = 'Hali tayyorlanmoqda — botda yuklash'
             logger.info('inline_lookup_unavailable error=%s chat_type=%s', type(error).__name__, query.chat_type)
         try:
-            await query.answer(results, cache_time=0, is_personal=True,
+            await query.answer(results, cache_time=service.answer_cache_time(source_url, results), is_personal=True,
                 button=InlineQueryResultsButton(text=text, start_parameter=parameter), request_timeout=3)
             logger.info('inline_answered results=%s elapsed_ms=%.0f chat_type=%s', len(results), (monotonic()-started)*1000, query.chat_type)
         except TelegramAPIError as error:

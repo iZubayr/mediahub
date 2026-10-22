@@ -15,6 +15,7 @@ from urllib.parse import urljoin, urlparse
 import httpx
 import instaloader
 from yt_dlp import YoutubeDL
+from yt_dlp.extractor.instagram import InstagramIE
 from yt_dlp.utils import DownloadError
 
 from .config import Settings
@@ -462,6 +463,8 @@ class InstagramDownloader:
     def _extract_info(self, source_url: str) -> tuple[dict[str, Any], bool]:
         if is_story_url(source_url):
             return self._extract_story(source_url), False
+        if self.metadata_only and (urlparse(source_url).hostname or '').lower() in ALLOWED_HOSTS:
+            source_url = urlparse(source_url)._replace(scheme='https', netloc='www.instagram.com').geturl()
         chain_started = perf_counter()
         options = {
             "logger": _SafeExtractorLogger(),
@@ -511,7 +514,7 @@ class InstagramDownloader:
         }
         # YoutubeDL keeps and mutates the params mapping it receives. Always
         # pass a copy so a later cookie-less client starts with clean options.
-        with YoutubeDL(options.copy()) as ydl:
+        with self._metadata_client(options.copy(), source_url) as ydl:
             if self._cookie_file:
                 # cookiefile makes yt-dlp write the jar on close. Separate
                 # in-memory jars avoid concurrent writes and support a
@@ -656,6 +659,15 @@ class InstagramDownloader:
         if not isinstance(info, dict):
             raise MediaNotFound("Media ma’lumotlari topilmadi.")
         return info, False
+
+    def _metadata_client(self, options, source_url):
+        if self.metadata_only and InstagramIE.suitable(source_url):
+            # Inline accepts Instagram media URLs only. Enumerating every
+            # supported website on each lookup adds avoidable startup work.
+            client = YoutubeDL(options, auto_init=False)
+            client.add_info_extractor(InstagramIE())
+            return client
+        return YoutubeDL(options)
 
     def _extract_story(self, source_url: str) -> dict[str, Any]:
         jar = require_story_session(self._cookie_file)

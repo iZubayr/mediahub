@@ -124,6 +124,9 @@ navbatini kutmaydi. Bir foydalanuvchining bir havolani 60 soniya ichida
 qayta tekshirishi limitdan bir marta sarflaydi. Video preview’i Instagram
 muqovasidan olinadi; JPEG muqovalar RAM’da jami 4 MB gacha saqlanadi.
 Natijani bosib yuborish yoki klaviatura bilan tanlash Telegram ilovasiga bog‘liq.
+Tayyor havola yozish kechikishini kutmaydi. Muvaffaqiyatli post natijasi
+Telegram’da faqat o‘sha foydalanuvchi uchun 5 soniyagacha keshlanadi; story
+va bo‘sh javob keshlanmaydi. Yangi ovozli MP4 metadata’si qayta olinmaydi.
 Aniq public story keshda bo‘lsa, provider’ga qayta so‘rov berilmaydi;
 botning shaxsiy chati va inline bir public story metadata keshini ishlatadi.
 Tashqi pullik API kerak emas; server trafik va CPU limitlari saqlanadi.
