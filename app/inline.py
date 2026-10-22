@@ -68,7 +68,7 @@ class InlineService:
         self.settings, self.pool, self.transport = settings, pool, transport
         # Sharing a logged-in downloader could expose owner-only media inline.
         public = settings.model_copy(update={'instagram_cookies_file': ''})
-        self.downloader = InstagramDownloader(public, transport=transport)
+        self.downloader = InstagramDownloader(public, transport=transport, metadata_only=True)
         # This provider never uses Instagram cookies, even on the regular
         # downloader. Share its public metadata cache instead of re-querying
         # the provider when switching between private and group chats.
@@ -76,6 +76,7 @@ class InlineService:
         if self._shared_stories:
             self.downloader.public_stories = downloader.public_stories
         self.audio_downloader = downloader if isinstance(downloader, InstagramDownloader) else None
+        self._strict_public_downloader = None
         self.limiter = RateLimiter(pool, settings)
         self.inflight = {}
         self.tickets: OrderedDict[str, Ticket] = OrderedDict()
@@ -279,9 +280,13 @@ class InlineService:
         key = self.downloader._resolve_cache_key(source_url)
         downloader = self.downloader
         if public_audio:
-            if self.audio_downloader is None or self.audio_proofs.get(key, 0) <= monotonic():
+            if self.audio_proofs.get(key, 0) <= monotonic():
                 raise ValueError('Public metadata proof is required for audio recovery')
-            downloader = self.audio_downloader
+            if self.audio_downloader is None and self._strict_public_downloader is None:
+                public = self.settings.model_copy(update={'instagram_cookies_file': ''})
+                self._strict_public_downloader = InstagramDownloader(public, transport=self.transport)
+                self._strict_public_downloader.public_stories = self.downloader.public_stories
+            downloader = self.audio_downloader or self._strict_public_downloader
             key = 'public-audio:'+key
         task = self.inflight.get(key)
         if task is None:
@@ -375,19 +380,36 @@ class InlineService:
             result = await self.resolve(source_url, public_audio=True)
         if result.partial:
             return []
+        # Metadata resolution proves this URL is public without probing a
+        # potentially muted CDN rendition. Prefer the existing audible file
+        # before running any expensive audio recovery.
+        if not public_audio:
+            cached_metadata = self.downloader._resolve_cache.get(key)
+            verified_at = cached_metadata[0] if cached_metadata else monotonic()
+            ttl = max(1, min(30, self.downloader._resolve_cache_ttl))
+            self.audio_proofs[key] = verified_at+ttl
+            self.audio_proofs.move_to_end(key)
+            while len(self.audio_proofs) > MAX_ENTRIES:
+                self.audio_proofs.popitem(last=False)
+        cached_items = {}
+        for index, item in enumerate(result.items[:50], 1):
+            cache_source = item.source_url if story else source_url
+            if cache_source and (story or len(result.items) == 1):
+                if not (checked_public_story and self.downloader._resolve_cache_key(cache_source) == key):
+                    cached_items[index] = await self.read_cache(cache_source, story)
+        if any(item.media_type == 'video' and item.has_audio is not True
+               and (cached_items.get(index) is None or cached_items[index].media_type != 'video')
+               for index, item in enumerate(result.items[:50], 1)):
+            result = await self.resolve(source_url, public_audio=True)
+            if result.partial:
+                return []
         caption = await build_caption(self.pool, source_url)
         results = []
         base = self.settings.public_base_url.rstrip('/')
         for index, item in enumerate(result.items[:50], 1):
             if item.media_type not in {'photo', 'video'}:
                 continue
-            cache_source = item.source_url if story else source_url
-            cached = None
-            # Posts are checked anonymously above before their existing file_id
-            # can be shared. Never read an owner's session-scoped story cache.
-            if cache_source and (story or len(result.items) == 1):
-                if not (checked_public_story and self.downloader._resolve_cache_key(cache_source) == self.downloader._resolve_cache_key(source_url)):
-                    cached = await self.read_cache(cache_source, story)
+            cached = cached_items.get(index)
             title = f'Instagram {"video" if item.media_type == "video" else "rasm"}'
             if len(result.items) > 1:
                 title += f' • {index}/{len(result.items)}'
@@ -418,6 +440,9 @@ class InlineService:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if self._strict_public_downloader is not None:
+            self._strict_public_downloader.public_stories = None
+            await self._strict_public_downloader.close()
         if self._shared_stories:
             self.downloader.public_stories = None  # Its original downloader owns shutdown.
         await self.downloader.close()

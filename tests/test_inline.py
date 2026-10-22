@@ -650,3 +650,36 @@ async def test_regular_audio_path_cannot_bypass_failed_public_validation(service
         normal.resolve.assert_not_awaited()
     finally:
         await normal.close()
+
+
+@pytest.mark.asyncio
+async def test_public_metadata_reads_cached_video_before_any_cdn_audio_probe(service, monkeypatch):
+    # Real metadata conversion, with the exact muted rendition that used to
+    # block an otherwise valid cached group inline video.
+    service.downloader.resolve = InstagramDownloader.resolve.__get__(service.downloader)
+    monkeypatch.setattr(service.downloader, '_extract_info', MagicMock(return_value=({
+        'id':'public-video','url':'https://scontent.cdninstagram.com/muted.mp4',
+        'ext':'mp4','vcodec':'h264','acodec':'none',
+    }, False)))
+    probe = MagicMock(side_effect=AssertionError('A cached video must not need a CDN audio probe'))
+    monkeypatch.setattr(service.downloader, '_probe_item_audio', probe)
+    inline.load_cached_media.return_value = CachedTelegramMedia('known-audible-video', 'video')
+    results = await service.results(URL)
+    assert results[0].video_file_id == 'known-audible-video'
+    assert not service.tickets
+    probe.assert_not_called()
+    assert service.downloader._cookie_file == ''
+
+
+@pytest.mark.asyncio
+async def test_uncached_metadata_only_video_still_requires_regular_audio_validation(service):
+    normal = InstagramDownloader(service.settings, transport=service.transport)
+    normal.resolve = AsyncMock(return_value=ResolveResult([item()]))
+    service.audio_downloader = normal
+    service.downloader.resolve.return_value = ResolveResult([replace(item(), has_audio=False)])
+    try:
+        results = await service.results(URL)
+        assert results[0].video_url.endswith('/video.mp4')
+        normal.resolve.assert_awaited_once_with(URL, allow_story_session=False)
+    finally:
+        await normal.close()

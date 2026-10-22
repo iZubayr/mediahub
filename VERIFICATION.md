@@ -623,3 +623,9 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
 - Mahalliy to‘liq suite: **798 passed, 38 skipped**, 119.21 s. Keyingi public
   audio tiklash yo‘li va chegaralari alohida regression testlar bilan qoplandi.
   CI va jonli guruhga mos inline API tekshiruvi alohida deploy hisobotiga yoziladi.
+
+- Yakuniy tartib: anonim metadata → tayyor Telegram fayli → zarur bo‘lsagina
+  ovoz tekshiruvi. `metadata_only` faqat inline’ning alohida anonim downloader’ida
+  yoqiladi; odatiy yuklash ovoz tekshiruvini saqlaydi. Shu sabab tayyor ovozli
+  faylni ishlatishdan oldin ovozsiz CDN nusxasi tekshirilmaydi. Metadata keshi va
+  odatiy tekshirilgan resolver keshi alohida instance’larda qoladi.

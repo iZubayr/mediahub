@@ -140,8 +140,9 @@ class ResolveResult:
 
 
 class InstagramDownloader:
-    def __init__(self, settings: Settings, *, transport=None) -> None:
+    def __init__(self, settings: Settings, *, transport=None, metadata_only=False) -> None:
         self.settings = settings
+        self.metadata_only = metadata_only
         self.transport = transport
         self.public_stories = PublicStories(transport, cache_ttl=settings.story_cache_ttl_seconds) if settings.public_stories_enabled else None
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
@@ -282,7 +283,12 @@ class InstagramDownloader:
                 "media_recovered_from_thumbnails url=%s count=%s", source_url, recovered
             )
 
-        items = await asyncio.to_thread(self._audio_checked_items, source_url, raw_entries)
+        if self.metadata_only:
+            # Inline verifies public visibility before reading a known good
+            # Telegram file_id. CDN audio probes must not block that lookup.
+            items = [self._to_media_item(entry, index=index) for index, entry in enumerate(raw_entries, 1)]
+        else:
+            items = await asyncio.to_thread(self._audio_checked_items, source_url, raw_entries)
         if is_story_url(source_url):
             match = STORY_PATH.fullmatch(urlparse(source_url).path)
             for entry, item in zip(raw_entries, items):
