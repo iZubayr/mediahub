@@ -174,6 +174,26 @@ async def test_empty_extractor_result_raises_media_not_found(info):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("metadata_only", [False, True])
+@pytest.mark.parametrize("missing", [None, {}, "unavailable"])
+async def test_missing_extractor_slide_never_becomes_a_complete_or_cached_album(metadata_only, missing):
+    downloader = InstagramDownloader(Settings(), metadata_only=metadata_only)
+    source_url = "https://instagram.com/p/example/"
+    info = {"entries": [
+        {"url": "https://cdn.test/first.jpg", "ext": "jpg"},
+        missing,
+        {"url": "https://cdn.test/last.jpg", "ext": "jpg"},
+    ]}
+    try:
+        with patch.object(downloader, "_extract_info", return_value=(info, False)):
+            with pytest.raises(UnsupportedMedia):
+                await downloader.resolve(source_url)
+        assert not downloader._resolve_cache
+    finally:
+        await downloader.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind,partial", [("p", True), ("reel", False), ("tv", False)])
 async def test_single_video_open_graph_warning_matches_url_kind(kind, partial):
     downloader = InstagramDownloader(Settings())

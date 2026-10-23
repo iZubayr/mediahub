@@ -711,3 +711,40 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
 - Mahalliy to‘liq suite: **830 passed, 38 skipped**, 102.95 s;
   o‘zgargan yo‘l bo‘yicha 156 ta test ham o‘tdi. `compileall` va
   `git diff --check` o‘tdi. Jonli keshsiz yetkazish deploydan keyin tekshiriladi.
+
+## Webhook uyg‘onishi va to‘liq carousel tekshiruvi (2026-10-23)
+
+- Tiklash jarayoni uzilib qolgan webhook yozuvlarini `interrupted` holatiga
+  o‘tkazgach, uxlab turgan workerlarni uyg‘otadi. Tiklangan yozuv bo‘lmasa,
+  ortiqcha uyg‘otish yo‘q; eski yozuvlarni tozalashdagi xato oldin bajarilgan
+  tiklash bildirishnomasini yo‘qotmaydi.
+- Bazaga yozilganidan keyin javobi yo‘qolgan webhook qayta kelganda ham
+  workerlar uyg‘onadi. `update_id` bo‘yicha deduplication saqlangan;
+  avval bajarilgan handler qayta ishga tushirilmaydi.
+- Bajarilgan yoki hozir ishlanayotgan takroriy webhook workerlarni qayta
+  uyg‘otmaydi: status mavjud admission SQL javobida olinadi, qo‘shimcha query
+  yuborilmaydi. Bu takrorlar paytida ortiqcha navbat tekshiruvlarini kamaytiradi.
+- Extractor carousel ichida `None`, bo‘sh yoki noto‘g‘ri element qaytarsa,
+  qolgan slaydlar to‘liq natija deb qabul qilinmaydi va resolve keshiga
+  yozilmaydi. Oddiy yuklash va inline metadata yo‘li bir xil tekshiruvdan o‘tadi.
+- README’dagi standart media worker soni koddagi 10 qiymatiga moslandi;
+  mavjud `.env` sozlamalari o‘zgartirilmadi.
+- Tuzatishdan oldin yangi regression testlarning 9 ta holati xato berdi.
+  Tuzatishdan keyin tegishli suite: **135 passed**. To‘liq suite:
+  **841 passed, 39 skipped, 4 warnings**, 145.22 s. `pip check`,
+  `compileall`, `app.check_runtime` va `git diff --check` o‘tdi.
+- 38 ta PostgreSQL testi `TEST_DATABASE_URL` berilmagani uchun, bitta
+  Linux `flock` testi Windows muhiti sabab o‘tkazib yuborildi. Docker daemon’ga
+  ham ulanib bo‘lmadi. Yangi PostgreSQL regression testi CI uchun qo‘shildi;
+  mahalliy natija haqiqiy PostgreSQL ishlashini tasdiqlamaydi.
+- Push, deploy, server restart va jonli Instagram/Telegram yetkazish
+  bajarilmadi. O‘zgarishlar mahalliy ishchi katalogda qoldi.
+
+### Deploy oldidan tezlik tekshiruvi
+
+- Takroriy bajarilgan webhooklar bo‘yicha yangi test: ketma-ket 10 ta
+  takrorda worker faqat dastlabki bo‘sh navbatni bir marta tekshiradi;
+  qo‘shimcha worker query yo‘q. Navbatdagi/interrupted takror uyg‘otishi
+  saqlangan, status uchun alohida SQL so‘rovi qo‘shilmadi.
+- Yakuniy lokal suite: **842 passed, 39 skipped, 10 warnings**, 163.59 s.
+  PostgreSQL va Linux tekshiruvlari uchun CI natijasi alohida olinadi.

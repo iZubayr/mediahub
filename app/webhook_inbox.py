@@ -66,7 +66,7 @@ class WebhookInbox:
                 # CTE could leave this statement using a pre-lock snapshot.
                 admitted = await conn.fetchval("""
                     WITH existing AS (
-                        SELECT 1 FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2
+                        SELECT status FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2
                     ), inserted AS (
                         INSERT INTO mediahub_webhook_updates (bot_id,update_id,ordering_key,chat_id,payload)
                         SELECT $1,$2,$3,$4,$5::jsonb
@@ -75,17 +75,20 @@ class WebhookInbox:
                                WHERE bot_id=$1 AND status IN ('queued','processing','interrupted')) < $6
                         RETURNING 1
                     )
-                    SELECT CASE WHEN EXISTS (SELECT 1 FROM existing) THEN 0
+                    SELECT CASE WHEN EXISTS (SELECT 1 FROM existing WHERE status IN ('queued','interrupted')) THEN 2
+                                WHEN EXISTS (SELECT 1 FROM existing) THEN 0
                                 WHEN EXISTS (SELECT 1 FROM inserted) THEN 1 ELSE -1 END
                 """, self.bot_id, update.update_id, ordering_key, chat_id, payload,
                     self.settings.webhook_max_pending_updates,
                 )
-                if admitted == 0:
-                    return False
                 if admitted == -1:
                     raise QueueFull("Webhook inbox is full")
-        self.activity.notify_queued()
-        return True
+        # A previous delivery may have committed and then lost its response
+        # before notifying workers. Wake for pending duplicates too, but avoid
+        # extra worker database probes for already handled/processing updates.
+        if admitted in (1, 2):
+            self.activity.notify_queued()
+        return admitted == 1
 
     async def claim(self):
         async with self.pool.acquire() as conn:
@@ -122,10 +125,17 @@ class WebhookInbox:
 
     async def recover(self):
         async with self.pool.acquire() as conn:
-            await conn.execute("""
-                UPDATE mediahub_webhook_updates SET status='interrupted',payload=NULL,claimed_at=NULL
-                WHERE bot_id=$1 AND status='processing' AND claimed_at < now() - $2 * interval '1 second'
+            recovered = await conn.fetchval("""
+                WITH recovered AS (
+                    UPDATE mediahub_webhook_updates SET status='interrupted',payload=NULL,claimed_at=NULL
+                    WHERE bot_id=$1 AND status='processing' AND claimed_at < now() - $2 * interval '1 second'
+                    RETURNING 1
+                ) SELECT count(*) FROM recovered
             """, self.bot_id, self.settings.stuck_job_timeout_seconds)
+            # The UPDATE's implicit transaction has committed. Wake idle
+            # workers even if the independent retention cleanup fails next.
+            if recovered:
+                self.activity.notify_queued()
             await conn.execute("DELETE FROM mediahub_webhook_updates WHERE bot_id=$1 AND finished_at < now() - interval '2 days'", self.bot_id)
 
 

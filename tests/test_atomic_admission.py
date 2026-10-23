@@ -300,6 +300,40 @@ async def test_postgres_one_user_can_admit_ten_immediate_plus_five_waiting(admis
 
 
 @pytest.mark.asyncio
+async def test_postgres_webhook_recovery_wakes_workers_and_keeps_other_bots_intact(admission_db):
+    from aiogram.types import Update
+    from app.webhook_inbox import WebhookInbox
+
+    inbox = WebhookInbox(admission_db.pool, Settings(), 123)
+    other = WebhookInbox(admission_db.pool, Settings(), 456)
+    for target in (inbox, other):
+        assert await target.enqueue(Update(update_id=1))
+        assert (await target.claim())["status"] == "queued"
+    async with admission_db.pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE mediahub_webhook_updates SET claimed_at=now()-interval '5 minutes'"
+        )
+    generation = inbox.activity.work_generation
+    assert not await inbox.enqueue(Update(update_id=1))  # Processing duplicates stay idle.
+    assert inbox.activity.work_generation == generation
+    await inbox.recover()
+    assert inbox.activity.work_generation == generation + 1
+    assert not await inbox.enqueue(Update(update_id=1))  # Interrupted duplicates wake workers.
+    assert inbox.activity.work_generation == generation + 2
+    interrupted = await inbox.claim()
+    assert interrupted["status"] == "interrupted" and interrupted["payload"] is None
+    await inbox.finish(1, "failed")
+    await inbox.recover()
+    assert not await inbox.enqueue(Update(update_id=1))  # Completed duplicates stay idle.
+    assert inbox.activity.work_generation == generation + 3  # finish also wakes waiters.
+    async with admission_db.pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT status,payload FROM mediahub_webhook_updates WHERE bot_id=456 AND update_id=1"
+        )
+    assert row["status"] == "processing" and row["payload"] is not None
+
+
+@pytest.mark.asyncio
 async def test_postgres_audio_cache_migration_preserves_old_video_and_accepts_audio(admission_db):
     from app.media_cache import CachedTelegramMedia, load_cached_media, store_cached_media
     url = "https://instagram.com/p/fixture/"

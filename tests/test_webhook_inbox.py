@@ -60,7 +60,7 @@ async def test_concurrent_duplicate_delivery_is_stored_once_and_wakes_after_comm
     async def fetchval(sql, *args):
         key = (args[0], args[1])
         if key in stored:
-            return 0
+            return 2
         if len(stored) >= args[5]:
             return -1
         pending.add(key)
@@ -74,11 +74,81 @@ async def test_concurrent_duplicate_delivery_is_stored_once_and_wakes_after_comm
     results = await asyncio.gather(*(inbox.enqueue(Update(update_id=10)) for _ in range(5)))
     assert results.count(True) == 1 and results.count(False) == 4
     assert stored == {(123, 10)}
-    inbox.activity.notify_queued.assert_called_once()
+    assert inbox.activity.notify_queued.call_count == 5
 
 
 def assert_committed(stored, pending):
     assert stored and not pending
+
+
+@pytest.mark.asyncio
+async def test_duplicate_webhook_wakes_idle_worker_after_lost_admission_response():
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(return_value=2))
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    inbox = WebhookInbox(pool_for(conn), Settings(), 123)
+    claimed = asyncio.Event()
+
+    async def claim():
+        claimed.set()
+        return None
+
+    inbox.claim = AsyncMock(side_effect=claim)
+    worker = asyncio.create_task(inbox_worker(inbox, MagicMock(), MagicMock()))
+    try:
+        await asyncio.wait_for(claimed.wait(), 1)
+        claimed.clear()
+        # The first request committed but lost its response before notifying
+        # workers. Telegram's retry must wake them without inserting again.
+        assert not await inbox.enqueue(Update(update_id=10))
+        await asyncio.wait_for(claimed.wait(), 0.2)
+        assert inbox.claim.await_count == 2
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_finished_duplicate_does_not_trigger_extra_worker_database_probes():
+    conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(return_value=0))
+    conn.transaction.return_value.__aenter__ = AsyncMock()
+    conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+    inbox = WebhookInbox(pool_for(conn), Settings(), 123)
+    claimed = asyncio.Event()
+
+    async def claim():
+        claimed.set()
+        return None
+
+    inbox.claim = AsyncMock(side_effect=claim)
+    worker = asyncio.create_task(inbox_worker(inbox, MagicMock(), MagicMock()))
+    try:
+        await asyncio.wait_for(claimed.wait(), 1)
+        for _ in range(10):
+            assert not await inbox.enqueue(Update(update_id=10))
+            await asyncio.sleep(0)
+        assert inbox.claim.await_count == 1
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [0, 1])
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+async def test_recovery_wakes_workers_only_for_committed_interrupted_updates(recovered, cleanup_fails):
+    conn = MagicMock(
+        fetchval=AsyncMock(return_value=recovered),
+        execute=AsyncMock(side_effect=OSError("cleanup connection lost") if cleanup_fails else None),
+    )
+    inbox = WebhookInbox(pool_for(conn), Settings(), 123)
+    inbox.activity.notify_queued = MagicMock()
+    if cleanup_fails:
+        with pytest.raises(OSError):
+            await inbox.recover()
+    else:
+        await inbox.recover()
+    assert inbox.activity.notify_queued.call_count == recovered
 
 
 @pytest.mark.asyncio

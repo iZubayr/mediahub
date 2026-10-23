@@ -37,7 +37,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   «Yordam (/help)» orqali tahrirlanadi. Tahrirlash oynasida joriy shablon
   ko‘rinadi; saqlangandan keyin yashirin qo‘shimcha matn qo‘shilmaydi.
 - mustaqil PostgreSQL asosidagi queue va cheklangan worker pool — Redis kerak emas;
-- standart holatda 2 ta media worker va 4 ta webhook update worker; asyncpg
+- standart holatda 10 ta media worker va 4 ta webhook update worker; asyncpg
   pool’i barcha worker, ingress va maintenance vazifalariga mutanosib auto-size qilinadi;
 - 100+ parallel so‘rovda queue limit, rate limit va backpressure;
 - foydalanuvchi uchun faol job limiti va kunlik limit;

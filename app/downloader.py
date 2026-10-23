@@ -268,8 +268,15 @@ class InstagramDownloader:
             raise MediaNotFound("Media ma’lumotlari topilmadi.")
 
         if "entries" in info:
-            entries = info.get("entries") or []
+            entries = list(info.get("entries") or [])
             raw_entries = [entry for entry in entries if entry]
+            # yt-dlp can retain unavailable slides as None. Dropping them
+            # would mark an incomplete album successful, cache it, and allow
+            # deletion of the user's input despite missing media.
+            if raw_entries and any(not isinstance(entry, dict) or not entry for entry in entries):
+                raise UnsupportedMedia(
+                    "Postdagi ayrim media ma’lumotlari olinmadi. To‘liq yuklash uchun keyinroq qayta urinib ko‘ring."
+                )
         else:
             raw_entries = [info]
 
