@@ -271,7 +271,7 @@ async def test_failed_or_expired_anonymous_session_is_discarded(monkeypatch):
     assert failed.close.call_count == 1 and not downloader._metadata_sessions
     with downloader._extraction_client({}, url) as expired:
         pass
-    clock[0] += 61
+    clock[0] += 601
     with downloader._extraction_client({}, url) as fresh:
         assert fresh is not expired and fresh is not failed
     assert expired.close.call_count == 1
@@ -300,3 +300,41 @@ def test_inline_selects_small_cover_without_reducing_delivered_photo_quality():
     assert normal.thumbnail_url.endswith('/full.jpg')
     assert small.thumbnail_url.endswith('/small.jpg')
     assert small.url == normal.url == info['url']
+
+
+@pytest.mark.asyncio
+async def test_public_audio_alternatives_are_bounded_and_clone_headers_independently():
+    from app.downloader import ResolveResult
+    downloader=InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''),metadata_only=True)
+    entries=[]
+    for index in range(20):
+        entries.append({'id':str(index),'url':f'https://scontent.cdninstagram.com/{index}-main.mp4',
+                        'ext':'mp4','vcodec':'h264','http_headers':{'Referer':'https://instagram.com/'},
+                        'formats':[{'url':f'https://scontent.cdninstagram.com/{index}-{number}.mp4',
+                                    'ext':'mp4','vcodec':'h264'} for number in range(4)]})
+    result=await downloader._resolve_result('https://instagram.com/p/Album/',{'entries':entries},False)
+    assert sum(map(len,result.audio_alternatives.values()))==32
+    for index, alternatives in result.audio_alternatives.items():
+        assert len(alternatives)<=2
+        assert all(candidate.url!=result.items[index-1].url for candidate in alternatives)
+        assert all(f'/{index-1}-' in candidate.url for candidate in alternatives)
+    cloned=downloader._clone_result(result)
+    cloned.audio_alternatives[1][0].headers['secret']='mutation'
+    assert 'secret' not in result.audio_alternatives[1][0].headers
+    await downloader.close()
+
+
+@pytest.mark.asyncio
+async def test_warm_session_only_initializes_the_anonymous_instagram_extractor(monkeypatch):
+    downloader=InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''),metadata_only=True)
+    client=MagicMock()
+    client._mediahub_failed=False
+    monkeypatch.setattr(downloader,'_metadata_client',MagicMock(return_value=client))
+    assert downloader.warm_session()
+    client.get_info_extractor.assert_called_once_with('Instagram')
+    client.get_info_extractor.return_value.initialize.assert_called_once()
+    client.extract_info.assert_not_called()
+    downloader._cookie_file='owner-session'
+    assert not downloader.warm_session()
+    assert client.get_info_extractor.call_count==1
+    await downloader.close()

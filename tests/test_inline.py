@@ -44,6 +44,7 @@ async def service(monkeypatch):
     settings = Settings(PUBLIC_BASE_URL='https://bot.example', STORY_ANONYMOUS_PROVIDER='storysaver')
     transport = MediaTransport(settings)
     service = inline.InlineService(settings, MagicMock(), transport)
+    monkeypatch.setattr(service.downloader, 'warm_session', MagicMock(return_value=True))
     monkeypatch.setattr(service.downloader, 'resolve', AsyncMock(return_value=ResolveResult([item()])))
     monkeypatch.setattr('app.worker.build_caption', AsyncMock(return_value='<a href="source">Manba</a>'))
     monkeypatch.setattr(inline, 'load_cached_media', AsyncMock(return_value=None))
@@ -839,3 +840,56 @@ async def test_photo_card_uses_small_preview_but_delivers_original_photo(service
     result=(await service.results(URL))[0]
     assert result.thumbnail_url.endswith('/thumbnail.jpg')
     assert result.photo_url.endswith('/photo.jpg')
+
+
+@pytest.mark.asyncio
+async def test_muted_inline_video_recovers_existing_public_alternative_without_second_lookup(service, monkeypatch):
+    muted = replace(item(),url='https://scontent.cdninstagram.com/muted.mp4',has_audio=None)
+    audible = replace(item(),url='https://scontent.cdninstagram.com/audible.mp4',has_audio=None)
+    service.downloader.resolve.return_value=ResolveResult([muted],audio_alternatives={1:[audible]})
+    probe=MagicMock(side_effect=lambda media: media.url.endswith('/audible.mp4'))
+    monkeypatch.setattr(service.downloader,'_probe_item_audio',probe)
+    normal=InstagramDownloader(service.settings,transport=service.transport)
+    normal.resolve=AsyncMock(side_effect=AssertionError('Public alternatives should avoid a second metadata lookup'))
+    service.audio_downloader=normal
+    try:
+        results=await service.results(URL)
+        assert results and next(iter(service.tickets.values())).item.url.endswith('/audible.mp4')
+        assert probe.call_count==2
+        normal.resolve.assert_not_awaited()
+        service.downloader.resolve.assert_awaited_once()
+        assert audible.has_audio is None
+    finally:
+        await normal.close()
+
+
+@pytest.mark.asyncio
+async def test_session_preparation_is_single_flight_and_does_not_resolve_a_post(service, monkeypatch):
+    import threading
+    started, release=threading.Event(), threading.Event()
+    def warm():
+        started.set()
+        release.wait(timeout=2)
+        return True
+    warmup=MagicMock(side_effect=warm)
+    monkeypatch.setattr(service.downloader,'warm_session',warmup)
+    service.prepare()
+    assert await asyncio.to_thread(started.wait,1)
+    task=service.preparation_task
+    service.prepare()
+    assert service.preparation_task is task
+    service.downloader.resolve.assert_not_awaited()
+    release.set()
+    await task
+    service.prepare()
+    assert service.preparation_task is task
+    warmup.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_session_preparation_does_not_hide_video_results(service, monkeypatch):
+    monkeypatch.setattr(service.downloader,'warm_session',MagicMock(side_effect=RuntimeError('SECRET')))
+    service.prepare()
+    await service.preparation_task
+    assert await service.results(URL)
+    assert service.preparation_after > inline.monotonic()

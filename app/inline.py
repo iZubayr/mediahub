@@ -78,6 +78,8 @@ class InlineService:
             self.downloader.public_stories = downloader.public_stories
         self.audio_downloader = downloader if isinstance(downloader, InstagramDownloader) else None
         self._strict_public_downloader = None
+        self.preparation_task = None
+        self.preparation_after = 0
         self.limiter = RateLimiter(pool, settings)
         self.inflight = {}
         self.tickets: OrderedDict[str, Ticket] = OrderedDict()
@@ -343,7 +345,34 @@ class InlineService:
             logger.info('inline_preview_unavailable error=%s', type(error).__name__)
             return None
 
+    def prepare(self):
+        if monotonic() < self.preparation_after or (self.preparation_task and not self.preparation_task.done()):
+            return
+
+        async def warm():
+            started = monotonic()
+            try:
+                await self.lookup('session-warmup', lambda: asyncio.to_thread(self.downloader.warm_session))
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                self.preparation_after = monotonic()+5
+                logger.info('inline_session_prepare_unavailable error=%s', type(error).__name__)
+            else:
+                self.preparation_after = monotonic()+300
+                logger.info('inline_session_prepared elapsed_ms=%.0f', (monotonic()-started)*1000)
+
+        self.preparation_task = asyncio.create_task(warm(), name='inline-session-prepare')
+
     async def resolve(self, source_url: str, *, public_audio=False):
+        if not public_audio and self.preparation_task and not self.preparation_task.done():
+            try:
+                # An empty @bot query often arrives before the pasted URL.
+                # Join its setup briefly without waiting on a stalled warmup.
+                async with asyncio.timeout(0.25):
+                    await asyncio.shield(self.preparation_task)
+            except TimeoutError:
+                pass
         key = self.downloader._resolve_cache_key(source_url)
         downloader = self.downloader
         if public_audio:
@@ -404,13 +433,29 @@ class InlineService:
 
     async def probe_selected_audio(self, source_url, result):
         def probe():
+            started = monotonic()
             items = [replace(item, headers=dict(item.headers)) for item in result.items]
-            for item in items:
+            recovered = 0
+            for index, item in enumerate(items, 1):
                 if item.media_type == 'video' and item.has_audio is not True:
                     item.has_audio = self.downloader._probe_item_audio(item)
                     if item.has_audio is False:
-                        return None
-            return replace(result, items=items)
+                        replacement = None
+                        for candidate in result.audio_alternatives.get(index, []):
+                            candidate = replace(candidate, headers=dict(candidate.headers))
+                            candidate.has_audio = self.downloader._probe_item_audio(candidate)
+                            if candidate.has_audio is True:
+                                replacement = candidate
+                                break
+                        if replacement is None:
+                            logger.info('inline_audio_check elapsed_ms=%.0f recovered=%s needs_recovery=true',
+                                (monotonic()-started)*1000, recovered)
+                            return None
+                        items[index-1] = replacement
+                        recovered += 1
+            logger.info('inline_audio_check elapsed_ms=%.0f recovered=%s needs_recovery=false',
+                (monotonic()-started)*1000, recovered)
+            return replace(result, items=items, audio_alternatives={})
 
         key = 'audio-probe:'+self.downloader._resolve_cache_key(source_url)
         checked = await self.lookup(key, lambda: asyncio.to_thread(probe))
@@ -563,6 +608,8 @@ class InlineService:
     async def close(self):
         tasks = (list(self.query_tasks.values()) + list(self.admission_tasks) + list(self.inflight.values())
                  + list(self.preview_tasks.values()) + list(self.preview_warmers))
+        if self.preparation_task:
+            tasks.append(self.preparation_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -600,6 +647,8 @@ def create_inline_router(service: InlineService) -> Router:
         text = 'Instagram havolasini yozing'
         results = []
         try:
+            if not query.query.strip():
+                service.prepare()
             urls = extract_urls(query.query)
             if len(urls) == 1 and not query.offset:
                 source_url = validate_instagram_url(urls[0], allow_stories=service.settings.public_stories_enabled)

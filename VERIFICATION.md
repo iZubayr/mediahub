@@ -687,3 +687,27 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
 - Mahalliy to‘liq suite: **825 passed, 38 skipped**, 123.06 s.
   Windows’da Linux/PostgreSQL muhitiga tegishli tekshiruvlar skip bo‘lgan;
   GitHub Actions PostgreSQL bilan to‘liq tekshiradi.
+
+## Keshsiz inline videoning birinchi qidiruvi (2026-10-23)
+
+- Oldingi production logida bitta natijali inline javob 3686 ms bo‘lgan.
+  Muqova hajmini kamaytirish bu video aniqlanishidagi kutishni o‘lchamaydi.
+  Keshni o‘chirib, production’dagi oddiy downloader bilan aynan shu yo‘l
+  tekshirildi: ikki video 1992.59 va 1644.09 ms; ikkinchisida ovozli
+  nusxaga o‘tish yana 854.20 ms metadata so‘rovini qo‘shgan.
+- Inline public metadata ichidagi ko‘pi bilan ikkita muqobil MP4’ni har
+  bir video bilan saqlaydi; jami bitta natijada 32 ta nomzoddan oshmaydi.
+  Birinchi nusxa ovozsiz bo‘lsa, bor nomzodlar haqiqiy MP4 audio tekshiruvidan
+  o‘tadi. Ovozli nusxa topilsa, ikkinchi Instagram metadata so‘rovi kerak emas.
+  Topilmasa, mavjud audio recovery va public-proof talabi saqlangan.
+- Webhook tayyor bo‘lgach va bo‘sh `@bot` so‘rovida bitta anonim sessiya
+  fonda tayyorlanadi. Bu hech qanday post yoki owner cookie’ni o‘qimaydi;
+  periodic Instagram so‘rovi yo‘q. Tayyorlash xatosi botni to‘xtatmaydi,
+  so‘rov uning tugashini ko‘pi bilan 250 ms kutadi.
+- Anonim sessiyaning bo‘sh turish muddati 60 soniyadan 10 daqiqaga uzaydi;
+  public metadata/proof va story expiry muddatlari o‘zgarmagan. Video
+  qidiruvi, audio tekshiruvi va haqiqiy Telegram yetkazilishi alohida
+  tekshiriladi; ovozsiz fayl tezlik uchun tasdiqlangan deb olinmaydi.
+- Mahalliy to‘liq suite: **830 passed, 38 skipped**, 102.95 s;
+  o‘zgargan yo‘l bo‘yicha 156 ta test ham o‘tdi. `compileall` va
+  `git diff --check` o‘tdi. Jonli keshsiz yetkazish deploydan keyin tekshiriladi.

@@ -121,6 +121,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                       asyncio.create_task(inbox_recovery_loop(inbox))]
             app.state.tasks = tasks
             app.state.ready = True
+            app.state.inline_service.prepare()
             logger.info("webhook_ready url=%s update_workers=%s max_connections=%s revision=%s", settings.webhook_url,
                         settings.webhook_update_workers, settings.webhook_max_connections, app.state.revision)
             try:

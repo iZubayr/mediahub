@@ -140,6 +140,7 @@ class ResolveResult:
     that supports multiple images (carousel), meaning some images may be
     missing. False for reels/videos/single-image posts, where one item is
     the complete, expected result."""
+    audio_alternatives: dict[int, list[MediaItem]] = field(default_factory=dict)
 
 
 class InstagramDownloader:
@@ -317,9 +318,30 @@ class InstagramDownloader:
                 )
         if not items:
             raise MediaNotFound("Media topilmadi.")
+        alternatives = {}
+        if self.metadata_only:
+            budget = 32
+            for index, (entry, item) in enumerate(zip(raw_entries, items), 1):
+                if item.media_type != 'video' or budget <= 0:
+                    continue
+                seen = {item.url}
+                for candidate in sorted([entry, *(entry.get('formats') or [])], key=self._format_rank, reverse=True):
+                    if (not self._is_direct_media(candidate) or candidate.get('vcodec') == 'none'
+                            or candidate['url'] in seen):
+                        continue
+                    seen.add(candidate['url'])
+                    alternate = self._to_media_item(self._with_format(entry, candidate), index=index)
+                    if alternate.size and alternate.size > self.settings.max_media_size_bytes:
+                        continue
+                    alternatives.setdefault(index, []).append(replace(alternate,
+                        source_url=item.source_url, expires_at=item.expires_at))
+                    budget -= 1
+                    if len(alternatives[index]) >= 2 or budget <= 0:
+                        break
         return ResolveResult(
             items=items,
             partial=partial and len(items) == 1 and urlparse(source_url).path.startswith("/p/"),
+            audio_alternatives=alternatives,
         )
 
     async def close(self):
@@ -468,6 +490,8 @@ class InstagramDownloader:
         return ResolveResult(
             items=[replace(item, headers=dict(item.headers)) for item in result.items],
             partial=result.partial,
+            audio_alternatives={index: [replace(item, headers=dict(item.headers)) for item in items]
+                                for index, items in result.audio_alternatives.items()},
         )
 
     def _extract_info(self, source_url: str) -> tuple[dict[str, Any], bool]:
@@ -476,56 +500,7 @@ class InstagramDownloader:
         if self.metadata_only and (urlparse(source_url).hostname or '').lower() in ALLOWED_HOSTS:
             source_url = urlparse(source_url)._replace(scheme='https', netloc='www.instagram.com').geturl()
         chain_started = perf_counter()
-        options = {
-            "logger": _SafeExtractorLogger(),
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "cachedir": False,
-            "noplaylist": False,
-            "format": "best[ext=mp4]/best",
-            # Deliberately NOT setting a custom User-Agent here. yt-dlp's
-            # Instagram extractor stopped hardcoding one in 2024 (see
-            # yt-dlp/yt-dlp@079a7bc) and now relies on yt-dlp's own
-            # `random_user_agent`, which is updated with every release to
-            # track current browser versions. Overriding it with a fixed
-            # string here (as this code previously did) means every request
-            # carries an increasingly dated, easily-fingerprinted
-            # User-Agent — worse for evading Instagram's growing anti-bot
-            # measures than trusting yt-dlp's own current default.
-            # Skip fetching comments — we never display them, and it's an
-            # extra Instagram API round-trip per post that only adds
-            # latency without benefit.
-            "getcomments": False,
-            # THE key option for carousels: yt-dlp raises "No video formats
-            # found!" for any post/slide with no video stream (i.e. an
-            # image), via YoutubeDL.raise_no_formats(), which checks
-            # exactly this parameter:
-            #   ignored = self.params.get('ignore_no_formats_error')
-            # This is a DIFFERENT option from `ignoreerrors` (which only
-            # affects the later download stage, not format-selection during
-            # extraction — a subtlety that caused an earlier, incomplete
-            # attempt at this same fix to not actually help). With this set,
-            # an image slide's info dict is preserved (as a warning, not a
-            # raised error) with an empty 'formats' list but its
-            # 'thumbnails' populated, which we recover into a usable image
-            # URL below. See yt-dlp/yt-dlp#7569 (upstream, marked wontfix)
-            # for confirmation this is a known, common Instagram carousel
-            # issue with no better upstream fix available.
-            "ignore_no_formats_error": True,
-            # Caps how long a single stalled connection can hang before
-            # yt-dlp gives up and raises, instead of a slow/stuck Instagram
-            # response tying up this worker (and the job slot it holds)
-            # indefinitely. 15s comfortably covers normal response times
-            # (observed in production logs: usually 1-3s) while still
-            # failing fast enough that a stuck request doesn't block
-            # capacity for other users for minutes.
-            "socket_timeout": 4 if self.metadata_only else 15,
-        }
-        if self.metadata_only:
-            # An inline answer has an eight-second deadline. Hidden network
-            # retries must not occupy its bounded lookup slots for minutes.
-            options.update(retries=0, extractor_retries=0)
+        options = self._metadata_options()
         # YoutubeDL keeps and mutates the params mapping it receives. Always
         # pass a copy so a later cookie-less client starts with clean options.
         with self._extraction_client(options.copy(), source_url) as ydl:
@@ -677,6 +652,66 @@ class InstagramDownloader:
             raise MediaNotFound("Media ma’lumotlari topilmadi.")
         return info, False
 
+    def _metadata_options(self):
+        options = {
+            "logger": _SafeExtractorLogger(),
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "cachedir": False,
+            "noplaylist": False,
+            "format": "best[ext=mp4]/best",
+            # Deliberately NOT setting a custom User-Agent here. yt-dlp's
+            # Instagram extractor stopped hardcoding one in 2024 (see
+            # yt-dlp/yt-dlp@079a7bc) and now relies on yt-dlp's own
+            # `random_user_agent`, which is updated with every release to
+            # track current browser versions. Overriding it with a fixed
+            # string here (as this code previously did) means every request
+            # carries an increasingly dated, easily-fingerprinted
+            # User-Agent — worse for evading Instagram's growing anti-bot
+            # measures than trusting yt-dlp's own current default.
+            # Skip fetching comments — we never display them, and it's an
+            # extra Instagram API round-trip per post that only adds
+            # latency without benefit.
+            "getcomments": False,
+            # THE key option for carousels: yt-dlp raises "No video formats
+            # found!" for any post/slide with no video stream (i.e. an
+            # image), via YoutubeDL.raise_no_formats(), which checks
+            # exactly this parameter:
+            #   ignored = self.params.get('ignore_no_formats_error')
+            # This is a DIFFERENT option from `ignoreerrors` (which only
+            # affects the later download stage, not format-selection during
+            # extraction — a subtlety that caused an earlier, incomplete
+            # attempt at this same fix to not actually help). With this set,
+            # an image slide's info dict is preserved (as a warning, not a
+            # raised error) with an empty 'formats' list but its
+            # 'thumbnails' populated, which we recover into a usable image
+            # URL below. See yt-dlp/yt-dlp#7569 (upstream, marked wontfix)
+            # for confirmation this is a known, common Instagram carousel
+            # issue with no better upstream fix available.
+            "ignore_no_formats_error": True,
+            # Caps how long a single stalled connection can hang before
+            # yt-dlp gives up and raises, instead of a slow/stuck Instagram
+            # response tying up this worker (and the job slot it holds)
+            # indefinitely. 15s comfortably covers normal response times
+            # (observed in production logs: usually 1-3s) while still
+            # failing fast enough that a stuck request doesn't block
+            # capacity for other users for minutes.
+            "socket_timeout": 4 if self.metadata_only else 15,
+        }
+        if self.metadata_only:
+            # An inline answer has an eight-second deadline. Hidden network
+            # retries must not occupy its bounded lookup slots for minutes.
+            options.update(retries=0, extractor_retries=0)
+        return options
+
+    def warm_session(self):
+        if not self.metadata_only or self._cookie_file:
+            return False
+        with self._extraction_client(self._metadata_options(), 'https://www.instagram.com/reel/prepare/') as client:
+            client.get_info_extractor(InstagramIE.ie_key()).initialize()
+        return True
+
     def _metadata_client(self, options, source_url):
         if self.metadata_only and InstagramIE.suitable(source_url):
             # Inline accepts Instagram media URLs only. Enumerating every
@@ -698,7 +733,7 @@ class InstagramDownloader:
             return
         with self._metadata_session_lock:
             idle = self._metadata_sessions.pop() if self._metadata_sessions else None
-        if idle is not None and monotonic()-idle[0] >= 60:
+        if idle is not None and monotonic()-idle[0] >= 600:
             idle[1].close()
             idle = None
         client = idle[1] if idle else self._metadata_client(options, source_url)
