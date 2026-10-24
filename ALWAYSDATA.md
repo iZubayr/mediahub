@@ -48,6 +48,8 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   va `MUSIC_REQUESTS_PER_MINUTE=3` yuklamani cheklaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
   Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
+  Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik
+  o‘rnatiladi; serverdagi Python versiyasini almashtirish talab qilinmaydi.
 - `STORY_ANONYMOUS_PROVIDER=storysaver`: public story rasm/video barcha
   foydalanuvchilar uchun akkauntsiz olinadi. Chrome, yangi paket yoki API kaliti
   kerak emas. Username StorySaver’ga yuboriladi; bepul web interfeysining
