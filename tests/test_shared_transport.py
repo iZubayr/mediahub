@@ -41,7 +41,7 @@ async def test_ten_transfers_share_one_bounded_client_without_buffering_whole_fi
     downloader = InstagramDownloader(settings, transport=transport)
     received = []
 
-    async def send(bot, chat_id, item, input_file, caption, timeout):
+    async def send(bot, chat_id, item, input_file, caption, timeout, *, reply_markup=None):
         size = 0
         async for chunk in input_file.read(bot):
             assert len(chunk) <= 64 * 1024

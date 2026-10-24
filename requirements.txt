@@ -1,7 +1,9 @@
 # Ordinary media streams directly; /audio uses this wheel's bundled FFmpeg.
 imageio-ffmpeg==0.6.0
 aiogram>=3.7,<4
-aiofiles>=24.1,<25
+# ShazamIO 0.8.1 shares this aiofiles range; the relay uses its stable API.
+aiofiles>=23.2.1,<24
+shazamio==0.8.1
 asyncpg>=0.30,<0.31
 fastapi>=0.115,<1
 httpx>=0.27,<1

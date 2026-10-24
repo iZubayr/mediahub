@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     max_queue_size: int = Field(default=500, alias="MAX_QUEUE_SIZE")
     worker_concurrency: int = Field(default=10, ge=1, le=16, alias="WORKER_CONCURRENCY")
     audio_concurrency: int = Field(default=2, ge=1, le=4, alias="AUDIO_CONCURRENCY")
+    music_enabled: bool = Field(default=True, alias="MUSIC_ENABLED")
+    music_concurrency: int = Field(default=2, ge=1, le=4, alias="MUSIC_CONCURRENCY")
+    music_timeout_seconds: int = Field(default=60, ge=5, le=180, alias="MUSIC_TIMEOUT_SECONDS")
+    music_requests_per_minute: int = Field(default=3, ge=1, le=10, alias="MUSIC_REQUESTS_PER_MINUTE")
+    music_cache_ttl_seconds: int = Field(default=86400, ge=0, le=604800, alias="MUSIC_CACHE_TTL_SECONDS")
+    music_max_cache_entries: int = Field(default=512, ge=1, le=4096, alias="MUSIC_MAX_CACHE_ENTRIES")
     error_notify_chat_id: int | None = Field(default=None, alias="ERROR_NOTIFY_CHAT_ID")
     # Zero derives the pool ceiling from every source of concurrent database
     # work. Set a positive value only when the database plan imposes a lower

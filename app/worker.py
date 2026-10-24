@@ -27,6 +27,7 @@ from .media_cache import (
     store_cached_media,
 )
 from .models import DownloadJob
+from .music_ui import music_markup
 from .media_transport import MediaTransport, media_client, transport_for
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
@@ -314,6 +315,10 @@ async def send_item(
     caption_base: str,
 ) -> CachedTelegramMedia | None:
     caption = f"{caption_base} • {index}/{total}" if total > 1 else caption_base
+    markup = music_markup(job.source_url, index - 1) if (
+        settings.music_enabled and job.chat_id == job.user_id
+        and item.media_type == "video" and item.has_audio is not False
+    ) else None
     # No download-to-disk or conversion fallback, including on upload errors.
     # A request-wide deadline bounds source reads, Telegram upload and flood
     # waits together. Never replay an upload with an uncertain outcome.
@@ -326,7 +331,8 @@ async def send_item(
                     upload_started = perf_counter()
                     logger.info("stream_upload_started job_id=%s index=%s type=%s attempt=%s", job.job_id, index, item.media_type, attempt + 1)
                     try:
-                        message = await _send_file(bot, job.chat_id, item, direct_file, caption, settings.upload_timeout_seconds)
+                        message = await _send_file(bot, job.chat_id, item, direct_file, caption,
+                            settings.upload_timeout_seconds, reply_markup=markup)
                         logger.info("stream_upload_completed job_id=%s index=%s bytes=%s elapsed_ms=%.0f",
                                     job.job_id, index, direct_file.bytes_sent, (perf_counter() - upload_started) * 1000)
                         return cached_media_from_message(message, item.media_type)
@@ -353,6 +359,7 @@ async def _send_file(
     input_file: InputFile | str,
     caption: str,
     request_timeout: int = 180,
+    *, reply_markup=None,
 ) -> object:
     if item.media_type == "video":
         return await bot.send_video(
@@ -364,6 +371,7 @@ async def _send_file(
             height=item.height,
             duration=item.duration,
             request_timeout=request_timeout,
+            reply_markup=reply_markup,
         )
     elif item.media_type == "audio":
         return await bot.send_audio(chat_id=chat_id, audio=input_file, caption=caption, request_timeout=request_timeout)
@@ -463,6 +471,9 @@ async def send_cached_item(
                         cached.file_id,
                         caption,
                         settings.upload_timeout_seconds,
+                        reply_markup=music_markup(job.source_url) if (
+                            settings.music_enabled and job.chat_id == job.user_id and cached.media_type == "video"
+                        ) else None,
                     )
                     logger.info(
                         "telegram_file_cache_sent job_id=%s type=%s elapsed_ms=%.0f",

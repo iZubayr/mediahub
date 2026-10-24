@@ -1,7 +1,11 @@
 import asyncio
 import logging
 from contextlib import suppress
+from collections import OrderedDict, deque
 from time import perf_counter
+from time import monotonic
+from html import escape
+from urllib.parse import urlparse
 
 import asyncpg
 from aiogram import Bot, Dispatcher, F, Router
@@ -20,6 +24,8 @@ from aiogram.types import (
     MenuButtonCommands,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
+    ReplyParameters,
+    LinkPreviewOptions,
 )
 
 from .admin import create_admin_router, is_admin
@@ -32,6 +38,8 @@ from .inline import InlineService, create_inline_router
 from .force_sub import ForceSubscribeMiddleware
 from .limits import RateLimiter
 from .models import DownloadJob
+from .music import MusicService, MusicBusy, MusicRecognitionError
+from .music_ui import MUSIC_CALLBACK_PREFIX, music_source
 from .queue import DownloadQueue
 from .runtime_settings import get_int
 from .texts import TEXT_DEFS_BY_KEY, get_text
@@ -109,6 +117,23 @@ def create_dispatcher(
     async def close_inline():
         await inline_service.close()
 
+    music_service = MusicService(settings, downloader)
+    music_tasks: set[asyncio.Task] = set()
+    music_users: set[int] = set()
+    music_limits: OrderedDict[int, deque[float]] = OrderedDict()
+    music_closing = False
+    dispatcher["music_service"] = music_service
+    dispatcher["music_tasks"] = music_tasks
+
+    @dispatcher.shutdown()
+    async def close_music():
+        nonlocal music_closing
+        music_closing = True
+        for task in list(music_tasks):
+            task.cancel()
+        await asyncio.gather(*list(music_tasks), return_exceptions=True)
+        await music_service.close()
+
     queue = DownloadQueue(pool, settings)
     limiter = RateLimiter(pool, settings)
     user_tracker = UserTracker(pool, persist=lambda *args: upsert_user(*args))
@@ -119,6 +144,94 @@ def create_dispatcher(
     dispatcher.include_router(create_admin_router(settings, pool))
 
     router = Router()
+
+    async def find_music(bot: Bot, message: Message, source_url: str, index: int, user_id: int) -> None:
+        progress = None
+        try:
+            async with asyncio.timeout(settings.music_timeout_seconds + 15):
+                progress = await bot.send_message(
+                    chat_id=message.chat.id, text="🎧 Qo‘shiq qidirilyapti…",
+                    reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10,
+                )
+                try:
+                    match = await music_service.recognize(bot, source_url, index, message.video)
+                except MusicBusy:
+                    text, markup = "Qo‘shiq qidirish band. Birozdan keyin qayta urinib ko‘ring.", None
+                except MusicRecognitionError as error:
+                    text, markup = escape(str(error)[:500]), None
+                else:
+                    markup = None
+                    if match is None:
+                        text = "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin."
+                    else:
+                        text = f"🎵 <b>{escape(match.title[:240])}</b>\n👤 {escape(match.artist[:200])}"
+                        parsed = urlparse(match.url or "")
+                        if parsed.scheme == "https" and parsed.hostname in {"shazam.com", "www.shazam.com"} and not parsed.username and not parsed.password and parsed.port in {None, 443}:
+                            markup = InlineKeyboardMarkup(inline_keyboard=[[
+                                InlineKeyboardButton(text="🎧 Shazam’da ochish", url=match.url),
+                            ]])
+                await bot.edit_message_text(
+                    chat_id=message.chat.id, message_id=progress.message_id, text=text,
+                    parse_mode="HTML", reply_markup=markup,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True), request_timeout=10,
+                )
+        except asyncio.CancelledError:
+            if progress is not None:
+                with suppress(TelegramAPIError, TimeoutError):
+                    await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
+                        text="Qidirish to‘xtatildi. Tugmani qayta bosib urinib ko‘ring.", request_timeout=3)
+            raise
+        except Exception as error:
+            logger.warning("music_search_failed error=%s", type(error).__name__)
+            if progress is not None:
+                with suppress(TelegramAPIError, TimeoutError):
+                    await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
+                        text="Qo‘shiqni qidirib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)
+        finally:
+            music_users.discard(user_id)
+
+    @router.callback_query(F.data.startswith(MUSIC_CALLBACK_PREFIX))
+    async def music_handler(callback: CallbackQuery, bot: Bot) -> None:
+        message = callback.message
+        source = music_source(callback.data or "")
+        if not settings.music_enabled or music_closing:
+            await callback.answer("Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
+            return
+        if (source is None or not isinstance(message, Message) or message.video is None
+            or message.chat.type != ChatType.PRIVATE or message.chat.id != callback.from_user.id
+            or message.from_user is None or not message.from_user.is_bot or message.from_user.id != bot.id
+            or message.reply_markup is None
+            or not any(button.callback_data == callback.data
+                for row in message.reply_markup.inline_keyboard for button in row)):
+            await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
+            return
+        user_id = callback.from_user.id
+        if user_id in music_users or len(music_users) >= settings.music_concurrency:
+            await callback.answer("Qidirish davom etyapti. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            return
+        now = monotonic()
+        attempts = music_limits.setdefault(user_id, deque())
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if len(attempts) >= settings.music_requests_per_minute:
+            await callback.answer("Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
+            return
+        attempts.append(now)
+        music_limits.move_to_end(user_id)
+        while len(music_limits) > 4096:
+            music_limits.popitem(last=False)
+        music_users.add(user_id)
+        try:
+            await callback.answer()
+        except BaseException:
+            music_users.discard(user_id)
+            raise
+        if music_closing:
+            music_users.discard(user_id)
+            return
+        task = asyncio.create_task(find_music(bot, message, source[0], source[1], user_id))
+        music_tasks.add(task)
+        task.add_done_callback(music_tasks.discard)
 
     @router.message.middleware()
     async def track_user(handler, message: Message, data):

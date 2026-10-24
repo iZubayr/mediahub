@@ -6,6 +6,24 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 
 - Instagram URL validatsiyasi; **bitta xabarda bir nechta havola** yuborilsa,
   har biri mustaqil, alohida rate-limit/navbat orqali qayta ishlanadi;
+- **`🎵 Find music`** — shaxsiy chatda yuborilgan Instagram post/Reel
+  videolari ostidagi tugma qo‘shiq nomi, ijrochi va mavjud bo‘lsa Shazam
+  havolasini topadi. Qidirish faqat tugma bosilganda boshlanadi; rasm,
+  ovozsiz video, story va guruhdagi media uchun tugma ko‘rsatilmaydi.
+  ShazamIO norasmiy bepul interfeysidan foydalanadi: API kaliti, pullik
+  tarif yoki pullik fallback yo‘q. Xizmat cheklashi yoki o‘zgarishi mumkin;
+  bot serverining trafik, CPU va hosting limitlari saqlanadi.
+  Server videodan 12 soniyalik ovoz ajratadi, topilmasa keyingi 12 soniyani
+  tekshiradi. Shazam’ga qisqa audioning raqamli izi (fingerprint) yuboriladi;
+  Telegram bot tokeni va fayl manzili yuborilmaydi. Vaqtinchalik video va
+  audio fayllar qidirish tugaganda o‘chiriladi. To‘liq qo‘shiq MP3 berilmaydi.
+  Standart: bir vaqtda 2 qidirish, foydalanuvchiga daqiqasiga 3 urinish,
+  topilgan natija uchun 24 soatlik, ko‘pi bilan 512 elementli process keshi.
+  `MUSIC_ENABLED=false` funksiyani o‘chiradi; qolgan `MUSIC_*` sozlamalari
+  `.env.example`da. Kesh va daqiqalik limit bot restartida yangilanadi.
+  20 MB’dan katta yoki Telegram’dan olinmagan video uchun faqat bitta
+  videoli Reel/TV manbasidan qayta olishga uriniladi. Carousel yoki `/p/`
+  postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
 - `/audio` — shaxsiy chatda keyingi havolalardan faqat MP3 audio yuboradi.
   Audio tagida odatdagi manba havolasi va admin sozlagan caption qoladi.
   `⏹ Stop` rejimni o‘chiradi, `/audio` va tugmali holat xabarlarini o‘chiradi;

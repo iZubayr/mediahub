@@ -42,6 +42,12 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   navbatga qo‘yishi mumkin; eski `MAX_ACTIVE_JOBS_PER_USER` bu yo‘lda ishlatilmaydi.
 - `AUDIO_CONCURRENCY=2`: CPU va disk ishlatadigan audio tayyorlash alohida
   cheklanadi. Oddiy video oqimlari bu limitni kutmaydi.
+- `MUSIC_ENABLED=true`: shaxsiy chatdagi post/Reel videolari ostida
+  `🎵 Find music` tugmasi chiqadi. ShazamIO bepul norasmiy xizmatdan
+  foydalanadi, API kaliti va pullik fallback yo‘q. `MUSIC_CONCURRENCY=2`
+  va `MUSIC_REQUESTS_PER_MINUTE=3` yuklamani cheklaydi. Qisqa audioning
+  fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
+  Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
 - `STORY_ANONYMOUS_PROVIDER=storysaver`: public story rasm/video barcha
   foydalanuvchilar uchun akkauntsiz olinadi. Chrome, yangi paket yoki API kaliti
   kerak emas. Username StorySaver’ga yuboriladi; bepul web interfeysining
@@ -106,7 +112,7 @@ tasdiqlamaydi; uni alohida bot orqali sinash kerak.
 Baza va hisoblash mavjud AlwaysData hisobi resurslaridan foydalanadi. Free
 tarifning disk, RAM va CPU chegaralari saqlanadi; joy tugashi yoki yuklama
 oshishi pullik tarif talab qilishi mumkin. MediaHub video baytlarini bazaga
-saqlamaydi, ammo `/audio` uchun vaqtinchalik disk joyi kerak.
+saqlamaydi, ammo `/audio` va `Find music` uchun vaqtinchalik disk joyi kerak.
 
 ### Audio vositasi va disk joyi
 

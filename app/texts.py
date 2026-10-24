@@ -46,6 +46,7 @@ TEXT_DEFS: list[TextDef] = [
             "Bir xabardagi havolalar bitta so‘rov hisoblanadi.\n"
             "Kunlik limit: {daily_download_limit} ta yuklash.\n\n"
             "/audio — havolalardan faqat ovozni yuklash. Stop tugmasi rejimni o‘chiradi.\n\n"
+            "🎵 Find music — shaxsiy chatdagi video ostidagi tugma qo‘shiq nomi va ijrochisini topadi.\n\n"
             "Inline: boshqa chatda bot username’i va Instagram havolasini yozib, chiqqan mediani tanlang.\n\n"
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
         ),

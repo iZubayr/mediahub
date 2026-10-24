@@ -1,0 +1,299 @@
+"""On-demand, bounded song recognition through the free ShazamIO client.
+
+Only a short audio fingerprint reaches Shazam. Telegram file URLs and bot
+credentials stay inside aiogram; downloads and extracted clips are temporary.
+"""
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic
+from urllib.parse import urlsplit, urlunsplit
+import wave
+
+import aiofiles
+import httpx
+
+from .audio import audio_ffmpeg_binary
+from .errors import MediaHubError
+from .media_transport import media_client, transport_for
+from .streaming import StreamingInputFile
+from .validation import validate_instagram_url
+
+
+TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024
+SEGMENT_SECONDS = 12
+SAMPLE_RATE = 16000
+MAX_SEGMENT_BYTES = SEGMENT_SECONDS * SAMPLE_RATE * 2 + 4096
+NO_MATCH_CACHE_SECONDS = 60
+
+
+class MusicRecognitionError(MediaHubError):
+    """A safe message suitable for display to the requesting user."""
+
+
+class MusicBusy(MusicRecognitionError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class MusicMatch:
+    title: str
+    artist: str
+    url: str = ""
+
+
+class _LimitedWriter:
+    """aiogram's download destination, enforcing actual rather than declared size."""
+
+    def __init__(self, stream, limit):
+        self.stream = stream
+        self.limit = limit
+        self.received = 0
+
+    def write(self, data):
+        if self.received + len(data) > self.limit:
+            raise MusicRecognitionError("Video hajmi qo‘shiq qidirish limitidan katta.")
+        written = self.stream.write(data)
+        self.received += written
+        return written
+
+    def flush(self):
+        self.stream.flush()
+
+    def seek(self, *args):
+        return self.stream.seek(*args)
+
+
+class _ShazamHTTPClient:
+    """The released ShazamIO client interface, with our bounded HTTP settings."""
+
+    def __init__(self, client):
+        self.client = client
+
+    async def request(self, method, url, *args, **kwargs):
+        # ShazamIO 0.8.1 supplies proxy=None. httpx configures proxies at client
+        # construction; this service deliberately never accepts user proxies.
+        if kwargs.pop("proxy", None) is not None:
+            raise MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti.")
+        response = await self.client.request(method, url, *args, **kwargs)
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise ValueError("Invalid recognition response")
+        return result
+
+
+def _parse_match(result) -> MusicMatch | None:
+    if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
+        raise ValueError("Invalid recognition response")
+    if not result["matches"]:
+        return None
+    track = result.get("track")
+    if not isinstance(track, dict):
+        raise ValueError("Invalid recognition track")
+    title, artist = track.get("title"), track.get("subtitle")
+    if not isinstance(title, str) or not title.strip() or not isinstance(artist, str) or not artist.strip():
+        raise ValueError("Invalid recognition title")
+    # Provider metadata is untrusted. Never turn an arbitrary returned URL
+    # into a Telegram button; reconstruct a public URL when a track key exists.
+    url = ""
+    candidate = track.get("url")
+    if isinstance(candidate, str) and len(candidate) <= 2048:
+        parsed = urlsplit(candidate)
+        if (parsed.scheme == "https" and parsed.netloc in {"www.shazam.com", "shazam.com"}
+                and parsed.path.startswith(("/track/", "/song/"))):
+            url = urlunsplit(("https", "www.shazam.com", parsed.path, "", ""))
+    key = track.get("key")
+    if not url and isinstance(key, str) and key.isascii() and key.isdecimal() and len(key) <= 30:
+        url = f"https://www.shazam.com/track/{key}"
+    return MusicMatch(title.strip()[:300], artist.strip()[:300], url)
+
+
+class MusicService:
+    def __init__(self, settings, downloader=None):
+        self.settings = settings
+        self.downloader = downloader
+        self._cache = OrderedDict()
+        self._inflight = {}
+        self._closed = False
+        self._http = None
+        self._shazam = None
+
+    async def recognize(self, bot, source_url: str | None, item_index: int, video) -> MusicMatch | None:
+        if self._closed or not self.settings.music_enabled:
+            raise MusicRecognitionError("Qo‘shiq qidirish hozir o‘chirilgan.")
+        key = getattr(video, "file_unique_id", None) or getattr(video, "file_id", None)
+        if not isinstance(key, str) or not key or item_index < 0:
+            raise MusicRecognitionError("Bu videodan qo‘shiq qidirib bo‘lmadi. Havolani qayta yuboring.")
+        cached = self._cache.get(key)
+        now = monotonic()
+        if cached is not None:
+            expires_at, match = cached
+            if expires_at > now:
+                self._cache.move_to_end(key)
+                return match
+            self._cache.pop(key, None)
+        task = self._inflight.get(key)
+        if task is None:
+            # No await between admission and insertion: capacity is atomic on
+            # the event loop and additional work cannot build an unbounded queue.
+            if len(self._inflight) >= self.settings.music_concurrency:
+                raise MusicBusy("Qo‘shiq qidirish band. Birozdan keyin qayta bosing.")
+            task = asyncio.create_task(self._run_and_cache(key, bot, source_url, item_index, video))
+            self._inflight[key] = task
+            task.add_done_callback(self._consume_exception)
+        # A cancelled waiter must not cancel another user's identical request.
+        return await asyncio.shield(task)
+
+    @staticmethod
+    def _consume_exception(task):
+        if not task.cancelled():
+            task.exception()
+
+    async def _run_and_cache(self, key, bot, source_url, item_index, video):
+        try:
+            async with asyncio.timeout(self.settings.music_timeout_seconds):
+                match = await self._recognize_video(bot, source_url, item_index, video)
+            ttl = self.settings.music_cache_ttl_seconds
+            if match is None:
+                ttl = min(ttl, NO_MATCH_CACHE_SECONDS)
+            now = monotonic()
+            # Also prune stale entries rather than retaining every expired
+            # file until it is requested again.
+            for old_key, (expires_at, _) in list(self._cache.items()):
+                if expires_at <= now:
+                    self._cache.pop(old_key, None)
+            if ttl > 0:
+                self._cache[key] = (now + ttl, match)
+                while len(self._cache) > self.settings.music_max_cache_entries:
+                    self._cache.popitem(last=False)
+            return match
+        except MusicRecognitionError:
+            raise
+        except TimeoutError:
+            raise MusicRecognitionError("Qo‘shiq qidirish vaqti tugadi. Keyinroq qayta urinib ko‘ring.") from None
+        except Exception:
+            # Provider/library exceptions may contain request URLs. Neither
+            # chain nor raw text may escape into dispatcher logging.
+            raise MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti. Keyinroq qayta urinib ko‘ring.") from None
+        finally:
+            self._inflight.pop(key, None)
+
+    async def _recognize_video(self, bot, source_url, item_index, video):
+        root = Path(self.settings.temp_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix="music-", dir=root) as directory:
+            directory = Path(directory)
+            source = directory / "source.media"
+            await self._download_source(bot, source_url, item_index, video, source)
+            duration = getattr(video, "duration", None)
+            offsets = [0, SEGMENT_SECONDS] if duration is None or duration >= 18 else [0]
+            for offset in offsets:
+                segment = directory / f"segment-{offset}.wav"
+                extracted = await self._extract_segment(source, segment, offset)
+                if not extracted:
+                    if offset == 0:
+                        raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.")
+                    break
+                match = await self._recognize_file(segment)
+                if match is not None:
+                    return match
+            return None
+
+    async def _download_source(self, bot, source_url, item_index, video, target):
+        size = getattr(video, "file_size", None)
+        if size is not None and size > self.settings.max_media_size_bytes:
+            raise MusicRecognitionError("Video hajmi qo‘shiq qidirish limitidan katta.")
+        if size is None or size <= TELEGRAM_DOWNLOAD_LIMIT:
+            try:
+                with target.open("wb") as stream:
+                    await bot.download(
+                        video.file_id,
+                        destination=_LimitedWriter(stream, min(TELEGRAM_DOWNLOAD_LIMIT, self.settings.max_media_size_bytes)),
+                        timeout=min(self.settings.download_timeout_seconds, self.settings.music_timeout_seconds),
+                        seek=False,
+                    )
+                if target.stat().st_size > 0:
+                    return
+            except MusicRecognitionError:
+                raise
+            except Exception:
+                # A rejected Telegram file_id can still use the original
+                # public Instagram post. Do not log its credential-bearing URL.
+                pass
+        fallback_error = "Video faylini Telegram’dan olib bo‘lmadi. 20 MB dan kichik video yoki alohida Reel havolasini yuboring."
+        if not source_url or self.downloader is None:
+            raise MusicRecognitionError(fallback_error)
+        source_url = validate_instagram_url(source_url, allow_stories=False)
+        # A post carousel can be reordered after delivery. An ordinal alone
+        # cannot prove that a newly resolved item is the clicked Telegram
+        # video, so source fallback is limited to standalone Reel/TV videos.
+        source_kind = urlsplit(source_url).path.strip("/").split("/", 1)[0]
+        if source_kind not in {"reel", "reels", "tv"} or item_index != 0:
+            raise MusicRecognitionError(fallback_error)
+        result = await self.downloader.resolve(source_url, allow_story_session=False)
+        if result.partial or len(result.items) != 1:
+            raise MusicRecognitionError(fallback_error)
+        item = result.items[0]
+        if item.media_type != "video" or item.has_audio is False:
+            raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.")
+        timeout = httpx.Timeout(connect=10, read=self.settings.download_timeout_seconds, write=15, pool=10)
+        async with media_client(transport_for(self.downloader), timeout) as client:
+            async with aiofiles.open(target, "wb") as stream:
+                async for chunk in StreamingInputFile(item, self.settings, client).read(bot):
+                    await stream.write(chunk)
+
+    async def _extract_segment(self, source, target, offset):
+        process = await asyncio.create_subprocess_exec(
+            audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-y", "-protocol_whitelist", "file,pipe", "-ss", str(offset), "-i", str(source),
+            "-t", str(SEGMENT_SECONDS), "-map", "0:a:0", "-vn", "-sn", "-dn",
+            "-map_metadata", "-1", "-threads", "1", "-ac", "1", "-ar", str(SAMPLE_RATE),
+            "-c:a", "pcm_s16le", "-fs", str(MAX_SEGMENT_BYTES), str(target),
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            **({"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {}),
+        )
+        try:
+            async with asyncio.timeout(min(self.settings.video_processing_timeout_seconds, self.settings.music_timeout_seconds)):
+                code = await process.wait()
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        if code != 0 or not target.is_file() or target.stat().st_size > MAX_SEGMENT_BYTES:
+            raise MusicRecognitionError("Videodan ovozni ajratib bo‘lmadi.")
+        try:
+            with wave.open(str(target), "rb") as audio:
+                return audio.getnframes() > 0
+        except (OSError, EOFError, wave.Error):
+            raise MusicRecognitionError("Videodan ovozni ajratib bo‘lmadi.") from None
+
+    async def _recognize_file(self, segment):
+        if self._shazam is None:
+            # Import lazily: disabled recognition and ordinary media delivery
+            # do not load NumPy/Rust/audio dependencies.
+            from shazamio import Shazam
+
+            self._http = httpx.AsyncClient(
+                timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
+                limits=httpx.Limits(max_connections=self.settings.music_concurrency, max_keepalive_connections=2),
+            )
+            self._shazam = Shazam(http_client=_ShazamHTTPClient(self._http), segment_duration_seconds=SEGMENT_SECONDS)
+        return _parse_match(await self._shazam.recognize(str(segment)))
+
+    async def close(self):
+        self._closed = True
+        tasks = list(self._inflight.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._inflight.clear()
+        self._cache.clear()
+        if self._http is not None:
+            await self._http.aclose()
