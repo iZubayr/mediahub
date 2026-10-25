@@ -1,7 +1,8 @@
 """Offline full-song validation/sample benchmark against a saved Git revision.
 
 Each mode runs in a fresh child, allowing Linux to report its FFmpeg CPU and
-peak RSS separately. Provider HTTP, recognition HTTP and Telegram are excluded.
+child peak RSS separately. Peak RSS includes interpreter startup memory;
+it is not the bot's RAM or FFmpeg-only memory. Network timing is excluded.
 """
 
 import argparse
@@ -89,7 +90,7 @@ async def worker(args):
         return {"mode": args.mode, "seconds": times, "median_seconds": median(times),
                 "ffmpeg_processes_per_round": count[0] / args.rounds,
                 "ffmpeg_cpu_seconds": cpu_after-cpu_before if cpu_after is not None else None,
-                "peak_ffmpeg_rss_kib": peak if platform.system() == "Linux" else None,
+                "peak_child_rss_kib": peak if platform.system() == "Linux" else None,
                 "aac_packets_identical": True}
 
 
