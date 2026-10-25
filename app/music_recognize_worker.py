@@ -1,15 +1,39 @@
-"""Short-lived fingerprint worker; native audio memory exits with the process."""
+"""Small native fingerprint worker without ShazamIO's optional audio stack.
+
+The wire request matches ShazamIO 0.8.1's ``send_recognize_request_v2``.
+Importing that high-level client also imports NumPy, pydub and its schema
+tree; this worker needs only the installed Rust recognizer and HTTP client.
+"""
 
 import asyncio
 import json
 import os
 from pathlib import Path
 import sys
+from uuid import uuid4
 import wave
 
 
+MAX_SEGMENT_BYTES = 512 * 1024
+MAX_RESPONSE_BYTES = 256 * 1024
+MAX_OUTPUT_BYTES = 32768
+REQUEST_URL = (
+    "https://amp.shazam.com/discovery/v5/en-US/GB/iphone/-/tag/{uuid_1}/{uuid_2}"
+    "?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3"
+    "&sharehub=true&hubv5minorversion=v5.1&hidelb=true&video=v3"
+)
+REQUEST_HEADERS = {
+    "X-Shazam-Platform": "IPHONE",
+    "X-Shazam-AppVersion": "14.1.0",
+    "Accept": "*/*",
+    "Accept-Language": "en-US",
+    "Accept-Encoding": "gzip, deflate",
+    "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 6.0.1; D6603 Build/23.5.A.0.570)",
+}
+
+
 async def recognize(path):
-    if path.stat().st_size > 512 * 1024:
+    if path.stat().st_size > MAX_SEGMENT_BYTES:
         raise ValueError("Segment exceeds the limit")
     with wave.open(str(path), "rb") as audio:
         if (audio.getnchannels() != 1 or audio.getsampwidth() != 2 or audio.getframerate() != 16000
@@ -18,19 +42,33 @@ async def recognize(path):
     for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "TOKIO_WORKER_THREADS"):
         os.environ[variable] = "1"
     import httpx
-    from shazamio import Shazam
+    from shazamio_core import Recognizer
 
-    class HTTPClient:
-        async def request(self, method, url, *args, **kwargs):
-            if kwargs.pop("proxy", None) is not None:
-                raise ValueError("Proxy not supported")
-            response = await client.request(method, url, *args, **kwargs)
-            response.raise_for_status()
-            return response.json()
-
-    async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
-                                 limits=httpx.Limits(max_connections=1, max_keepalive_connections=1)) as client:
-        result = await Shazam(http_client=HTTPClient(), segment_duration_seconds=12).recognize(str(path))
+    async with asyncio.timeout(30):
+        signature = await Recognizer(segment_duration_seconds=12).recognize_path(value=str(path), options=None)
+        payload = {
+            "timezone": "Europe/Moscow",
+            "signature": {"uri": signature.signature.uri, "samplems": signature.signature.samples},
+            "timestamp": signature.timestamp,
+            "context": {},
+            "geolocation": {},
+        }
+        url = REQUEST_URL.format(uuid_1=str(uuid4()).upper(), uuid_2=str(uuid4()).upper())
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
+                                     trust_env=False,
+                                     limits=httpx.Limits(max_connections=1, max_keepalive_connections=1)) as client:
+            async with client.stream("POST", url, headers=REQUEST_HEADERS, json=payload) as response:
+                response.raise_for_status()
+                declared = response.headers.get("content-length")
+                if declared is not None and (not declared.isascii() or not declared.isdecimal()
+                                              or int(declared) > MAX_RESPONSE_BYTES):
+                    raise ValueError("Invalid recognition response length")
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=16384):
+                    if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                        raise ValueError("Recognition response exceeds the limit")
+                    body.extend(chunk)
+        result = json.loads(body)
     if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
         raise ValueError("Invalid recognition response")
     track = result.get("track") or {}
@@ -47,7 +85,10 @@ def main():
         if len(sys.argv) != 2:
             raise ValueError("Expected one local segment")
         result = asyncio.run(recognize(Path(sys.argv[1])))
-        print(json.dumps(result, ensure_ascii=True, allow_nan=False))
+        payload = json.dumps(result, ensure_ascii=True, allow_nan=False)
+        if len(payload) > MAX_OUTPUT_BYTES:
+            raise ValueError("Recognition result exceeds the limit")
+        print(payload)
         return 0
     except Exception:
         print('{"error":"recognition_unavailable"}')

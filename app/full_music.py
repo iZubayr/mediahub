@@ -5,7 +5,9 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from html import escape
 import hashlib
+import importlib.util
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -29,6 +31,7 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MAX_STDOUT = 65536
 MIN_FULL_DURATION = 60
 VARIANT_WORDS = {"cover", "remix", "live", "karaoke", "nightcore", "slowed", "sped", "instrumental", "reaction"}
+logger = logging.getLogger(__name__)
 
 
 class FullMusicError(MediaHubError):
@@ -71,6 +74,17 @@ def _full_duration_matches(actual, expected):
     return abs(actual - expected) <= max(10, expected * 0.08)
 
 
+async def _bot_username(bot):
+    try:
+        async with asyncio.timeout(3):
+            username = (await bot.me()).username
+        if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
+            return f"@{username}"
+    except Exception:
+        pass
+    return None
+
+
 async def _kill_tree(process):
     try:
         if os.name == "nt":
@@ -101,12 +115,16 @@ async def _kill_tree(process):
 
 
 async def _run_process(*args, stdout_limit=MAX_STDOUT):
+    role = ("recognition" if "app.music_recognize_worker" in args else
+            "youtube" if any(str(arg).endswith("full_music_source.py") for arg in args) else "ffmpeg")
+    started = monotonic()
     options = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == "nt" else {"start_new_session": True})
     process = await asyncio.create_subprocess_exec(
         *map(str, args), stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, **options,
     )
+    logger.info("audio_child_started kind=%s", role)
     completed = False
     try:
         output = bytearray()
@@ -123,6 +141,8 @@ async def _run_process(*args, stdout_limit=MAX_STDOUT):
     finally:
         if not completed:
             await _kill_tree(process)
+        logger.info("audio_child_finished kind=%s code=%s elapsed_ms=%.0f",
+                    role, process.returncode, (monotonic() - started) * 1000)
 
 
 class FullMusicService:
@@ -213,10 +233,10 @@ class FullMusicService:
         if not task.cancelled():
             task.exception()
 
-    def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id):
+    def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id, username=None):
         label = f"{match.title[:240]} - {match.artist[:200]}"
         result = {
-            "chat_id": chat_id, "title": label[:300], "performer": match.artist[:300],
+            "chat_id": chat_id, "title": label[:300], "performer": username,
             "duration": round(duration),
             "caption": f"🎵 {escape(label)}\n"
                        f'<a href="https://www.youtube.com/watch?v={video_id}">Manba</a>',
@@ -230,8 +250,9 @@ class FullMusicService:
     async def _send_cached(self, bot, match, chat_id, reply_id, cached):
         try:
             async with asyncio.timeout(self.settings.music_full_timeout_seconds):
+                username = await _bot_username(bot)
                 await bot.send_audio(audio=cached.file_id,
-                    **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id))
+                    **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id, username))
             return True
         except TelegramBadRequest as error:
             text = error.message.casefold()
@@ -246,19 +267,20 @@ class FullMusicService:
     async def _prepare_and_send(self, scope, bot, match, chat_id, reply_id):
         upload_started = False
         try:
-            if self._work_slots.locked() or not audio_memory_available(80):
+            if self._work_slots.locked() or not audio_memory_available(48):
                 raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
             async with self._work_slots:
                 async with asyncio.timeout(self.settings.music_full_timeout_seconds):
                     root = Path(self.settings.temp_dir)
                     root.mkdir(parents=True, exist_ok=True)
                     with TemporaryDirectory(prefix="full-music-", dir=root) as temporary:
-                        audio, duration, video_id = await self._prepare_audio(match, Path(temporary))
+                        username = await _bot_username(bot)
+                        audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
                         upload_started = True
                         label = f"{match.title[:240]} - {match.artist[:200]}"
                         filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", label).strip(" .")[:180] or "music"
                         message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.mp3"),
-                            **self._send_options(match, chat_id, reply_id, duration, video_id))
+                            **self._send_options(match, chat_id, reply_id, duration, video_id, username))
                         file_id = getattr(getattr(message, "audio", None), "file_id", None)
                         if not isinstance(file_id, str) or not file_id:
                             # The first send succeeded. Missing cache metadata is
@@ -285,7 +307,11 @@ class FullMusicService:
             self._inflight.pop(scope, None)
 
     async def _source_command(self, *args):
-        code, output = await _run_process(sys.executable, "-m", "app.full_music_source", *args)
+        package = Path(importlib.util.find_spec("yt_dlp").origin).resolve().parent
+        code, output = await _run_process(
+            sys.executable, "-I", "-S", Path(__file__).with_name("full_music_source.py"),
+            "--package", package, *args,
+        )
         try:
             result = json.loads(output)
         except (ValueError, UnicodeError):
@@ -331,7 +357,7 @@ class FullMusicService:
                 break
         return result
 
-    async def _prepare_audio(self, match, directory):
+    async def _prepare_audio(self, match, directory, *, username=None):
         expected_duration = await self._expected_duration(match)
         candidates = await self._search_candidates(match, expected_duration)
         for index, candidate in enumerate(candidates):
@@ -347,7 +373,10 @@ class FullMusicService:
                         or not isinstance(size, int) or not source.is_file()
                         or size != source.stat().st_size or not 0 < size <= self.settings.music_full_max_size_mb * 1024 * 1024):
                     continue
-                decoded_duration = await self._convert_audio(source, target, float(duration))
+                metadata = {"title": f"{match.title[:240]} - {match.artist[:200]}"}
+                if username:
+                    metadata["performer"] = username
+                decoded_duration = await self._convert_audio(source, target, float(duration), **metadata)
                 if expected_duration is not None and not _full_duration_matches(decoded_duration, expected_duration):
                     continue
                 if await self._verify_identity(target, match, decoded_duration, directory, index):
@@ -361,12 +390,17 @@ class FullMusicService:
                     target.unlink(missing_ok=True)
         raise FullMusicError("Aynan shu qo‘shiqning tekshirilgan to‘liq audiosi topilmadi.")
 
-    async def _convert_audio(self, source, target, declared_duration):
+    async def _convert_audio(self, source, target, declared_duration, *, title=None, performer=None):
         max_bytes = self.settings.music_full_max_size_mb * 1024 * 1024
+        metadata = []
+        if title:
+            metadata.extend(("-metadata", f"title={title}"))
+        if performer:
+            metadata.extend(("-metadata", f"artist={performer}"))
         code, output = await _run_process(
             audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
             "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn",
-            "-map_metadata", "-1", "-threads", "1", "-c:a", "libmp3lame", "-b:a", "192k",
+            "-map_metadata", "-1", *metadata, "-threads", "1", "-c:a", "libmp3lame", "-b:a", "192k",
             "-t", str(self.settings.music_full_max_duration_seconds + 1), "-fs", str(max_bytes),
             "-progress", "pipe:1", "-stats_period", "1", target,
         )

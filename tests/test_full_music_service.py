@@ -1,7 +1,10 @@
 import asyncio
 import json
+import importlib.util
 from pathlib import Path
 import re
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import wave
@@ -102,7 +105,7 @@ async def test_metadata_lookup_rejects_legacy_ids_and_malformed_tokens(tmp_path,
 async def test_confirmed_upload_is_reused_and_cache_is_bot_scoped(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
 
-    async def prepare(expected, directory):
+    async def prepare(expected, directory, **metadata):
         path = directory / "verified.mp3"
         path.write_bytes(b"verified full audio")
         return path, 205.0, "sMcWOaJFuw0"
@@ -132,7 +135,7 @@ async def test_identical_inflight_requests_prepare_once_and_send_each_chat_once(
     service = FullMusicService(settings(tmp_path), None)
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def prepare(expected, directory):
+    async def prepare(expected, directory, **metadata):
         path = directory / "verified.mp3"
         path.write_bytes(b"audio")
         entered.set()
@@ -160,7 +163,7 @@ async def test_identical_inflight_requests_prepare_once_and_send_each_chat_once(
 async def test_rejected_cached_file_is_evicted_then_prepared_once(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
 
-    async def prepare(expected, directory):
+    async def prepare(expected, directory, **metadata):
         path = directory / "verified.mp3"; path.write_bytes(b"audio")
         return path, 205, "sMcWOaJFuw0"
 
@@ -181,7 +184,7 @@ async def test_rejected_cached_file_is_evicted_then_prepared_once(tmp_path):
 async def test_uncertain_first_upload_never_replays_or_caches(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
 
-    async def prepare(expected, directory):
+    async def prepare(expected, directory, **metadata):
         path = directory / "verified.mp3"; path.write_bytes(b"audio")
         return path, 205, "sMcWOaJFuw0"
 
@@ -216,7 +219,7 @@ async def test_shutdown_cancels_preparation_and_cleans_files(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
     entered = asyncio.Event()
 
-    async def prepare(expected, directory):
+    async def prepare(expected, directory, **metadata):
         (directory / "source").write_bytes(b"temporary")
         entered.set()
         await asyncio.Event().wait()
@@ -235,6 +238,29 @@ async def test_shutdown_cancels_preparation_and_cleans_files(tmp_path):
 async def test_known_duration_is_used_without_requiring_a_catalog_id(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
     assert await service._expected_duration(match(duration_seconds=296.107, apple_music_id="")) == pytest.approx(296.107)
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_song_title_and_filename_preserve_artist_but_metadata_uses_bot_username(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    async def prepare(expected, directory, *, username):
+        assert username == "@dynamic_music_bot"
+        path = directory / "song.mp3"
+        path.write_bytes(b"verified audio")
+        return path, 205, "sMcWOaJFuw0"
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    sender = bot()
+    sender.me = AsyncMock(return_value=SimpleNamespace(username="dynamic_music_bot"))
+    await service.send(sender, match(), 1, 10)
+    first = sender.send_audio.await_args.kwargs
+    assert first["title"] == "I Will Survive - Gloria Gaynor"
+    assert first["performer"] == "@dynamic_music_bot"
+    assert first["audio"].filename == "I Will Survive - Gloria Gaynor.mp3"
+    await service.send(sender, match(), 2, 20)
+    assert sender.send_audio.await_args.kwargs["performer"] == "@dynamic_music_bot"
+    assert sender.send_audio.await_args.kwargs["audio"] == "confirmed-123"
+    service._prepare_audio.assert_awaited_once()
     await service.close()
 
 
@@ -259,7 +285,7 @@ async def test_missing_catalog_id_and_duration_still_downloads_and_verifies_full
         path.write_bytes(b"complete-source")
         return {"id": video_id, "size": 15, "duration": 205}
 
-    async def convert(source, target, duration):
+    async def convert(source, target, duration, **metadata):
         target.write_bytes(b"complete-mp3")
         return 205
 
@@ -319,7 +345,7 @@ async def test_rejected_candidate_is_deleted_before_trying_next_and_verified_fil
         path.write_bytes(b"source")
         return {"id": video_id, "size": 6, "duration": 205}
 
-    async def convert(source, target, duration):
+    async def convert(source, target, duration, **metadata):
         target.write_bytes(b"converted")
         return 205
 
@@ -360,7 +386,12 @@ async def test_real_ffmpeg_full_decode_rejects_truncated_declared_duration(tmp_p
     with wave.open(str(source), "wb") as audio:
         audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
         audio.writeframes(b"\x01\x00" * (8000 * 75))
-    assert await service._convert_audio(source, tmp_path / "full.mp3", 75) == pytest.approx(75, abs=0.1)
+    assert await service._convert_audio(source, tmp_path / "full.mp3", 75,
+        title="Song - Artist", performer="@dynamic_bot") == pytest.approx(75, abs=0.1)
+    from mutagen.id3 import ID3
+    tags = ID3(tmp_path / "full.mp3")
+    assert str(tags["TIT2"]) == "Song - Artist"
+    assert str(tags["TPE1"]) == "@dynamic_bot"
     with pytest.raises(FullMusicError, match="to‘liq emas"):
         await service._convert_audio(source, tmp_path / "truncated.mp3", 120)
     await service.close()
@@ -410,6 +441,39 @@ def test_source_worker_search_is_anonymous_bounded_and_returns_no_stream_urls(mo
     assert options[0]["cookiefile"] is None and options[0]["proxy"] == ""
     assert options[0]["remote_components"] == set()
     assert options[0]["retries"] == 0
+
+
+def test_isolated_source_bootstrap_loads_only_the_installed_package():
+    package = Path(importlib.util.find_spec("yt_dlp").origin).parent
+    worker = Path(full_music.__file__).with_name("full_music_source.py")
+    code = '''
+import importlib.util,sys,json
+spec=importlib.util.spec_from_file_location('source_worker',sys.argv[1])
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+module._load_isolated_package(sys.argv[2])
+print(json.dumps({'package':sys.modules['yt_dlp'].__file__,
+    'optional':[name for name in ('requests','curl_cffi','numpy','shazamio') if name in sys.modules]}))
+'''
+    result = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(worker), str(package)],
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    response = json.loads(result.stdout)
+    assert Path(response["package"]).parent.resolve() == package.resolve()
+    assert response["optional"] == []
+
+
+@pytest.mark.asyncio
+async def test_source_process_disables_site_packages_and_receives_only_trusted_package_path(tmp_path, monkeypatch):
+    process = AsyncMock(return_value=(0, b'{"entries":[]}'))
+    monkeypatch.setattr(full_music, "_run_process", process)
+    service = FullMusicService(settings(tmp_path), None)
+    assert await service._source_command("search", "Song - Artist") == {"entries": []}
+    args = process.await_args.args
+    assert args[1:3] == ("-I", "-S")
+    assert Path(args[3]).name == "full_music_source.py"
+    assert args[4] == "--package" and Path(args[5]).name == "yt_dlp"
+    assert args[-2:] == ("search", "Song - Artist")
+    await service.close()
 
 
 def test_source_worker_enforces_real_bytes_and_preview_duration(monkeypatch, tmp_path):

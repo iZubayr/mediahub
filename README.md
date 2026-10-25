@@ -11,7 +11,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   Audio nomi `Qo‘shiq - Ijrochi` bo‘ladi; qo‘shimcha yuklash yoki Shazam
   tugmasi chiqmaydi. Qidirish faqat tugma bosilganda boshlanadi; rasm,
   ovozsiz video, story va guruhdagi media uchun tugma ko‘rsatilmaydi.
-  ShazamIO norasmiy bepul interfeysidan foydalanadi: API kaliti, pullik
+  ShazamIO loyihasining Rust yadrosi va norasmiy bepul interfeysidan foydalanadi: API kaliti, pullik
   tarif yoki pullik fallback yo‘q. Xizmat cheklashi yoki o‘zgarishi mumkin;
   bot serverining trafik, CPU va hosting limitlari saqlanadi.
   Server videodan 12 soniyalik ovoz ajratadi, topilmasa keyingi 12 soniyani
@@ -44,10 +44,13 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   mavjud bo‘lmasa, tushunarli xato qaytariladi. Audio fayllar RAM’da
   yig‘ilmaydi, vaqtinchalik diskka oqim bilan yoziladi. FFmpeg va native
   hisoblash bitta thread ishlatadi; jarayonlar muddat tugaganda bekor qilinadi.
-  Shazam/NumPy qisqa alohida jarayonda ishlaydi va ish tugashi bilan uning
-  xotirasi qaytariladi; bot jarayonida native audio kutubxonasi saqlanmaydi.
-  Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa yoki bot RSS’i 248 MiB’dan
-  oshsa, yangi og‘ir ish boshlanmaydi. Platforma xotira metrikalarini yashirsa,
+  Tanish workerida faqat kichik Rust yadrosi ishlaydi; NumPy, pydub va katta
+  ShazamIO SDK yuklanmaydi. YouTube workerida `-I -S` orqali faqat o‘rnatilgan
+  yt-dlp paketi yuklanadi; keraksiz requests/curl kutubxonalari takrorlanmaydi.
+  Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa, yangi og‘ir ish boshlanmaydi.
+  Cgroup yashirilganda bot RSS’i va yangi jarayon uchun zaxira 256 MiB
+  ichiga sig‘ishi tekshiriladi; foydalanilmayotgan glibc sahifalari qaytariladi.
+  Platforma xotira metrikalarini yashirsa,
   bitta slot, hajm/muddat va JS jarayonini o‘chirish chegaralari saqlanadi.
   `MUSIC_FULL_ENABLED=false` bevosita qo‘shiq yuklashni o‘chiradi. YouTube server
   IP’ni cheklashi yoki faylni hudud bo‘yicha yopishi mumkin; bunday holatda
@@ -56,8 +59,10 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   saqlanadi. `file_id` bot va qo‘shiq ID’si bo‘yicha alohida keshlanadi;
 - **`🎧 Video audiosi`** — har bir ovozli post/Reel videosi ostidagi tugma
   aynan shu video ovozini MP3 qiladi. Alohida audio rejimi va Stop kerak emas;
-  audio rasmi bot avatarining kichik JPEG nusxasi, nomi va ijrochisi haqiqiy
-  `@bot_username` bo‘ladi. Muvaffaqiyatda holat xabari o‘chiriladi;
+  audio rasmi bot avatarining kichik JPEG nusxasi, nomi haqiqiy
+  `@bot_username` bo‘ladi, takroriy ijrochi maydoni berilmaydi. Qo‘shiq uchun
+  `Qo‘shiq - Ijrochi.mp3` nomi saqlanadi, MP3 va Telegram ijrochi metadatasiga
+  avtomatik bot username’i qo‘shiladi. Muvaffaqiyatda holat xabari o‘chiriladi;
   keyingi havolalar doim odatiy post bo‘lib keladi. Eski `/audio` buyrug‘i
   endi video ostidagi tugmaga yo‘naltiradi. Oldingi navbatdagi ishlar tugaydi;
 - **inline rejim** — boshqa chatda `@hubm_bot <Instagram havolasi>` yozilganda
@@ -209,7 +214,7 @@ albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
 STORY_ANONYMOUS_PROVIDER=storysaver
-WORKER_CONCURRENCY=10
+WORKER_CONCURRENCY=2
 AUDIO_CONCURRENCY=1
 WEBHOOK_UPDATE_WORKERS=4
 DATABASE_POOL_MIN_SIZE=2

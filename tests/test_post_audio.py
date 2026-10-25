@@ -1,14 +1,17 @@
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+import wave
 
 import pytest
 from aiogram.types import CallbackQuery, Chat, Message, Update, User, Video
 
 from app import bot as bot_module, post_audio
 from app.config import Settings
+from app.audio import audio_ffmpeg_binary
 from app.full_music import FullMusicBusy, FullMusicService
 from app.music import MusicBusy, MusicMatch, MusicService
 from app.music_ui import music_markup
@@ -42,7 +45,8 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
     await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20, caption=caption)
     first = sender.send_audio.await_args.kwargs
     assert first["reply_parameters"].message_id == 20
-    assert first["title"] == first["performer"] == "@current_media_bot"
+    assert first["title"] == "@current_media_bot"
+    assert first["performer"] is None
     assert first["audio"].filename == "@current_media_bot.mp3"
     assert first["caption"] == caption
     assert first["thumbnail"].data == b"\xff\xd8small-bot-avatar"
@@ -53,11 +57,34 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
     await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 888, 21, caption=caption)
     assert sender.send_audio.await_args.kwargs["audio"] == "confirmed"
     assert "thumbnail" not in sender.send_audio.await_args.kwargs
-    assert sender.send_audio.await_args.kwargs["performer"] == "@current_media_bot"
+    assert sender.send_audio.await_args.kwargs["title"] == "@current_media_bot"
+    assert sender.send_audio.await_args.kwargs["performer"] is None
     assert sender.send_audio.await_args.kwargs["caption"] == caption
     cover.assert_awaited_once_with(sender)
     prepare.assert_awaited_once()
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_extracted_mp3_does_not_retain_source_title_or_artist_tags(tmp_path):
+    settings = Settings(TEMP_DIR=str(tmp_path))
+    binary = audio_ffmpeg_binary(settings)
+    source, tagged, target = tmp_path / "source.wav", tmp_path / "tagged.wav", tmp_path / "audio.mp3"
+    with wave.open(str(source), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8000)
+        audio.writeframes(b"\x01\x00" * 8000)
+    subprocess.run([binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+        "-metadata", "title=@source_bot", "-metadata", "artist=@source_bot", str(tagged)],
+        check=True, capture_output=True, timeout=15)
+    await post_audio.extract_audio(tagged, target, settings)
+    result = subprocess.run([binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(target),
+        "-f", "ffmetadata", "-"], check=True, capture_output=True, timeout=15)
+    metadata = result.stdout.decode("utf-8").casefold()
+    assert "@source_bot" not in metadata
+    assert "artist=" not in metadata
+    assert "title=" not in metadata
 
 
 @pytest.mark.asyncio

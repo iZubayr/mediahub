@@ -46,7 +46,7 @@ class PostAudioService:
                 username = (await bot.me()).username
             if isinstance(username, str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}", username):
                 name = f"@{username}"
-                return name, name, f"{name}.mp3"
+                return name, None, f"{name}.mp3"
         except Exception:
             pass
         return "Video audiosi", None, "video-audio.mp3"

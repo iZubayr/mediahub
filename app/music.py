@@ -167,7 +167,7 @@ class MusicService:
 
     async def _run_and_cache(self, key, bot, source_url, item_index, video):
         try:
-            if self._work_slots.locked() or not audio_memory_available(48):
+            if self._work_slots.locked() or not audio_memory_available(40):
                 raise MusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
             async with self._work_slots:
                 async with asyncio.timeout(self.settings.music_timeout_seconds):

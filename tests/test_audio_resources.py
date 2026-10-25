@@ -16,9 +16,28 @@ def test_parent_rss_ceiling_applies_without_a_visible_cgroup(monkeypatch):
     assert not audio_resources.audio_memory_available()
 
 
+def test_fallback_reserves_child_memory_inside_the_256_mib_budget(monkeypatch):
+    monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
+    monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: "VmRSS: 211600 kB\n")
+    assert audio_resources.audio_memory_available(48)
+    assert not audio_resources.audio_memory_available(64)
+    monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: "VmRSS: 230000 kB\n")
+    assert not audio_resources.audio_memory_available(40)
+
+
 def test_unavailable_platform_metrics_keep_other_hard_bounds_usable(monkeypatch):
     monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
     def missing(path):
         raise OSError("not available")
     monkeypatch.setattr(audio_resources.Path, "read_text", missing)
     assert audio_resources.audio_memory_available()
+
+
+def test_pressure_reclaims_unused_pages_before_deciding_admission(monkeypatch):
+    monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
+    rss = [230000]
+    monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: f"VmRSS: {rss[0]} kB\n")
+    def reclaim():
+        rss[0] = 200000
+    monkeypatch.setattr(audio_resources, "_release_unused_memory", reclaim)
+    assert audio_resources.audio_memory_available(48)

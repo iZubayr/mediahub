@@ -1,11 +1,13 @@
 """Small isolated, anonymous yt-dlp search/download worker.
 
-Invoked only as ``python -m app.full_music_source``. Stdout is one bounded
+The parent invokes this script with ``python -I -S`` and the trusted installed
+yt-dlp package path. Stdout is one bounded
 JSON record; extractor errors, cookies and signed stream URLs are never sent
 back to the bot process. No user supplied URL is accepted.
 """
 
 import json
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -15,6 +17,23 @@ import sys
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MIN_DURATION = 60
 MAX_OUTPUT = 32768
+
+
+def _load_isolated_package(directory):
+    """Load only yt-dlp; the caller starts Python with -I -S.
+
+    Optional requests/curl/crypto packages are unnecessary for public YouTube
+    audio and otherwise duplicate the web bot's imported libraries.
+    """
+    directory = Path(directory).resolve(strict=True)
+    if directory.name != "yt_dlp" or not (directory / "__init__.py").is_file():
+        raise ValueError("Invalid installed source package")
+    spec = importlib.util.spec_from_file_location(
+        "yt_dlp", directory / "__init__.py", submodule_search_locations=[str(directory)],
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["yt_dlp"] = module
+    spec.loader.exec_module(module)
 
 
 class _QuietLogger:
@@ -121,7 +140,11 @@ def download(video_id, output_path, max_bytes, max_duration):
 
 def main():
     try:
-        command, *args = sys.argv[1:]
+        arguments = sys.argv[1:]
+        if arguments[:1] == ["--package"] and len(arguments) >= 3:
+            _load_isolated_package(arguments[1])
+            arguments = arguments[2:]
+        command, *args = arguments
         if command == "search" and len(args) == 1:
             result = search(args[0])
         elif command == "download" and len(args) == 4:

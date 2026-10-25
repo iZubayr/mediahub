@@ -34,7 +34,7 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
 - Working directory: `mediahub`.
 - Environment: `.env`dagi ilova sozlamalari; `WEBHOOK_HOST=::` va
   `WEBHOOK_PORT=8101`. Boshqa Site/hisobda **panel ko‘rsatgan portni** ishlating.
-- `WORKER_CONCURRENCY=10`: 10 tagacha media so‘rovi darhol parallel ishlaydi;
+- `WORKER_CONCURRENCY=2`: 256 MiB tarifda 2 tagacha media so‘rovi darhol parallel ishlaydi;
   faqat band joylar sonidan oshgan so‘rovlar navbatda turadi. Bo‘sh navbat
   bazadan takror-takror tekshirilmaydi. Restart xavfsizligi uchun har bir
   so‘rov bitta atomar admission yozuvi bilan saqlanadi.

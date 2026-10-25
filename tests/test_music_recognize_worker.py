@@ -1,11 +1,162 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import wave
 
+import httpx
 import pytest
 
 from app.full_music import _run_process
 from app.music import MusicRecognitionError, MusicService
 from app.music_recognize_worker import recognize
 from app.config import Settings
+from app import music_recognize_worker as worker
+
+
+def pcm_segment(path):
+    with wave.open(str(path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b"\x00\x00" * 16000)
+    return path
+
+
+def test_native_protocol_does_not_import_the_large_shazamio_dependency_tree(tmp_path):
+    source = pcm_segment(tmp_path / "sample.wav")
+    script = r'''
+import asyncio, json, sys
+import httpx
+from pathlib import Path
+from app.music_recognize_worker import recognize
+
+original_client = httpx.AsyncClient
+def handler(request):
+    return httpx.Response(200, json={"matches": [], "track": {}})
+def client(*args, **kwargs):
+    return original_client(*args, transport=httpx.MockTransport(handler), **kwargs)
+httpx.AsyncClient = client
+result = asyncio.run(recognize(Path(sys.argv[1])))
+forbidden = [name for name in sys.modules if name.split(".", 1)[0] in {"shazamio", "numpy", "pydub"}]
+print(json.dumps({"result": result, "forbidden": forbidden}))
+'''
+    completed = subprocess.run([sys.executable, "-c", script, str(source)],
+        capture_output=True, text=True, timeout=25)
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result["result"]["matches"] == []
+    assert result["forbidden"] == []
+
+
+def mock_native_protocol(monkeypatch, response):
+    seen = {}
+
+    class NativeRecognizer:
+        def __init__(self, *, segment_duration_seconds):
+            seen["duration"] = segment_duration_seconds
+
+        async def recognize_path(self, *, value, options):
+            seen["source"], seen["options"] = value, options
+            return SimpleNamespace(signature=SimpleNamespace(uri="data:audio/vnd.shazam.sig;base64,example", samples=12000),
+                timestamp=123456789)
+
+    def handle(request):
+        seen["request"] = request
+        seen["requests"] = seen.get("requests", 0) + 1
+        return response(request)
+
+    original_client = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        seen["client_options"] = kwargs
+        return original_client(*args, transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setitem(sys.modules, "shazamio_core", SimpleNamespace(Recognizer=NativeRecognizer))
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_native_fingerprint_wire_contract_and_sanitized_response(monkeypatch, tmp_path):
+    def response(request):
+        return httpx.Response(200, json={"matches": [{"unneeded": "ignored"}], "track": {
+            "title": "T" * 500, "subtitle": "A" * 500, "url": "U" * 3000,
+            "key": "123", "trackadamid": "456", "private": "discarded",
+        }, "provider_secret": "discarded"})
+
+    seen = mock_native_protocol(monkeypatch, response)
+    result = await recognize(pcm_segment(tmp_path / "sample.wav"))
+    request = seen["request"]
+    assert request.method == "POST"
+    assert request.url.scheme == "https" and request.url.host == "amp.shazam.com"
+    assert request.url.path.startswith("/discovery/v5/en-US/GB/iphone/-/tag/")
+    assert request.url.params["shazamapiversion"] == "v3"
+    assert json.loads(request.content) == {
+        "timezone": "Europe/Moscow", "signature": {"uri": "data:audio/vnd.shazam.sig;base64,example", "samplems": 12000},
+        "timestamp": 123456789, "context": {}, "geolocation": {},
+    }
+    assert seen["duration"] == 12 and seen["options"] is None
+    assert seen["client_options"]["trust_env"] is False
+    assert seen["client_options"]["follow_redirects"] is False
+    assert "authorization" not in request.headers and "cookie" not in request.headers
+    assert result == {"matches": [{}], "track": {
+        "title": "T" * 300, "subtitle": "A" * 300, "url": "U" * 2048, "key": "123", "trackadamid": "456",
+    }}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [b"not json", b"{}", b'{"matches":{}}', b'{"matches":[{}],"track":["bad"]}'])
+async def test_malformed_provider_responses_are_rejected(monkeypatch, tmp_path, body):
+    mock_native_protocol(monkeypatch, lambda request: httpx.Response(200, content=body))
+    with pytest.raises(ValueError):
+        await recognize(pcm_segment(tmp_path / "sample.wav"))
+
+
+@pytest.mark.asyncio
+async def test_provider_response_byte_limit_does_not_depend_on_content_length(monkeypatch, tmp_path):
+    class LargeResponse(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(worker.MAX_RESPONSE_BYTES // 16384 + 1):
+                yield b"x" * 16384
+
+    mock_native_protocol(monkeypatch, lambda request: httpx.Response(200, stream=LargeResponse()))
+    with pytest.raises(ValueError, match="response exceeds"):
+        await recognize(pcm_segment(tmp_path / "sample.wav"))
+
+
+@pytest.mark.asyncio
+async def test_declared_oversize_response_is_rejected_before_body(monkeypatch, tmp_path):
+    mock_native_protocol(monkeypatch, lambda request: httpx.Response(200,
+        headers={"content-length": str(worker.MAX_RESPONSE_BYTES + 1)}, content=b"{}"))
+    with pytest.raises(ValueError, match="response length"):
+        await recognize(pcm_segment(tmp_path / "sample.wav"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [302, 429, 503])
+async def test_provider_errors_do_not_redirect_or_retry(monkeypatch, tmp_path, status):
+    seen = mock_native_protocol(monkeypatch, lambda request: httpx.Response(status,
+        headers={"location": "https://untrusted.test/private"}, content=b"provider secret"))
+    with pytest.raises(httpx.HTTPStatusError):
+        await recognize(pcm_segment(tmp_path / "sample.wav"))
+    assert seen["requests"] == 1
+
+
+def test_worker_entrypoint_never_prints_exception_diagnostics(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["worker", "sample.wav"])
+    monkeypatch.setattr(worker, "recognize", AsyncMock(side_effect=ValueError("PRIVATE https://token.test/secret")))
+    assert worker.main() == 2
+    assert capsys.readouterr().out == '{"error":"recognition_unavailable"}\n'
+
+
+def test_worker_entrypoint_bounds_output(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["worker", "sample.wav"])
+    monkeypatch.setattr(worker, "recognize", AsyncMock(return_value={"oversize": "X" * worker.MAX_OUTPUT_BYTES}))
+    assert worker.main() == 2
+    assert capsys.readouterr().out == '{"error":"recognition_unavailable"}\n'
 
 
 @pytest.mark.asyncio
