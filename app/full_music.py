@@ -267,7 +267,7 @@ class FullMusicService:
     async def _prepare_and_send(self, scope, bot, match, chat_id, reply_id):
         upload_started = False
         try:
-            if self._work_slots.locked() or not audio_memory_available(48):
+            if self._work_slots.locked() or not audio_memory_available(64):
                 raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
             async with self._work_slots:
                 async with asyncio.timeout(self.settings.music_full_timeout_seconds):
@@ -279,7 +279,7 @@ class FullMusicService:
                         upload_started = True
                         label = f"{match.title[:240]} - {match.artist[:200]}"
                         filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", label).strip(" .")[:180] or "music"
-                        message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.mp3"),
+                        message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.m4a"),
                             **self._send_options(match, chat_id, reply_id, duration, video_id, username))
                         file_id = getattr(getattr(message, "audio", None), "file_id", None)
                         if not isinstance(file_id, str) or not file_id:
@@ -311,6 +311,8 @@ class FullMusicService:
             self._inflight.pop(scope, None)
 
     async def _source_command(self, *args):
+        if not audio_memory_available(64):
+            raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
         package = Path(importlib.util.find_spec("yt_dlp").origin).resolve().parent
         code, output = await _run_process(
             sys.executable, "-I", "-S", Path(__file__).with_name("full_music_source.py"),
@@ -365,7 +367,7 @@ class FullMusicService:
         expected_duration = await self._expected_duration(match)
         candidates = await self._search_candidates(match, expected_duration)
         for index, candidate in enumerate(candidates):
-            source, target = directory / f"source-{index}.media", directory / f"music-{index}.mp3"
+            source, target = directory / f"source-{index}.media", directory / f"music-{index}.m4a"
             accepted = False
             try:
                 response = await self._source_command("download", candidate.video_id, source,
@@ -386,6 +388,8 @@ class FullMusicService:
                 if await self._verify_identity(target, match, decoded_duration, directory, index):
                     accepted = True
                     return target, decoded_duration, candidate.video_id
+            except FullMusicBusy:
+                raise
             except FullMusicError:
                 continue
             finally:
@@ -404,7 +408,7 @@ class FullMusicService:
         code, output = await _run_process(
             audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
             "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn",
-            "-map_metadata", "-1", *metadata, "-threads", "1", "-c:a", "libmp3lame", "-b:a", "192k",
+            "-map_metadata", "-1", *metadata, "-threads", "1", "-c:a", "copy", "-movflags", "+faststart",
             "-t", str(self.settings.music_full_max_duration_seconds + 1), "-fs", str(max_bytes),
             "-progress", "pipe:1", "-stats_period", "1", target,
         )
@@ -417,7 +421,25 @@ class FullMusicService:
                 or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
                 or abs(duration - declared_duration) > tolerance):
             raise FullMusicError("Manba audiosi to‘liq emas yoki hajm limitidan katta.")
-        return duration
+        # Remuxing preserves the AAC packets and avoids expensive MP3 encoding.
+        # A packet copy alone can carry corrupt frames, so decode the finished
+        # file to null before checking its two independent fingerprints.
+        code, output = await _run_process(
+            audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+            "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", target,
+            "-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1",
+            "-t", str(self.settings.music_full_max_duration_seconds + 1),
+            "-progress", "pipe:1", "-stats_period", "1", "-f", "null", "-",
+        )
+        progress = output.decode("ascii", errors="ignore")
+        timings = re.findall(r"(?m)^out_time_us=([0-9]+)\r?$", progress)
+        decoded_duration = int(timings[-1]) / 1_000_000 if timings else 0
+        if (code != 0 or "progress=end" not in progress
+                or not MIN_FULL_DURATION <= decoded_duration <= self.settings.music_full_max_duration_seconds
+                or abs(decoded_duration - declared_duration) > tolerance
+                or abs(decoded_duration - duration) > tolerance):
+            raise FullMusicError("Manba audiosi to‘liq emas yoki uni tekshirib bo‘lmadi.")
+        return decoded_duration
 
     async def _verify_identity(self, path, expected, duration, directory, index):
         expected_key = _track_key(expected)

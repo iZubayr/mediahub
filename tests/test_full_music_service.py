@@ -106,7 +106,7 @@ async def test_confirmed_upload_is_reused_and_cache_is_bot_scoped(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
 
     async def prepare(expected, directory, **metadata):
-        path = directory / "verified.mp3"
+        path = directory / "verified.m4a"
         path.write_bytes(b"verified full audio")
         return path, 205.0, "sMcWOaJFuw0"
 
@@ -115,7 +115,7 @@ async def test_confirmed_upload_is_reused_and_cache_is_bot_scoped(tmp_path):
     await service.send(first, match(title="<Song> & Test"), 1, 10)
     sent = first.send_audio.await_args.kwargs
     assert isinstance(sent["audio"], FSInputFile)
-    assert sent["audio"].filename == "_Song_ & Test - Gloria Gaynor.mp3"
+    assert sent["audio"].filename == "_Song_ & Test - Gloria Gaynor.m4a"
     assert sent["title"] == "<Song> & Test - Gloria Gaynor"
     assert "&lt;Song&gt; &amp; Test" in sent["caption"]
     assert sent["reply_parameters"].message_id == 10
@@ -136,7 +136,7 @@ async def test_identical_inflight_requests_prepare_once_and_send_each_chat_once(
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def prepare(expected, directory, **metadata):
-        path = directory / "verified.mp3"
+        path = directory / "verified.m4a"
         path.write_bytes(b"audio")
         entered.set()
         await release.wait()
@@ -164,7 +164,7 @@ async def test_rejected_cached_file_is_evicted_then_prepared_once(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
 
     async def prepare(expected, directory, **metadata):
-        path = directory / "verified.mp3"; path.write_bytes(b"audio")
+        path = directory / "verified.m4a"; path.write_bytes(b"audio")
         return path, 205, "sMcWOaJFuw0"
 
     service._prepare_audio = AsyncMock(side_effect=prepare)
@@ -185,7 +185,7 @@ async def test_uncertain_first_upload_never_replays_or_caches(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
 
     async def prepare(expected, directory, **metadata):
-        path = directory / "verified.mp3"; path.write_bytes(b"audio")
+        path = directory / "verified.m4a"; path.write_bytes(b"audio")
         return path, 205, "sMcWOaJFuw0"
 
     service._prepare_audio = AsyncMock(side_effect=prepare)
@@ -259,7 +259,7 @@ async def test_song_title_and_filename_preserve_artist_but_metadata_uses_bot_use
     service = FullMusicService(settings(tmp_path), None)
     async def prepare(expected, directory, *, username):
         assert username == "@dynamic_music_bot"
-        path = directory / "song.mp3"
+        path = directory / "song.m4a"
         path.write_bytes(b"verified audio")
         return path, 205, "sMcWOaJFuw0"
     service._prepare_audio = AsyncMock(side_effect=prepare)
@@ -269,7 +269,7 @@ async def test_song_title_and_filename_preserve_artist_but_metadata_uses_bot_use
     first = sender.send_audio.await_args.kwargs
     assert first["title"] == "I Will Survive - Gloria Gaynor"
     assert first["performer"] == "@dynamic_music_bot"
-    assert first["audio"].filename == "I Will Survive - Gloria Gaynor.mp3"
+    assert first["audio"].filename == "I Will Survive - Gloria Gaynor.m4a"
     await service.send(sender, match(), 2, 20)
     assert sender.send_audio.await_args.kwargs["performer"] == "@dynamic_music_bot"
     assert sender.send_audio.await_args.kwargs["audio"] == "confirmed-123"
@@ -299,7 +299,7 @@ async def test_missing_catalog_id_and_duration_still_downloads_and_verifies_full
         return {"id": video_id, "size": 15, "duration": 205}
 
     async def convert(source, target, duration, **metadata):
-        target.write_bytes(b"complete-mp3")
+        target.write_bytes(b"complete-m4a")
         return 205
 
     service._source_command = AsyncMock(side_effect=source)
@@ -308,8 +308,8 @@ async def test_missing_catalog_id_and_duration_still_downloads_and_verifies_full
     target, duration, video_id = await service._prepare_audio(expected, tmp_path)
     service._search_candidates.assert_awaited_once_with(expected, None)
     service._verify_identity.assert_awaited_once_with(target, expected, 205, tmp_path, 0)
-    assert duration == 205 and video_id == "sMcWOaJFuw0" and target.read_bytes() == b"complete-mp3"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["music-0.mp3"]
+    assert duration == 205 and video_id == "sMcWOaJFuw0" and target.read_bytes() == b"complete-m4a"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["music-0.m4a"]
     await service.close()
 
 
@@ -352,7 +352,7 @@ async def test_rejected_candidate_is_deleted_before_trying_next_and_verified_fil
 
     async def source(command, video_id, path, *args):
         if seen:
-            assert not (tmp_path / "music-0.mp3").exists()
+            assert not (tmp_path / "music-0.m4a").exists()
             assert not (tmp_path / "source-0.media").exists()
         seen.append(video_id)
         path.write_bytes(b"source")
@@ -366,9 +366,9 @@ async def test_rejected_candidate_is_deleted_before_trying_next_and_verified_fil
     service._convert_audio = AsyncMock(side_effect=convert)
     service._verify_identity = AsyncMock(side_effect=[False, True])
     target, duration, video_id = await service._prepare_audio(match(), tmp_path)
-    assert target == tmp_path / "music-1.mp3" and target.is_file()
+    assert target == tmp_path / "music-1.m4a" and target.is_file()
     assert duration == 205 and video_id == "BBBBBBBBBBB"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["music-1.mp3"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["music-1.m4a"]
     await service.close()
 
 
@@ -393,20 +393,68 @@ async def test_same_fingerprint_radio_edit_rejected_by_known_duration_before_con
 
 
 @pytest.mark.asyncio
-async def test_real_ffmpeg_full_decode_rejects_truncated_declared_duration(tmp_path):
+async def test_real_m4a_copy_preserves_audio_and_embeds_username_and_validates_duration(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
     source = tmp_path / "source.wav"
     with wave.open(str(source), "wb") as audio:
         audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
         audio.writeframes(b"\x01\x00" * (8000 * 75))
-    assert await service._convert_audio(source, tmp_path / "full.mp3", 75,
+    encoded = tmp_path / "source.m4a"
+    result = subprocess.run([full_music.audio_ffmpeg_binary(service.settings), "-nostdin", "-hide_banner",
+        "-loglevel", "error", "-threads", "1", "-i", str(source), "-c:a", "aac", "-threads", "1", str(encoded)],
+        capture_output=True, timeout=30)
+    assert result.returncode == 0
+    assert await service._convert_audio(encoded, tmp_path / "full.m4a", 75,
         title="Song - Artist", performer="@dynamic_bot") == pytest.approx(75, abs=0.1)
-    from mutagen.id3 import ID3
-    tags = ID3(tmp_path / "full.mp3")
-    assert str(tags["TIT2"]) == "Song - Artist"
-    assert str(tags["TPE1"]) == "@dynamic_bot"
+    from mutagen.mp4 import MP4
+    tags = MP4(tmp_path / "full.m4a")
+    assert tags["\xa9nam"] == ["Song - Artist"]
+    assert tags["\xa9ART"] == ["@dynamic_bot"]
+    assert tags.info.length == pytest.approx(MP4(encoded).info.length)
+    # Packet hashes must match: this path copies AAC instead of encoding it.
+    def audio_hash(path):
+        result = subprocess.run([full_music.audio_ffmpeg_binary(service.settings), "-nostdin", "-hide_banner",
+            "-loglevel", "error", "-i", str(path), "-map", "0:a:0", "-c:a", "copy", "-f", "hash", "-"],
+            capture_output=True, timeout=15)
+        assert result.returncode == 0
+        return result.stdout
+    assert audio_hash(encoded) == audio_hash(tmp_path / "full.m4a")
     with pytest.raises(FullMusicError, match="to‘liq emas"):
-        await service._convert_audio(source, tmp_path / "truncated.mp3", 120)
+        await service._convert_audio(encoded, tmp_path / "truncated.m4a", 120)
+    # Corrupt packet contents can survive remuxing; full decoding must reject.
+    damaged = bytearray(encoded.read_bytes())
+    payload = damaged.index(b"mdat") + 4
+    damaged[payload:payload+512] = b"\xff" * 512
+    encoded.write_bytes(damaged)
+    with pytest.raises(FullMusicError, match="to‘liq emas"):
+        await service._convert_audio(encoded, tmp_path / "corrupt.m4a", 75)
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_high_rss_rejects_full_music_before_starting_source_child(tmp_path, monkeypatch):
+    from app import audio_resources
+    monkeypatch.setattr(full_music, "audio_memory_available", audio_resources.audio_memory_available)
+    monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
+    rss = [211968]
+    monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: f"VmRSS: {rss[0]} kB\n")
+    monkeypatch.setattr(audio_resources, "_release_unused_memory", lambda: None)
+    service = FullMusicService(settings(tmp_path), None)
+    service._prepare_audio = AsyncMock()
+    sender = bot()
+    with pytest.raises(FullMusicBusy):
+        await service.send(sender, match(), 1, 10)
+    service._prepare_audio.assert_not_awaited()
+    sender.send_audio.assert_not_awaited()
+    assert not service._inflight and not service._work_slots.locked()
+    rss[0] = 185 * 1024
+    async def prepare(expected, directory, **metadata):
+        path = directory / "verified.m4a"
+        path.write_bytes(b"verified")
+        return path, 205, "sMcWOaJFuw0"
+    service._prepare_audio.side_effect = prepare
+    await service.send(sender, match(), 1, 11)
+    sender.send_audio.assert_awaited_once()
     await service.close()
 
 
@@ -439,7 +487,11 @@ def test_source_worker_search_is_anonymous_bounded_and_returns_no_stream_urls(mo
     options = []
 
     class Downloader:
-        def __init__(self, opts): options.append(opts)
+        def __init__(self, opts, *, auto_init):
+            assert auto_init is False
+            options.append(opts)
+        def add_info_extractor(self, extractor):
+            assert extractor.IE_NAME in {"youtube", "youtube:search"}
         def __enter__(self): return self
         def __exit__(self, *args): pass
         def extract_info(self, query, download):
@@ -493,12 +545,16 @@ def test_source_worker_enforces_real_bytes_and_preview_duration(monkeypatch, tmp
     import yt_dlp
 
     class Downloader:
-        def __init__(self, opts): self.options = opts
+        def __init__(self, opts, *, auto_init):
+            assert auto_init is False
+            self.options = opts
+        def add_info_extractor(self, extractor):
+            assert extractor.IE_NAME == "youtube"
         def __enter__(self): return self
         def __exit__(self, *args): pass
         def extract_info(self, url, download):
             assert url == "https://www.youtube.com/watch?v=sMcWOaJFuw0"
-            assert self.options["format"] == "bestaudio[ext=m4a]/bestaudio"
+            assert self.options["format"] == "bestaudio[ext=m4a][acodec^=mp4a]"
             assert self.options["match_filter"]({"duration": 30})
             self.options["progress_hooks"][0]({"downloaded_bytes": 2049})
 
@@ -507,3 +563,23 @@ def test_source_worker_enforces_real_bytes_and_preview_duration(monkeypatch, tmp
         source_download("sMcWOaJFuw0", tmp_path / "source", 2048, 600)
     with pytest.raises(ValueError, match="video ID"):
         source_download("https://evil.test", tmp_path / "source", 2048, 600)
+
+
+@pytest.mark.parametrize("changed", [None, {"ext": "webm"}, {"acodec": "opus"}, {"vcodec": "avc1"}, {"acodec": None}])
+def test_source_worker_only_accepts_audio_only_m4a_aac(monkeypatch, tmp_path, changed):
+    import yt_dlp
+    class Downloader:
+        def __init__(self, opts, *, auto_init): self.options = opts
+        def add_info_extractor(self, extractor): pass
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def extract_info(self, url, download):
+            Path(self.options["outtmpl"]).write_bytes(b"bounded source")
+            return {"id": "sMcWOaJFuw0", "duration": 205, "ext": "m4a", "acodec": "mp4a.40.2",
+                    "vcodec": "none", **(changed or {})}
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", Downloader)
+    if changed:
+        with pytest.raises(ValueError, match="incomplete"):
+            source_download("sMcWOaJFuw0", tmp_path / "source", 2048, 600)
+    else:
+        assert source_download("sMcWOaJFuw0", tmp_path / "source", 2048, 600)["size"] == 14

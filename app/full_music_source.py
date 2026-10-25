@@ -67,12 +67,15 @@ def _options():
 
 def search(query):
     from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.youtube import YoutubeIE, YoutubeSearchIE
 
     if not isinstance(query, str) or not query.strip() or len(query) > 800:
         raise ValueError("Invalid query")
     options = {**_options(), "extract_flat": "in_playlist", "playlistend": 12,
                "skip_download": True}
-    with YoutubeDL(options) as downloader:
+    with YoutubeDL(options, auto_init=False) as downloader:
+        downloader.add_info_extractor(YoutubeIE())
+        downloader.add_info_extractor(YoutubeSearchIE())
         result = downloader.extract_info(f"ytsearch12:{query}", download=False)
     entries = []
     for item in (result or {}).get("entries", [])[:12]:
@@ -91,6 +94,7 @@ def search(query):
 
 def download(video_id, output_path, max_bytes, max_duration):
     from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.youtube import YoutubeIE
 
     if not VIDEO_ID.fullmatch(video_id):
         raise ValueError("Invalid video ID")
@@ -124,15 +128,18 @@ def download(video_id, output_path, max_bytes, max_duration):
                 raise ValueError("Source exceeds the byte limit")
 
     options = {
-        **_options(), "format": "bestaudio[ext=m4a]/bestaudio",
+        **_options(), "format": "bestaudio[ext=m4a][acodec^=mp4a]",
         "outtmpl": str(output), "overwrites": True, "continuedl": False,
         "max_filesize": max_bytes, "match_filter": check,
         "progress_hooks": [progress], "postprocessors": [],
         "writethumbnail": False, "writeinfojson": False,
     }
-    with YoutubeDL(options) as downloader:
+    with YoutubeDL(options, auto_init=False) as downloader:
+        downloader.add_info_extractor(YoutubeIE())
         result = downloader.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
     if (not isinstance(result, dict) or result.get("id") != video_id or check(result)
+            or result.get("ext") != "m4a" or result.get("vcodec") != "none"
+            or not str(result.get("acodec", "")).startswith("mp4a")
             or not output.is_file() or not 0 < output.stat().st_size <= max_bytes):
         raise ValueError("Source download was incomplete")
     return {"id": video_id, "duration": float(result["duration"]), "size": output.stat().st_size}

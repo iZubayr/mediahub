@@ -35,7 +35,9 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   audioning ikki joyi yana Shazam bilan solishtiriladi. Dastlabki recording
   ID mos kelmasa, boshqa cover/remix yoki noma’lum yozuv yuborilmaydi.
   Apple Music ID yoki alohida katalog so‘rovi talab qilinmaydi. Butun fayl
-  dekodlanib MP3 qilinadi; haqiqiy hajm va YouTube bildirgan davomiylikka
+  dekodlanib tekshiriladi; tayyor M4A/AAC audiosi qayta kodlanmaydi.
+  Ichki nom va bot username’i tez qayta qadoqlash orqali yoziladi.
+  Haqiqiy hajm va YouTube bildirgan davomiylikka
   mosligi tekshiriladi. Tanish natijasida davomiylik mavjud bo‘lsa, u ham
   tekshiriladi. Qo‘shiq nashrining aniq davomiyligi noma’lum bo‘lsa,
   ikki fingerprint shu yozuv ekanini tekshiradi; nashr farqi qolishi mumkin.
@@ -50,7 +52,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   hisoblash bitta thread ishlatadi; jarayonlar muddat tugaganda bekor qilinadi.
   Tanish workerida faqat kichik Rust yadrosi ishlaydi; NumPy, pydub va katta
   ShazamIO SDK yuklanmaydi. YouTube workerida `-I -S` orqali faqat o‘rnatilgan
-  yt-dlp paketi yuklanadi; keraksiz requests/curl kutubxonalari takrorlanmaydi.
+  yt-dlp paketi va faqat YouTube extractor’lari yuklanadi; keraksiz
+  requests/curl kutubxonalari takrorlanmaydi.
   Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa, yangi og‘ir ish boshlanmaydi.
   Cgroup yashirilganda bot RSS’i va yangi jarayon uchun zaxira 256 MiB
   ichiga sig‘ishi tekshiriladi; foydalanilmayotgan glibc sahifalari qaytariladi.
@@ -65,7 +68,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   aynan shu video ovozini MP3 qiladi. Alohida audio rejimi va Stop kerak emas;
   audio rasmi bot avatarining kichik JPEG nusxasi, nomi haqiqiy
   `@bot_username` bo‘ladi, takroriy ijrochi maydoni berilmaydi. Qo‘shiq uchun
-  `Qo‘shiq - Ijrochi.mp3` nomi saqlanadi, MP3 va Telegram ijrochi metadatasiga
+  `Qo‘shiq - Ijrochi.m4a` nomi ishlatiladi, fayl va Telegram ijrochi metadatasiga
   avtomatik bot username’i qo‘shiladi. Muvaffaqiyatda holat xabari o‘chiriladi;
   keyingi havolalar doim odatiy post bo‘lib keladi. Eski `/audio` buyrug‘i
   endi video ostidagi tugmaga yo‘naltiradi. Oldingi navbatdagi ishlar tugaydi;
@@ -198,9 +201,9 @@ FFmpeg ishlatiladi; serverdagi tizim FFmpeg’i tanlanmaydi. Serverda alohida
 `apt install` kerak emas. Boshqa FFmpeg’ni ataylab ishlatish kerak bo‘lsa,
 `FFMPEG_BINARY=/to‘liq/yo‘l/ffmpeg` beriladi. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
 ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
-Qo‘shiqni topish, to‘liq MP3 va videodan audio ajratish bitta umumiy slotdan
-foydalanadi; oddiy video oqimlari bu slotni kutmaydi. Yuborilgan MP3 Telegram
-`file_id` orqali qayta ishlatiladi; vaqtinchalik manba va MP3 o‘chiriladi.
+Qo‘shiqni topish, to‘liq M4A va videodan audio ajratish bitta umumiy slotdan
+foydalanadi; oddiy video oqimlari bu slotni kutmaydi. Yuborilgan audio Telegram
+`file_id` orqali qayta ishlatiladi; vaqtinchalik manba va tayyor audio o‘chiriladi.
 Task xatosi qolgan yuklashlarni to‘xtatmaydi. Kutilmagan texnik xatolar yagona `ADMIN_IDS`
 hisobiga yoki `ERROR_NOTIFY_CHAT_ID` bilan belgilangan bitta oluvchiga
 yuboriladi. Takroriy ogohlantirishlar cheklanadi, token va manba URL yuborilmaydi.
