@@ -103,6 +103,16 @@ def test_unclean_shutdown_marker_and_clean_restart(tmp_path):
     third.close()
 
 
+@pytest.mark.asyncio
+async def test_restart_alert_distinguishes_previous_exit_from_current_request():
+    bot = MagicMock(send_message=AsyncMock())
+    alerts = OwnerAlerts(bot, 123)
+    await alerts.send(Fault("server_restart", "UncleanShutdown"))
+    text = bot.send_message.await_args.args[1]
+    assert "qayta ishga tushdi" in text and "Oldingi jarayon" in text
+    assert "xato aniqlandi" not in text
+
+
 def test_exclusive_guard_rejects_a_second_process_on_linux(tmp_path):
     import os
     if os.name == "nt":

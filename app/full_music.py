@@ -340,6 +340,9 @@ class FullMusicService:
         cover_task = None
         try:
             async with asyncio.timeout(self.settings.music_full_timeout_seconds):
+                check = getattr(self.recognizer, "ensure_available", None)
+                if callable(check):
+                    check()
                 cover_task = asyncio.create_task(bot_audio_cover(bot))
                 root = Path(self.settings.temp_dir)
                 root.mkdir(parents=True, exist_ok=True)
@@ -347,6 +350,8 @@ class FullMusicService:
                     username = await _bot_username(bot)
                     async with self._preparation_slots:
                         async with audio_slot(self._work_slots, "full"):
+                            if callable(check):
+                                check()
                             if not audio_memory_available(audio_reserve_mb(self._work_slots, SOURCE_RESERVE_MB)):
                                 logger.warning("audio_admission_rejected kind=full_music reason=memory")
                                 raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")

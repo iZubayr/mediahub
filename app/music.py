@@ -136,6 +136,7 @@ class MusicService:
         self._closed = False
         self._http = None
         self._shazam = None
+        self._provider_retry_at = 0.0
         transport = transport_for(downloader)
         self._work_slots = transport.audio_slots if transport is not None else AudioSlots(getattr(settings, "audio_concurrency", 1))
         self.concurrency = settings.music_concurrency
@@ -215,6 +216,7 @@ class MusicService:
                 cached = await self.cached_match(bot, video)
                 if cached is not None:
                     return cached
+                self.ensure_available()
                 async with audio_slot(self._work_slots, "recognition"):
                     if not audio_memory_available(audio_reserve_mb(self._work_slots, 40)):
                         logger.warning("audio_admission_rejected kind=recognition reason=memory")
@@ -404,10 +406,15 @@ class MusicService:
         except (OSError, EOFError, wave.Error):
             raise MusicRecognitionError("Videodan ovozni ajratib bo‘lmadi.") from None
 
+    def ensure_available(self):
+        if monotonic() < self._provider_retry_at:
+            raise MusicBusy("Qo‘shiqni tekshirish xizmati hozir band. Biroz kutib, qayta bosing.")
+
     async def _recognize_payload(self, *arguments):
         # Import the generic bounded process runner lazily to keep module
         # initialization acyclic. NumPy/Rust never load in the bot process.
         from .full_music import FullMusicBusy, _run_process
+        self.ensure_available()
         try:
             code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", *arguments)
         except FullMusicBusy as error:
@@ -422,6 +429,11 @@ class MusicService:
             except (ValueError,TypeError,AttributeError):
                 kind,status="unknown",None
             logger.warning("music_recognition_child_failed code=%s kind=%s status=%s",code,kind,status)
+            if status == 429:
+                wait = detail.get("retry_after", 30)
+                wait = min(3600, max(30, wait)) if type(wait) is int else 30
+                self._provider_retry_at = monotonic() + wait
+                self.ensure_available()
             raise MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti.")
         try:
             return json.loads(output)

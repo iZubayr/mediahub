@@ -103,6 +103,43 @@ async def finish_tasks(dispatcher):
     await asyncio.sleep(0)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("feed", [feed_find, feed_full])
+async def test_expired_callback_ack_does_not_discard_valid_audio_request(dispatch, feed):
+    dispatcher, bot, recognition, full, _ = dispatch
+    bot.side_effect = TelegramBadRequest(method=AnswerCallbackQuery(callback_query_id="expired"),
+        message="Bad Request: query is too old and response timeout expired or query ID is invalid")
+    await feed(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    full.send.assert_awaited_once()
+    assert not dispatcher["music_tasks"]
+
+
+@pytest.mark.asyncio
+async def test_unrelated_callback_error_still_propagates_and_releases_admission(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    bot.side_effect = TelegramBadRequest(method=AnswerCallbackQuery(callback_query_id="bad"),
+        message="Bad Request: unexpected failure")
+    with pytest.raises(TelegramBadRequest):
+        await feed_find(dispatcher, bot)
+    full.send.assert_not_awaited()
+    bot.side_effect = None
+    await feed_find(dispatcher, bot, update_id=2)
+    await finish_tasks(dispatcher)
+    full.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_expired_ack_does_not_bypass_card_owner_check(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    bot.side_effect = TelegramBadRequest(method=AnswerCallbackQuery(callback_query_id="expired"),
+        message="Bad Request: query is too old")
+    await feed_full(dispatcher, bot, user_id=888)
+    await finish_tasks(dispatcher)
+    full.send.assert_not_awaited()
+    recognition.recognize.assert_not_awaited()
+
+
 def callback_answers(bot):
     return [call.args[0] for call in bot.call_args_list
             if call.args and isinstance(call.args[0], AnswerCallbackQuery)]

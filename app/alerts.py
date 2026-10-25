@@ -87,6 +87,9 @@ class OwnerAlerts:
         title = "MediaHub: sinov ogohlantirishi" if test else "MediaHub: xato aniqlandi"
         action = ("Bot ishga tushmadi; serverni tekshirish kerak." if fault.stage == "server_startup"
                   else "Bot boshqa so‘rovlarni bajarishda davom etadi.")
+        if fault.stage == "server_restart" and not test:
+            title = "MediaHub: server qayta ishga tushdi"
+            action = "Oldingi jarayon to‘liq yopilmagan. Hozir bot qayta ishga tushmoqda; tugma so‘rovi alohida bajariladi."
         text = f"⚠️ {title}\nBosqich: {fault.stage}\nXato turi: {fault.kind}\n{action}"
         async with asyncio.timeout(5):
             await self.bot.send_message(self.recipient, text, parse_mode=None, request_timeout=4)

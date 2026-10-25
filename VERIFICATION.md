@@ -928,9 +928,10 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   Bu faqat client yaratish bosqichi, umumiy yuklash tezligi emas.
 - Oddiy Instagram, audio retry va explicit story extraction kerakli yagona
   extractor bilan ishlaydi. Metadata/session/cookie va fallback tartibi saqlanadi.
-- Batch fingerprint ikkita HTTP client o‘rniga bitta, ikkita ulanishli pool
-  ishlatadi. Javoblar alohida tekshiriladi; timeout, 256 KiB javob limiti,
-  redirect/proxy taqiqlari va sibling cancellation saqlangan. Noto‘g‘ri
+- Batch fingerprint ikkita HTTP client o‘rniga bitta client ishlatadi.
+  Quyidagi 429 tuzatishidan keyin so‘rovlar ketma-ket yuboriladi.
+  Javoblar alohida tekshiriladi; timeout, 256 KiB javob limiti,
+  redirect/proxy taqiqlari va cancellation saqlangan. Noto‘g‘ri
   batch namunasi TLS client yaratilishidan oldin rad etiladi.
 - Xotira kuzatuvi umumiy context manager’ga olindi: to‘liq audio worker’i,
   video audiosi va recognition sample FFmpeg’i ham shu siyosatga kiradi.
@@ -943,3 +944,29 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   `compileall`, `pip check`, `git diff --check` o‘tdi. To‘liq native testlar,
   alohida loopback PostgreSQL concurrency sinovlari va provider/HTTP/API
   deploy natijalari `artifacts/comprehensive-audit-20261026`da qayd etiladi.
+
+## Birinchi bosishdagi callback va Shazam 429 (2026-10-26)
+
+- Haqiqiy `9f1f89e` logida bitta idle stop, keyingi startupdan keyin
+  `webhook_update_failed ... TelegramBadRequest` bor. Yangi versiya ostida
+  `exited spontaneously` va memory worker stop qayd etilmagan.
+- YouTube tayyorlash 1.99–2.80 s; asosiy yangi xato ikki fingerprint
+  tekshiruvida `HTTPStatusError status=429`. Bu foydalanuvchining botdagi
+  daqiqalik limitiga tegishli emas. Keyingi urinishda fingerprint muvaffaqiyatli
+  tugagan; tashqi xizmatning javobi o‘zgaruvchan.
+- Callback tasdig‘ining faqat `query is too old` / `query ID is invalid`
+  holati xavfsiz yutiladi; validatsiya, egalik, bir foydalanuvchiga bitta ish,
+  limitlar va boshqa Telegram xatolarining asl xatti-harakati saqlanadi.
+- Shazam so‘rovlari bir TLS client’da ketma-ket; faqat 429 uchun ko‘pi bilan
+  bitta, 0–2 s kutadigan retry. Davomli 429 ota jarayonda 30–3600 s tanaffus
+  qiladi, yangi YouTube ishlovini oldindan to‘xtatadi. Tayyor kesh ishlaydi.
+- Restart ogohlantirishi oldingi jarayon va hozirgi tugma so‘rovini farqlaydi;
+  haqiqiy unclean shutdown qaydi va tiklash mexanizmi saqlanadi.
+- Regressiyalar avval muvaffaqiyatsiz qaytarildi: eskirgan callback valid
+  audio ishini yo‘qotishi, parallel provider burst, 429’dan keyin takroriy
+  worker. Provider kutish muddati tugashi, cached audio, karta egasi nazorati
+  va boshqa Telegram xatolari ham alohida tekshiriladi.
+- Mahalliy to‘liq suite: **1189 passed, 41 skipped, 7 warnings**, 129.06 s;
+  undan keyin qo‘shilgan provider cooldown tiklanishi testi ham o‘tdi.
+  `compileall`, `pip check`, `git diff --check` o‘tdi. Native to‘liq test va
+  API deployning aniq revision natijasi artifacts hisobotida saqlanadi.

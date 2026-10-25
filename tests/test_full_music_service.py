@@ -19,6 +19,31 @@ from app.full_music import FullMusicBusy, FullMusicError, FullMusicUnavailable, 
 from app.full_music_source import download as source_download, search as source_search
 
 
+@pytest.mark.asyncio
+async def test_provider_cooldown_rejects_before_youtube_work_but_cached_audio_still_sends(tmp_path):
+    from time import monotonic
+    from app.config import Settings
+    from app.music import MusicService
+    recognizer = MusicService(Settings(_env_file=None))
+    recognizer._provider_retry_at = monotonic() + 30
+    service = FullMusicService(settings(tmp_path), recognizer)
+    service._prepare_audio = AsyncMock()
+    receiver, recording = bot(), match()
+    try:
+        with pytest.raises(FullMusicError, match="xizmati hozir band"):
+            await service.send(receiver, recording, 1, 2)
+        service._prepare_audio.assert_not_awaited()
+        receiver.send_audio.assert_not_awaited()
+        service._files[service._scope(receiver, recording)] = full_music._CachedAudio(
+            "confirmed-cached", 205.0, "abcdefghijk", monotonic() + 60, 1024)
+        await service.send(receiver, recording, 1, 2)
+        assert receiver.send_audio.await_args.kwargs["audio"] == "confirmed-cached"
+        service._prepare_audio.assert_not_awaited()
+    finally:
+        await service.close()
+        await recognizer.close()
+
+
 def settings(tmp_path, **updates):
     values = dict(music_full_enabled=True, music_full_concurrency=1, music_full_timeout_seconds=180,
         music_full_max_duration_seconds=600, music_full_max_size_mb=24, music_full_cache_ttl_seconds=86400,

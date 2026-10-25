@@ -7,6 +7,7 @@ tree; this worker needs only the installed Rust recognizer and HTTP client.
 
 import asyncio
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -48,6 +49,34 @@ def _client(connections):
         trust_env=False, limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections))
 
 
+async def _post_signature(client, url, payload):
+    for attempt in range(2):
+        delay = None
+        async with client.stream("POST", url, headers=REQUEST_HEADERS, json=payload) as response:
+            if response.status_code == 429 and attempt == 0:
+                try:
+                    wait = float(response.headers.get("retry-after", "1"))
+                    if math.isfinite(wait) and 0 <= wait <= 2:
+                        delay = wait
+                except (ValueError, OverflowError):
+                    pass
+            if delay is None:
+                response.raise_for_status()
+                declared = response.headers.get("content-length")
+                if declared is not None and (not declared.isascii() or not declared.isdecimal()
+                                              or int(declared) > MAX_RESPONSE_BYTES):
+                    raise ValueError("Invalid recognition response length")
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=16384):
+                    if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                        raise ValueError("Recognition response exceeds the limit")
+                    body.extend(chunk)
+                return json.loads(body)
+        # Release the response/connection before waiting. Longer waits fail
+        # into the parent's cooldown rather than blocking an audio worker.
+        await asyncio.sleep(delay)
+
+
 async def recognize(path, *, client=None):
     _validate_segment(path)
     for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "TOKIO_WORKER_THREADS"):
@@ -66,18 +95,7 @@ async def recognize(path, *, client=None):
         url = REQUEST_URL.format(uuid_1=str(uuid4()).upper(), uuid_2=str(uuid4()).upper())
         if client is None:
             client = await stack.enter_async_context(_client(1))
-        async with client.stream("POST", url, headers=REQUEST_HEADERS, json=payload) as response:
-            response.raise_for_status()
-            declared = response.headers.get("content-length")
-            if declared is not None and (not declared.isascii() or not declared.isdecimal()
-                                          or int(declared) > MAX_RESPONSE_BYTES):
-                raise ValueError("Invalid recognition response length")
-            body = bytearray()
-            async for chunk in response.aiter_bytes(chunk_size=16384):
-                if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                    raise ValueError("Recognition response exceeds the limit")
-                body.extend(chunk)
-        result = json.loads(body)
+        result = await _post_signature(client, url, payload)
     if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
         raise ValueError("Invalid recognition response")
     track = result.get("track") or {}
@@ -94,11 +112,10 @@ async def recognize_batch(paths):
         raise ValueError("Expected two distinct local samples")
     for path in paths:
         _validate_segment(path)
-    # One small process, two bounded HTTP requests. TaskGroup cancels the
-    # sibling immediately when either validation/provider request fails.
-    async with _client(2) as client, asyncio.TaskGroup() as group:
-        tasks = [group.create_task(recognize(path, client=client)) for path in paths]
-    return [task.result() for task in tasks]
+    # Serial requests avoid a burst from a shared hosting IP and reuse TLS.
+    # Both samples must still pass identity verification in the parent.
+    async with _client(1) as client:
+        return [await recognize(path, client=client) for path in paths]
 
 
 def main():
@@ -120,8 +137,15 @@ def main():
         while isinstance(error, BaseExceptionGroup) and error.exceptions:
             error = error.exceptions[0]
         status = getattr(getattr(error, "response", None), "status_code", None)
-        print(json.dumps({"error":"recognition_unavailable", "kind":type(error).__name__,
-                          "status":status if isinstance(status,int) else None}))
+        detail = {"error":"recognition_unavailable", "kind":type(error).__name__,
+                  "status":status if isinstance(status,int) else None}
+        if status == 429:
+            try:
+                wait = float(error.response.headers.get("retry-after", "30"))
+                detail["retry_after"] = min(3600, max(30, math.ceil(wait))) if math.isfinite(wait) else 30
+            except (ValueError, OverflowError):
+                detail["retry_after"] = 30
+        print(json.dumps(detail))
         return 2
 
 

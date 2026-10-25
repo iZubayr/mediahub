@@ -75,6 +75,11 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   mosligi tekshiriladi. Tanish natijasida davomiylik mavjud bo‘lsa, u ham
   tekshiriladi. Qo‘shiq nashrining aniq davomiyligi noma’lum bo‘lsa,
   ikki fingerprint shu yozuv ekanini tekshiradi; nashr farqi qolishi mumkin.
+  Ikki tekshiruv bir HTTP client orqali navbat bilan yuboriladi. Tashqi xizmat
+  429 qaytarsa, ko‘pi bilan bitta qisqa qayta urinish bor; davomli cheklovda
+  `Retry-After` bo‘yicha tanaffus yangi YouTube yuklashlarini to‘xtatadi.
+  Tayyor audio keshi bu paytda ham ishlaydi. Bu cheklov foydalanuvchining
+  botdagi daqiqalik limitidan alohida.
   Standart chegaralar: 60–600 soniya, manba uchun 24 MiB, bitta tayyorlash,
   180 soniyalik umumiy muddat. Noto‘g‘ri, qisqa, yopiq yoki tekshirilmagan
   natija uchun tushunarli xabar chiqadi. Tekshiruv qo‘shiqning ikki namunasiga

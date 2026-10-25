@@ -59,10 +59,10 @@ async def test_shared_fingerprint_client_closes_after_provider_failure(monkeypat
         created.append(value)
         return value
     monkeypatch.setattr(httpx, "AsyncClient", client)
-    with pytest.raises(ExceptionGroup):
+    with pytest.raises(httpx.HTTPStatusError):
         await music_recognize_worker.recognize_batch([pcm_segment(tmp_path/"one.wav"), pcm_segment(tmp_path/"two.wav")])
     assert len(created) == 1 and created[0].is_closed
-    assert 1 <= seen["requests"] <= 2
+    assert seen["requests"] == 2  # One sample, at most one bounded retry.
 
 
 @pytest.mark.asyncio

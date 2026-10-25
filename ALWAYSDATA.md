@@ -59,7 +59,10 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   admission butun jarayon daraxtining RSS’ini va 16 MiB xavfsizlik zaxirasini
   hisoblaydi. Ishlayotgan source/fingerprint va FFmpeg worker’lari umumiy
   xotira kuzatuvida cheklanadi. Ikki fingerprint bitta HTTP client’ni
-  bo‘lishadi, ikki mustaqil recording-ID tekshiruvi saqlanadi.
+  bo‘lishadi va navbat bilan yuboriladi; ikki mustaqil recording-ID tekshiruvi
+  saqlanadi. Shazam 429 qaytarsa, ko‘pi bilan bitta qisqa qayta urinish bor.
+  U ham rad etilsa, xizmat 30 soniyadan bir soatgacha `Retry-After` kutadi;
+  shu vaqtda yangi YouTube yuklashi boshlanmaydi, tasdiqlangan kesh ishlaydi.
   Telegram’ga yuklash
   bu slotni band qilmaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
@@ -68,6 +71,8 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   qayta bosing; tugagan ish natijasi qayta ishlatiladi. Startup yangi
   `mediahub_audio_result_cache` jadvalini avtomatik yaratadi; alohida migratsiya
   buyrug‘i yoki servis kerak emas. RAM keshi tez yo‘l bo‘lib qoladi.
+  Telegram kechikkan callback tasdig‘ini eskirgan deb rad etsa, tekshirilgan
+  shaxsiy chat/karta so‘rovi bajariladi; foydalanuvchi va karta nazorati saqlanadi.
   Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik
   o‘rnatiladi; serverdagi Python versiyasini almashtirish talab qilinmaydi.
 - `MUSIC_FULL_ENABLED=true`: `Find music` aniqlangan qo‘shiq M4A’sini darhol
@@ -191,3 +196,11 @@ qaytishdan oldin ikkala nusxani zaxiralab, yozuvlarni moslashtirish kerak.
 Rasmiy manbalar: [User program](https://help.alwaysdata.com/en/docs/web-hosting/sites/http-servers/user-program/),
 [Site API](https://api.alwaysdata.com/v1/site/doc/),
 [PostgreSQL ulanishi](https://help.alwaysdata.com/en/docs/technical-specifications/login-details/).
+
+## Botning idle sozlamasi
+
+Webhook botda birinchi tugma bosilganda sovuq start kutmasligi uchun Site
+`max_idle_time=0` ishlatiladi. Standart `1800` saytni 30 daqiqa so‘rovsiz
+turgach to‘xtatadi. Nol qiymat bu idle stopni o‘chiradi; tashqi nosozlikda
+restart kafolatini bermaydi. Kutayotgan jarayon RAM’da qoladi; pullik service
+yoki boshqa tarif yoqilmaydi. [AlwaysData idle hujjati](https://help.alwaysdata.com/en/docs/web-hosting/sites/misc/).

@@ -140,10 +140,71 @@ async def test_declared_oversize_response_is_rejected_before_body(monkeypatch, t
 @pytest.mark.parametrize("status", [302, 429, 503])
 async def test_provider_errors_do_not_redirect_or_retry(monkeypatch, tmp_path, status):
     seen = mock_native_protocol(monkeypatch, lambda request: httpx.Response(status,
-        headers={"location": "https://untrusted.test/private"}, content=b"provider secret"))
+        headers={"location": "https://untrusted.test/private", "retry-after": "120"}, content=b"provider secret"))
     with pytest.raises(httpx.HTTPStatusError):
         await recognize(pcm_segment(tmp_path / "sample.wav"))
     assert seen["requests"] == 1
+
+
+@pytest.mark.asyncio
+async def test_transient_provider_throttle_retries_once_after_closing_response(monkeypatch, tmp_path):
+    responses = iter([429, 200])
+    seen = mock_native_protocol(monkeypatch, lambda request: httpx.Response(next(responses),
+        headers={"retry-after": "0"}, json={"matches": [], "track": {}}))
+    result = await recognize(pcm_segment(tmp_path / "sample.wav"))
+    assert result["matches"] == [] and seen["requests"] == 2
+
+
+@pytest.mark.asyncio
+async def test_fingerprint_batch_does_not_burst_parallel_provider_requests(monkeypatch, tmp_path):
+    active, peak = 0, 0
+    async def recognize_one(path, *, client):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return {"matches": [], "track": {}}
+    monkeypatch.setattr(worker, "recognize", recognize_one)
+    result = await worker.recognize_batch([pcm_segment(tmp_path / "one.wav"), pcm_segment(tmp_path / "two.wav")])
+    assert len(result) == 2 and peak == 1
+
+
+@pytest.mark.asyncio
+async def test_provider_throttle_prevents_immediate_repeat_worker(monkeypatch):
+    run = AsyncMock(return_value=(2, b'{"kind":"HTTPStatusError","status":429}'))
+    monkeypatch.setattr("app.full_music._run_process", run)
+    service = MusicService(Settings(_env_file=None))
+    try:
+        with pytest.raises(MusicRecognitionError):
+            await service._recognize_payload("one.wav")
+        with pytest.raises(MusicRecognitionError):
+            await service._recognize_payload("two.wav")
+        assert run.await_count == 1
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_cooldown_honors_retry_delay_then_recovers(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr("app.music.monotonic", lambda: now[0])
+    run = AsyncMock(side_effect=[(2, b'{"kind":"HTTPStatusError","status":429,"retry_after":120}'),
+        (0, b'{"matches":[],"track":{}}')])
+    monkeypatch.setattr("app.full_music._run_process", run)
+    service = MusicService(Settings(_env_file=None))
+    try:
+        with pytest.raises(MusicRecognitionError):
+            await service._recognize_payload("one.wav")
+        now[0] += 119
+        with pytest.raises(MusicRecognitionError):
+            await service._recognize_payload("two.wav")
+        assert run.await_count == 1
+        now[0] += 1
+        assert (await service._recognize_payload("two.wav"))["matches"] == []
+        assert run.await_count == 2
+    finally:
+        await service.close()
 
 
 def test_worker_entrypoint_never_prints_exception_diagnostics(monkeypatch, capsys):
@@ -162,7 +223,7 @@ def test_batch_provider_status_survives_grouping_without_exposing_a_url(monkeypa
     monkeypatch.setattr(worker, "recognize_batch", AsyncMock(side_effect=ExceptionGroup("PRIVATE", [error])))
     assert worker.main() == 2
     output = capsys.readouterr().out
-    assert json.loads(output) == {"error": "recognition_unavailable", "kind": "HTTPStatusError", "status": 429}
+    assert json.loads(output) == {"error": "recognition_unavailable", "kind": "HTTPStatusError", "status": 429, "retry_after": 30}
     assert "PRIVATE" not in output and "private.test" not in output
 
 
@@ -225,15 +286,11 @@ async def test_two_verification_samples_share_one_child_and_preserve_order(monke
 
 
 @pytest.mark.asyncio
-async def test_batch_worker_issues_both_bounded_requests_concurrently(monkeypatch, tmp_path):
+async def test_batch_worker_preserves_sample_order(monkeypatch, tmp_path):
     first, second = pcm_segment(tmp_path / "one.wav"), pcm_segment(tmp_path / "two.wav")
-    both_entered = asyncio.Event()
     entered = []
     async def recognize(path, *, client=None):
         entered.append(path)
-        if len(entered) == 2:
-            both_entered.set()
-        await both_entered.wait()
         return {"matches": [], "track": {}}
     monkeypatch.setattr(worker, "recognize", recognize)
     result = await asyncio.wait_for(worker.recognize_batch([first, second]), timeout=1)
@@ -253,21 +310,15 @@ async def test_batch_child_rejects_incomplete_or_malformed_results(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_batch_worker_cancels_sibling_on_provider_error(monkeypatch, tmp_path):
-    entered, cancelled = asyncio.Event(), asyncio.Event()
+async def test_batch_worker_does_not_request_second_sample_after_provider_error(monkeypatch, tmp_path):
+    entered = []
     async def recognize(path, *, client=None):
-        if path.name == "one.wav":
-            await entered.wait()
-            raise ValueError("provider error")
-        entered.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            cancelled.set()
+        entered.append(path.name)
+        raise ValueError("provider error")
     monkeypatch.setattr(worker, "recognize", recognize)
-    with pytest.raises(ExceptionGroup):
+    with pytest.raises(ValueError):
         await worker.recognize_batch([pcm_segment(tmp_path/"one.wav"), pcm_segment(tmp_path/"two.wav")])
-    assert cancelled.is_set()
+    assert entered == ["one.wav"]
 
 
 @pytest.mark.asyncio

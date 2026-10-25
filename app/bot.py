@@ -9,7 +9,7 @@ from html import escape
 import asyncpg
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     BotCommand,
@@ -50,6 +50,17 @@ from .worker_state import WorkerActivityTracker
 
 
 logger = logging.getLogger(__name__)
+
+
+async def answer_callback(callback: CallbackQuery, *args, **kwargs):
+    """An expired spinner must not discard a persisted, validated request."""
+    try:
+        return await callback.answer(*args, **kwargs)
+    except TelegramBadRequest as error:
+        text = error.message.casefold()
+        if "query is too old" not in text and "query id is invalid" not in text:
+            raise
+        logger.info("callback_ack_expired")
 
 
 USER_COMMANDS = [
@@ -299,7 +310,7 @@ def create_dispatcher(
         message = callback.message
         source = music_source(callback.data or "")
         if not settings.music_enabled or not settings.music_full_enabled or music_closing:
-            await callback.answer("Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
+            await answer_callback(callback, "Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
             return
         if (source is None or not isinstance(message, Message) or message.video is None
             or message.chat.type != ChatType.PRIVATE or message.chat.id != callback.from_user.id
@@ -307,7 +318,7 @@ def create_dispatcher(
             or message.reply_markup is None
             or not any(button.callback_data == callback.data
                 for row in message.reply_markup.inline_keyboard for button in row)):
-            await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
+            await answer_callback(callback, "Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
         limits = await current_music_limits()
@@ -315,20 +326,20 @@ def create_dispatcher(
         # Refreshing settings may yield to another callback or shutdown.
         # All admission checks below must stay together without an await.
         if music_closing:
-            await callback.answer("Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
+            await answer_callback(callback, "Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
             return
         if user_id in music_users:
-            await callback.answer("Qidirish davom etyapti. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            await answer_callback(callback, "Qidirish davom etyapti. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
-            await callback.answer("Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            await answer_callback(callback, "Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
         attempts = music_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
         if len(attempts) >= music_limit:
-            await callback.answer("Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
+            await answer_callback(callback, "Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
         music_limits.move_to_end(user_id)
@@ -336,7 +347,7 @@ def create_dispatcher(
             music_limits.popitem(last=False)
         music_users.add(user_id)
         try:
-            await callback.answer()
+            await answer_callback(callback)
         except BaseException:
             music_users.discard(user_id)
             raise
@@ -391,7 +402,7 @@ def create_dispatcher(
         message = callback.message
         key = (callback.data or "").removeprefix(FULL_MUSIC_CALLBACK_PREFIX)
         if not settings.music_enabled or not settings.music_full_enabled or music_closing:
-            await callback.answer("To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
+            await answer_callback(callback, "To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
             return
         if (len(key) != 24 or any(char not in "0123456789abcdef" for char in key)
             or not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
@@ -399,30 +410,30 @@ def create_dispatcher(
             or not message.from_user.is_bot or message.from_user.id != bot.id
             or message.reply_markup is None or not any(button.callback_data == callback.data
                 for row in message.reply_markup.inline_keyboard for button in row)):
-            await callback.answer("Bu tugmani botning shaxsiy chatida bosing.", show_alert=True)
+            await answer_callback(callback, "Bu tugmani botning shaxsiy chatida bosing.", show_alert=True)
             return
         match = full_music_service.get_match(key)
         if match is None:
-            await callback.answer("Tugma eskirgan. Videodagi Find music tugmasini qayta bosing.", show_alert=True)
+            await answer_callback(callback, "Tugma eskirgan. Videodagi Find music tugmasini qayta bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
         limits = await current_music_limits()
         music_limit = limits["music_downloads_per_minute"]
         if music_closing:
-            await callback.answer("To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
+            await answer_callback(callback, "To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
             return
         if user_id in music_users:
-            await callback.answer("Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
+            await answer_callback(callback, "Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
             return
         if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
-            await callback.answer("Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            await answer_callback(callback, "Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
         attempts = audio_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
         if len(attempts) >= music_limit:
-            await callback.answer("Bir daqiqalik audio yuklash limiti tugadi. Biroz kuting.", show_alert=True)
+            await answer_callback(callback, "Bir daqiqalik audio yuklash limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
         audio_limits.move_to_end(user_id)
@@ -431,7 +442,7 @@ def create_dispatcher(
         music_users.add(user_id)
         full_music_users.add(user_id)
         try:
-            await callback.answer()
+            await answer_callback(callback)
         except BaseException:
             music_users.discard(user_id)
             full_music_users.discard(user_id)
@@ -455,26 +466,26 @@ def create_dispatcher(
             or message.from_user is None or not message.from_user.is_bot or message.from_user.id != bot.id
             or message.reply_markup is None or not any(button.callback_data == callback.data
                 for row in message.reply_markup.inline_keyboard for button in row)):
-            await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
+            await answer_callback(callback, "Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
         limits = await current_music_limits()
         music_limit = limits["music_downloads_per_minute"]
         if music_closing:
-            await callback.answer("Audio yuklash hozir o‘chiq.", show_alert=True)
+            await answer_callback(callback, "Audio yuklash hozir o‘chiq.", show_alert=True)
             return
         if user_id in music_users:
-            await callback.answer("Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
+            await answer_callback(callback, "Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
             return
         if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
-            await callback.answer("Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            await answer_callback(callback, "Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
         attempts = audio_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
         if len(attempts) >= music_limit:
-            await callback.answer("Bir daqiqalik audio yuklash limiti tugadi. Biroz kuting.", show_alert=True)
+            await answer_callback(callback, "Bir daqiqalik audio yuklash limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
         audio_limits.move_to_end(user_id)
@@ -483,7 +494,7 @@ def create_dispatcher(
         music_users.add(user_id)
         full_music_users.add(user_id)
         try:
-            await callback.answer()
+            await answer_callback(callback)
         except BaseException:
             music_users.discard(user_id)
             full_music_users.discard(user_id)
@@ -518,7 +529,7 @@ def create_dispatcher(
         if isinstance(callback.message, Message):
             text = await get_text(pool, "force_sub_confirmed")
             await callback.message.answer(text)
-        await callback.answer()
+        await answer_callback(callback)
 
     @router.message(CommandStart())
     async def start_handler(message: Message, bot: Bot, command: CommandObject) -> None:
@@ -563,18 +574,18 @@ def create_dispatcher(
         message = callback.message
         if (not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
                 or message.chat.id != callback.from_user.id):
-            await callback.answer()
+            await answer_callback(callback)
             return
         try:
             session = await stop_audio_session(
                 pool, message.chat.id, callback.from_user.id, message.message_id,
             )
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
-            await callback.answer(await get_text(pool, "server_busy"), show_alert=True)
+            await answer_callback(callback, await get_text(pool, "server_busy"), show_alert=True)
             return
         # Acknowledge promptly; cleanup must still run after an expired callback.
         with suppress(TelegramAPIError):
-            await callback.answer()
+            await answer_callback(callback)
         if session is not None:
             await delete_audio_messages(bot, message.chat.id, session)
 
