@@ -85,6 +85,31 @@ async def test_recognition_and_full_download_reject_a_held_shared_work_slot(tmp_
     await recognition.close()
 
 
+@pytest.mark.asyncio
+async def test_memory_pressure_rejects_all_audio_preparation_before_start(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.music.audio_memory_available", lambda *args: False)
+    monkeypatch.setattr("app.full_music.audio_memory_available", lambda *args: False)
+    monkeypatch.setattr("app.post_audio.audio_memory_available", lambda *args: False)
+    recognition = MusicService(Settings(TEMP_DIR=str(tmp_path)))
+    recognition._recognize_video = AsyncMock()
+    full = FullMusicService(recognition.settings, recognition)
+    full._prepare_audio = AsyncMock()
+    post = PostAudioService(recognition.settings, recognition)
+    post._reader._download_source = AsyncMock()
+    with pytest.raises(MusicBusy):
+        await recognition.recognize(None, None, 0, video())
+    with pytest.raises(FullMusicBusy):
+        await full.send(SimpleNamespace(id=999), MusicMatch("Song", "Artist", shazam_key="123"), 777, 20)
+    with pytest.raises(post_audio.PostAudioBusy):
+        await post.send(SimpleNamespace(id=999), "https://instagram.com/reel/AAA/", 0, video(), 777, 20)
+    recognition._recognize_video.assert_not_awaited()
+    full._prepare_audio.assert_not_awaited()
+    post._reader._download_source.assert_not_awaited()
+    await post.close()
+    await full.close()
+    await recognition.close()
+
+
 def message(user_id=777, *, has_video=True, keyboard=True):
     return Message(message_id=10, date=datetime.now(timezone.utc), chat=Chat(id=user_id, type="private"),
         from_user=User(id=999, is_bot=True, first_name="Bot"), video=video() if has_video else None,
