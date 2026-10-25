@@ -30,9 +30,34 @@ RATE_LIMIT_DEFS: list[RateLimitDef] = [
     RateLimitDef(
         key="music_requests_per_minute",
         label="Qo‘shiq qidirish limiti",
-        help="Bir foydalanuvchi bir daqiqada qo‘shiq qidirish va audio tugmalarini jami necha marta ishlatishi mumkin. Oddiy media yuklash limitidan alohida.",
+        help="Bir foydalanuvchi bir daqiqada Find music tugmasini necha marta ishlatishi mumkin. Topilgan qo‘shiqni yuborish shu urinishga kiradi.",
         min_value=1,
         max_value=10,
+    ),
+    RateLimitDef(
+        key="music_downloads_per_minute", label="Audio yuklash limiti",
+        help="Bir foydalanuvchi bir daqiqada qo‘shiq audiosi va Video audiosi tugmalarini jami necha marta ishlatishi mumkin. Qidirish limitidan alohida.",
+        min_value=1, max_value=30,
+    ),
+    RateLimitDef(
+        key="music_concurrency", label="Parallel audio foydalanuvchilari",
+        help="Bir vaqtda nechta foydalanuvchining qidirish yoki audio so‘rovi bajariladi. Qolgan qabul qilingan so‘rovlar navbatda kutadi.",
+        min_value=1, max_value=4,
+    ),
+    RateLimitDef(
+        key="music_full_concurrency", label="Parallel YouTube tayyorlash",
+        help="Bir vaqtda nechta turli qo‘shiq YouTube’dan olinib tekshiriladi. Xotira yetishmasa ish boshlanmaydi.",
+        min_value=1, max_value=4,
+    ),
+    RateLimitDef(
+        key="audio_concurrency", label="Parallel audio ishlov berish",
+        help="Ovoz ajratish, tanish va qo‘shiq tayyorlash uchun umumiy og‘ir ishlar soni. 256 MiB hosting uchun 1 tavsiya qilinadi.",
+        min_value=1, max_value=4,
+    ),
+    RateLimitDef(
+        key="music_queue_size", label="Audio navbati hajmi",
+        help="Bajarilayotgan audio so‘rovlaridan tashqari nechta foydalanuvchi navbatda kutishi mumkin. 0 navbatni o‘chiradi.",
+        min_value=0, max_value=100,
     ),
     RateLimitDef(
         key="daily_download_limit",

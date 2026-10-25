@@ -21,7 +21,7 @@ import aiofiles
 import httpx
 
 from .audio import audio_ffmpeg_binary
-from .audio_resources import audio_memory_available
+from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
 from .errors import MediaHubError
 from .media_transport import media_client, transport_for
 from .streaming import StreamingInputFile
@@ -134,7 +134,8 @@ class MusicService:
         self._http = None
         self._shazam = None
         transport = transport_for(downloader)
-        self._work_slots = transport.audio_slots if transport is not None else asyncio.Semaphore(1)
+        self._work_slots = transport.audio_slots if transport is not None else AudioSlots(getattr(settings, "audio_concurrency", 1))
+        self.concurrency = settings.music_concurrency
 
     async def recognize(self, bot, source_url: str | None, item_index: int, video) -> MusicMatch | None:
         if self._closed or not self.settings.music_enabled:
@@ -154,7 +155,7 @@ class MusicService:
         if task is None:
             # No await between admission and insertion: capacity is atomic on
             # the event loop and additional work cannot build an unbounded queue.
-            if len(self._inflight) >= self.settings.music_concurrency:
+            if len(self._inflight) >= self.concurrency:
                 raise MusicBusy("Qo‘shiq qidirish band. Birozdan keyin qayta bosing.")
             task = asyncio.create_task(self._run_and_cache(key, bot, source_url, item_index, video))
             self._inflight[key] = task
@@ -169,10 +170,11 @@ class MusicService:
 
     async def _run_and_cache(self, key, bot, source_url, item_index, video):
         try:
-            if self._work_slots.locked() or not audio_memory_available(40):
-                raise MusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
-            async with self._work_slots:
-                async with asyncio.timeout(self.settings.music_timeout_seconds):
+            async with asyncio.timeout(self.settings.music_timeout_seconds):
+                async with self._work_slots:
+                    if not audio_memory_available(audio_reserve_mb(self._work_slots, 40)):
+                        logger.warning("audio_admission_rejected kind=recognition reason=memory")
+                        raise MusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
                     match = await self._recognize_video(bot, source_url, item_index, video)
             ttl = self.settings.music_cache_ttl_seconds
             if match is None:
@@ -289,11 +291,11 @@ class MusicService:
         except (OSError, EOFError, wave.Error):
             raise MusicRecognitionError("Videodan ovozni ajratib bo‘lmadi.") from None
 
-    async def _recognize_file(self, segment):
+    async def _recognize_payload(self, *arguments):
         # Import the generic bounded process runner lazily to keep module
         # initialization acyclic. NumPy/Rust never load in the bot process.
         from .full_music import _run_process
-        code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", segment)
+        code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", *arguments)
         if code != 0:
             try:
                 detail = json.loads(output)
@@ -306,7 +308,24 @@ class MusicService:
             logger.warning("music_recognition_child_failed code=%s kind=%s status=%s",code,kind,status)
             raise MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti.")
         try:
-            return _parse_match(json.loads(output))
+            return json.loads(output)
+        except (ValueError, TypeError):
+            raise MusicRecognitionError("Qo‘shiq aniqlash xizmati kutilmagan javob qaytardi.") from None
+
+    async def _recognize_file(self, segment):
+        try:
+            return _parse_match(await self._recognize_payload(segment))
+        except (ValueError, TypeError):
+            raise MusicRecognitionError("Qo‘shiq aniqlash xizmati kutilmagan javob qaytardi.") from None
+
+    async def _recognize_files(self, segments):
+        if len(segments) != 2 or segments[0] == segments[1]:
+            raise MusicRecognitionError("Audio tekshiruvi uchun ikkita namuna kerak.")
+        payload = await self._recognize_payload("--batch", *segments)
+        try:
+            if not isinstance(payload, list) or len(payload) != 2:
+                raise ValueError("Invalid batch response")
+            return [_parse_match(item) for item in payload]
         except (ValueError, TypeError):
             raise MusicRecognitionError("Qo‘shiq aniqlash xizmati kutilmagan javob qaytardi.") from None
 

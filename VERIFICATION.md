@@ -1,3 +1,52 @@
+# Audio navbati, jonli Settings va qo‘shiq ko‘rinishi — 2026-10-25
+
+- Band umumiy slot endi qabul qilingan so‘rovni darhol rad etmaydi: FIFO
+  navbat, foydalanuvchi bo‘yicha bitta rezerv va kutish muddati mavjud.
+  Standart: 1 ta bajarilayotgan + 10 ta kutayotgan foydalanuvchi.
+- `/admin` → «Rate limit sozlamalari»da qidirish (1–10/min), bevosita
+  audio yuklash (1–30/min), parallel foydalanuvchilar (1–4), YouTube
+  tayyorlash (1–4), umumiy og‘ir audio ishlari (1–4) va navbat (0–100)
+  boshqariladi. Saqlash/reset navbatdagi ishlarni restartsiz uyg‘otadi;
+  limitni kamaytirish bajarilayotgan ishlarni bekor qilmaydi.
+- Qidirish va bevosita audio tugmalari alohida daqiqalik hisobga ega.
+  Find music’dan keyingi avtomatik audio bitta qidirish urinishiga kiradi.
+  To‘lgan navbat va takroriy bosish qo‘shimcha urinish sarflamaydi.
+- YouTube’ning 12 ta yengil qidirish natijasi nom, ijrochi, kanal va
+  mavjud davomiylikka qarab saralanadi; ko‘pi bilan 3 ta nomzod yuklanadi.
+  Ikkita mustaqil audio namunasi bitta kichik workerda parallel Shazam
+  so‘rovlari bilan tekshiriladi. Aniq recording ID va davomiylik tekshiruvi,
+  M4A/AAC remux hamda butun audio dekodlanishi saqlandi.
+- Telegram’ga yuklash og‘ir audio/YouTube tayyorlash slotlarini ushlab
+  turmaydi. Xotira tekshiruvi boshqa band slotlar uchun ham yangi child
+  jarayon zaxirasini hisoblaydi. Standart kichik hosting uchun og‘ir slot 1.
+- Qo‘shiq audio sifatida bot avatari bilan yuboriladi. Nomi `Qo‘shiq - Ijrochi`;
+  caption: shu nom, qo‘shiq topilgan Instagram URL’i yashirilgan «Manba havolasi», `ㅤ` qatori,
+  haqiqiy bot username’i (`@hubm_bot`). Birinchi va cached audio ko‘rinishi
+  bir xil. Avatar olinmasa, audio yuborilishi davom etadi.
+- Qo‘shiq fayli keshi Instagram havolasiga bog‘lanmaydi: birinchi, cached
+  va parallel single-flight yuborishlar har bir so‘rovning o‘z Instagram
+  manbasini captionga qo‘yadi. Audio nomi `Qo‘shiq - Ijrochi`, metadata
+  ijrochisi bot username’i bo‘lib qoladi; manbada YouTube fallback yo‘q.
+- YouTube xatolarining faqat xavfsiz kategoriya/statusi loglanadi;
+  umumiy bot tekshiruvi/429 bo‘lsa, qolgan videolar bekorga yuklanmaydi.
+- Yakuniy `.venv\Scripts\python.exe -m pytest -q`: **1132 passed,
+  39 skipped, 14 warnings**. 38 ta PostgreSQL testi uchun alohida
+  `TEST_DATABASE_URL` yo‘q va lokal Docker engine ishga tayyor bo‘lmadi;
+  1 ta Linux flock testi Windows’da bajarilmadi. `pip check`, `compileall`,
+  `app.check_runtime` va `git diff --check` ham o‘tdi.
+- Jonli public YouTube qidiruvi natija qaytardi. Bir odatiy Python
+  sinovida 3,321,233 baytli audio yuklandi; izolyatsiyalangan to‘liq yo‘l
+  va alohida yangi yt-dlp versiyasi sinovlari tarmoq timeoutiga uchradi.
+  Jonli qidirish → tekshirish → Telegram audio yetkazish va tezlik foizi
+  tasdiqlanmadi. Vaqtinchalik lokal media fayllar o‘chirildi.
+- AlwaysData API orqali site va serverdagi `9c7b14e32d33` revisioni o‘qildi.
+  SSH autentifikatsiyasi ishlamadi; vaqtinchalik read-only diagnostika
+  vazifalari olib tashlandi. Production process RSS/loglarining to‘liq
+  dalili olinmadi; `/health` urinishida timeout kuzatildi. Production DB
+  o‘zgartirilmadi; haqiqiy Telegram audio yuborish bajarilmadi. Bu dalillar
+  deploydan oldingi tekshiruvga tegishli; joylashtirishdan so‘ng aniq
+  revision bilan HTTPS health, webhook va server loglari alohida tekshiriladi.
+
 # /audio rejimi — 2026-10-21
 
 - Menyuga `/audio` qo‘shildi. Shaxsiy chatda yoqilgach, keyingi havolalar

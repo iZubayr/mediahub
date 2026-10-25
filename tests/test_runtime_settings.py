@@ -62,7 +62,7 @@ async def test_get_int_returns_override_when_present() -> None:
 def test_all_rate_limit_defs_have_valid_ranges() -> None:
     for limit_def in RATE_LIMIT_DEFS_BY_KEY.values():
         assert limit_def.min_value < limit_def.max_value
-        assert limit_def.min_value >= 1
+        assert limit_def.min_value >= 0
 
 
 def test_rate_limit_keys_match_settings_field_names() -> None:

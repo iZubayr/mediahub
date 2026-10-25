@@ -41,3 +41,11 @@ def test_pressure_reclaims_unused_pages_before_deciding_admission(monkeypatch):
         rss[0] = 200000
     monkeypatch.setattr(audio_resources, "_release_unused_memory", reclaim)
     assert audio_resources.audio_memory_available(48)
+
+
+def test_parallel_work_reserves_other_children_before_they_finish_starting():
+    slots = audio_resources.AudioSlots(4)
+    slots._active = 3
+    assert audio_resources.audio_reserve_mb(slots, 56) == 184
+    slots._active = 1
+    assert audio_resources.audio_reserve_mb(slots, 56) == 56

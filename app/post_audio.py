@@ -13,7 +13,7 @@ from aiogram.types import FSInputFile, ReplyParameters
 
 from .audio import extract_audio
 from .audio_cover import audio_thumbnail, bot_audio_cover
-from .audio_resources import audio_memory_available
+from .audio_resources import audio_memory_available, audio_reserve_mb
 from .errors import MediaHubError
 from .music import MusicService
 
@@ -83,34 +83,34 @@ class PostAudioService:
                 self._cache.pop(key, None)
             except Exception:
                 raise PostAudioError("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring.") from None
-        if self._slots.locked() or not audio_memory_available(32):
-            raise PostAudioBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
         uploading = False
         cover_task = None
         try:
-            async with self._slots:
-                async with asyncio.timeout(min(90, self.settings.music_full_timeout_seconds)):
-                    cover_task = asyncio.create_task(bot_audio_cover(bot))
-                    root = Path(self.settings.temp_dir)
-                    root.mkdir(parents=True, exist_ok=True)
-                    with TemporaryDirectory(prefix="post-audio-", dir=root) as temporary:
+            async with asyncio.timeout(min(90, self.settings.music_full_timeout_seconds)):
+                cover_task = asyncio.create_task(bot_audio_cover(bot))
+                root = Path(self.settings.temp_dir)
+                root.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(prefix="post-audio-", dir=root) as temporary:
+                    async with self._slots:
+                        if not audio_memory_available(audio_reserve_mb(self._slots, 32)):
+                            raise PostAudioBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
                         source, target = Path(temporary) / "source.media", Path(temporary) / "video-audio.mp3"
                         await self._reader._download_source(bot, source_url, item_index, video, source)
                         await extract_audio(source, target, self.settings)
                         source.unlink(missing_ok=True)
-                        title, performer, filename = await self._audio_identity(bot)
-                        try:
-                            cover = await cover_task
-                        except Exception:
-                            cover = None
-                        uploading = True
-                        sent = await bot.send_audio(audio=FSInputFile(target, filename=filename),
-                            title=title, performer=performer, thumbnail=audio_thumbnail(cover), **options)
-                        file_id = getattr(getattr(sent, "audio", None), "file_id", None)
-                        if isinstance(file_id, str) and file_id and self.settings.music_full_cache_ttl_seconds > 0:
-                            self._cache[key] = (monotonic() + self.settings.music_full_cache_ttl_seconds, file_id)
-                            while len(self._cache) > self.settings.music_max_cache_entries:
-                                self._cache.popitem(last=False)
+                    title, performer, filename = await self._audio_identity(bot)
+                    try:
+                        cover = await cover_task
+                    except Exception:
+                        cover = None
+                    uploading = True
+                    sent = await bot.send_audio(audio=FSInputFile(target, filename=filename),
+                        title=title, performer=performer, thumbnail=audio_thumbnail(cover), **options)
+                    file_id = getattr(getattr(sent, "audio", None), "file_id", None)
+                    if isinstance(file_id, str) and file_id and self.settings.music_full_cache_ttl_seconds > 0:
+                        self._cache[key] = (monotonic() + self.settings.music_full_cache_ttl_seconds, file_id)
+                        while len(self._cache) > self.settings.music_max_cache_entries:
+                            self._cache.popitem(last=False)
         except PostAudioError:
             raise
         except Exception:

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 import subprocess
@@ -181,6 +182,68 @@ async def test_native_child_failure_does_not_expose_provider_diagnostics(monkeyp
         await service._recognize_file(tmp_path / "sample.wav")
     assert "PRIVATE" not in str(failure.value)
     await service.close()
+
+
+@pytest.mark.asyncio
+async def test_two_verification_samples_share_one_child_and_preserve_order(monkeypatch, tmp_path):
+    payload = {"matches": [{}], "track": {"title": "Song", "subtitle": "Artist", "key": "123"}}
+    run = AsyncMock(return_value=(0, json.dumps([payload, payload]).encode()))
+    monkeypatch.setattr("app.full_music._run_process", run)
+    service = MusicService(Settings(TEMP_DIR=str(tmp_path)))
+    paths = [tmp_path / "first.wav", tmp_path / "second.wav"]
+    try:
+        results = await service._recognize_files(paths)
+        assert [result.shazam_key for result in results] == ["123", "123"]
+        run.assert_awaited_once()
+        assert run.await_args.args[-3:] == ("--batch", *paths)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_issues_both_bounded_requests_concurrently(monkeypatch, tmp_path):
+    first, second = pcm_segment(tmp_path / "one.wav"), pcm_segment(tmp_path / "two.wav")
+    both_entered = asyncio.Event()
+    entered = []
+    async def recognize(path):
+        entered.append(path)
+        if len(entered) == 2:
+            both_entered.set()
+        await both_entered.wait()
+        return {"matches": [], "track": {}}
+    monkeypatch.setattr(worker, "recognize", recognize)
+    result = await asyncio.wait_for(worker.recognize_batch([first, second]), timeout=1)
+    assert len(result) == 2 and entered == [first, second]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, [], [{"matches": []}], [{"matches": []}, {"bad": True}]])
+async def test_batch_child_rejects_incomplete_or_malformed_results(monkeypatch, tmp_path, payload):
+    monkeypatch.setattr("app.full_music._run_process", AsyncMock(return_value=(0, json.dumps(payload).encode())))
+    service = MusicService(Settings(TEMP_DIR=str(tmp_path)))
+    try:
+        with pytest.raises(MusicRecognitionError):
+            await service._recognize_files([tmp_path/"one.wav", tmp_path/"two.wav"])
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_cancels_sibling_on_provider_error(monkeypatch, tmp_path):
+    entered, cancelled = asyncio.Event(), asyncio.Event()
+    async def recognize(path):
+        if path.name == "one.wav":
+            await entered.wait()
+            raise ValueError("provider error")
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    monkeypatch.setattr(worker, "recognize", recognize)
+    with pytest.raises(ExceptionGroup):
+        await worker.recognize_batch([tmp_path/"one.wav", tmp_path/"two.wav"])
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio

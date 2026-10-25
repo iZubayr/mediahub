@@ -21,8 +21,10 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, ReplyParameters
 
 from .audio import audio_ffmpeg_binary
-from .audio_resources import audio_memory_available
-from .errors import MediaHubError
+from .audio_cover import audio_thumbnail, bot_audio_cover
+from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
+from .errors import InvalidInstagramUrl, MediaHubError
+from .validation import validate_instagram_url
 
 
 KEY = re.compile(r"[1-9][0-9]{0,29}\Z")
@@ -43,6 +45,10 @@ class FullMusicError(MediaHubError):
 
 class FullMusicBusy(FullMusicError):
     pass
+
+
+class FullMusicUnavailable(FullMusicError):
+    """Provider-wide refusal; trying more videos cannot repair it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +76,7 @@ def _duration(value):
 
 
 def _words(value):
-    return set(re.findall(r"[a-z]+", value.casefold()))
+    return set(re.findall(r"[^\W_]+", value.casefold()))
 
 
 def _full_duration_matches(actual, expected):
@@ -157,6 +163,9 @@ class FullMusicService:
         self._inflight = {}
         self._closed = False
         self._work_slots = getattr(recognizer, "_work_slots", None) or asyncio.Semaphore(1)
+        self.concurrency = settings.music_full_concurrency
+        self.queue_size = getattr(settings, "music_queue_size", 0)
+        self._preparation_slots = AudioSlots(self.concurrency)
 
     def remember(self, match) -> str | None:
         key = _track_key(match)
@@ -201,7 +210,12 @@ class FullMusicService:
             if expires <= now:
                 cache.pop(key, None)
 
-    async def send(self, bot, match, chat_id, reply_to_message_id):
+    async def send(self, bot, match, chat_id, reply_to_message_id, *, source_url=None):
+        if source_url is not None:
+            try:
+                source_url = validate_instagram_url(source_url)
+            except (InvalidInstagramUrl, ValueError, AttributeError):
+                raise FullMusicError("Qo‘shiq qidirilgan Instagram havolasi noto‘g‘ri.") from None
         if not self.remember(match):
             raise FullMusicError("Bu qo‘shiqni to‘liq yuklash hozir mavjud emas.")
         key = _track_key(match)
@@ -212,19 +226,22 @@ class FullMusicService:
         cached = self._files.get(scope)
         if cached is not None:
             self._files.move_to_end(scope)
-            if await self._send_cached(bot, match, chat_id, reply_to_message_id, cached):
+            if await self._send_cached(bot, match, chat_id, reply_to_message_id, cached, source_url=source_url):
                 return
             self._files.pop(scope, None)
         task = self._inflight.get(scope)
         if task is not None:
             cached = await asyncio.shield(task)
-            if cached is None or not await self._send_cached(bot, match, chat_id, reply_to_message_id, cached):
+            if cached is None or not await self._send_cached(
+                bot, match, chat_id, reply_to_message_id, cached, source_url=source_url,
+            ):
                 self._files.pop(scope, None)
                 raise FullMusicError("Tayyor audio nusxasini olib bo‘lmadi. Tugmani qayta bosing.")
             return
-        if len(self._inflight) >= self.settings.music_full_concurrency:
+        if len(self._inflight) >= self.concurrency + self.queue_size:
             raise FullMusicBusy("To‘liq qo‘shiq yuklash band. Birozdan keyin qayta urinib ko‘ring.")
-        task = asyncio.create_task(self._prepare_and_send(scope, bot, match, chat_id, reply_to_message_id))
+        task = asyncio.create_task(self._prepare_and_send(
+            scope, bot, match, chat_id, reply_to_message_id, source_url=source_url))
         self._inflight[scope] = task
         task.add_done_callback(self._consume_exception)
         # Identical requests share preparation. Only this task performs the
@@ -236,13 +253,17 @@ class FullMusicService:
         if not task.cancelled():
             task.exception()
 
-    def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id, username=None):
+    def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id, username=None, *, source_url=None):
         label = f"{match.title[:240]} - {match.artist[:200]}"
+        # Attribution belongs to this request, never to the shared audio
+        # cache: the same song can be found in different Instagram posts.
+        source_line = f'<a href="{escape(source_url, quote=True)}">Manba havolasi</a>\n' if source_url else ""
         result = {
             "chat_id": chat_id, "title": label[:300], "performer": username,
             "duration": round(duration),
-            "caption": f"🎵 {escape(label)}\n"
-                       f'<a href="https://www.youtube.com/watch?v={video_id}">Manba</a>',
+            "caption": f"{escape(label)}\n"
+                       f'{source_line}ㅤ\n'
+                       f'{escape(username or "@hubm_bot")}',
             "parse_mode": "HTML",
             "request_timeout": min(self.settings.upload_timeout_seconds, self.settings.music_full_timeout_seconds),
         }
@@ -250,12 +271,13 @@ class FullMusicService:
             result["reply_parameters"] = ReplyParameters(message_id=reply_to_message_id, allow_sending_without_reply=True)
         return result
 
-    async def _send_cached(self, bot, match, chat_id, reply_id, cached):
+    async def _send_cached(self, bot, match, chat_id, reply_id, cached, *, source_url=None):
         try:
             async with asyncio.timeout(self.settings.music_full_timeout_seconds):
                 username = await _bot_username(bot)
                 await bot.send_audio(audio=cached.file_id,
-                    **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id, username))
+                    **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id, username,
+                                         source_url=source_url))
             return True
         except TelegramBadRequest as error:
             text = error.message.casefold()
@@ -267,35 +289,44 @@ class FullMusicService:
             # Never evict and re-upload automatically after such a failure.
             raise FullMusicError("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring.") from None
 
-    async def _prepare_and_send(self, scope, bot, match, chat_id, reply_id):
+    async def _prepare_and_send(self, scope, bot, match, chat_id, reply_id, *, source_url=None):
         upload_started = False
+        cover_task = None
         try:
-            if self._work_slots.locked() or not audio_memory_available(SOURCE_RESERVE_MB):
-                raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
-            async with self._work_slots:
-                async with asyncio.timeout(self.settings.music_full_timeout_seconds):
-                    root = Path(self.settings.temp_dir)
-                    root.mkdir(parents=True, exist_ok=True)
-                    with TemporaryDirectory(prefix="full-music-", dir=root) as temporary:
-                        username = await _bot_username(bot)
-                        audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
-                        upload_started = True
-                        label = f"{match.title[:240]} - {match.artist[:200]}"
-                        filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", label).strip(" .")[:180] or "music"
-                        message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.m4a"),
-                            **self._send_options(match, chat_id, reply_id, duration, video_id, username))
-                        file_id = getattr(getattr(message, "audio", None), "file_id", None)
-                        if not isinstance(file_id, str) or not file_id:
-                            # The first send succeeded. Missing cache metadata is
-                            # not permission to replay an already-sent message.
-                            return None
-                        record = _CachedAudio(file_id, duration, video_id,
-                            monotonic() + self.settings.music_full_cache_ttl_seconds)
-                        if self.settings.music_full_cache_ttl_seconds > 0:
-                            self._prune(self._files)
-                            self._files[scope] = record
-                            self._bound(self._files)
-                        return record
+            async with asyncio.timeout(self.settings.music_full_timeout_seconds):
+                cover_task = asyncio.create_task(bot_audio_cover(bot))
+                root = Path(self.settings.temp_dir)
+                root.mkdir(parents=True, exist_ok=True)
+                with TemporaryDirectory(prefix="full-music-", dir=root) as temporary:
+                    username = await _bot_username(bot)
+                    async with self._preparation_slots:
+                        async with self._work_slots:
+                            if not audio_memory_available(audio_reserve_mb(self._work_slots, SOURCE_RESERVE_MB)):
+                                logger.warning("audio_admission_rejected kind=full_music reason=memory")
+                                raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
+                            audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
+                    try:
+                        cover = await cover_task
+                    except Exception:
+                        cover = None
+                    upload_started = True
+                    label = f"{match.title[:240]} - {match.artist[:200]}"
+                    filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", label).strip(" .")[:180] or "music"
+                    message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.m4a"),
+                        thumbnail=audio_thumbnail(cover),
+                        **self._send_options(match, chat_id, reply_id, duration, video_id, username, source_url=source_url))
+                    file_id = getattr(getattr(message, "audio", None), "file_id", None)
+                    if not isinstance(file_id, str) or not file_id:
+                        # The first send succeeded. Missing cache metadata is
+                        # not permission to replay an already-sent message.
+                        return None
+                    record = _CachedAudio(file_id, duration, video_id,
+                        monotonic() + self.settings.music_full_cache_ttl_seconds)
+                    if self.settings.music_full_cache_ttl_seconds > 0:
+                        self._prune(self._files)
+                        self._files[scope] = record
+                        self._bound(self._files)
+                    return record
         except FullMusicError:
             raise
         except MediaHubError as error:
@@ -312,20 +343,41 @@ class FullMusicService:
             raise FullMusicError(text) from None
         finally:
             self._inflight.pop(scope, None)
+            if cover_task is not None:
+                cover_task.cancel()
+                await asyncio.gather(cover_task, return_exceptions=True)
 
     async def _source_command(self, *args):
-        if not audio_memory_available(SOURCE_RESERVE_MB):
-            raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
+        if not audio_memory_available(audio_reserve_mb(self._work_slots, SOURCE_RESERVE_MB)):
+            logger.warning("audio_admission_rejected kind=youtube reason=memory")
+            raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
         package = Path(importlib.util.find_spec("yt_dlp").origin).resolve().parent
-        code, output = await _run_process(
-            sys.executable, "-I", "-S", Path(__file__).with_name("full_music_source.py"),
-            "--package", package, *args,
-        )
+        try:
+            async with asyncio.timeout(min(self.settings.music_full_timeout_seconds,
+                                           30 if args[0] == "search" else self.settings.music_full_timeout_seconds)):
+                code, output = await _run_process(
+                    sys.executable, "-I", "-S", Path(__file__).with_name("full_music_source.py"),
+                    "--package", package, *args,
+                )
+        except TimeoutError:
+            logger.warning("music_source_child_failed reason=timeout")
+            raise FullMusicError("Musiqa manbasidan javob olish vaqti tugadi.") from None
         try:
             result = json.loads(output)
         except (ValueError, UnicodeError):
             raise FullMusicError("Musiqa manbasidan javob olinmadi.") from None
         if code != 0 or not isinstance(result, dict) or "error" in result:
+            details = result if isinstance(result, dict) else {}
+            reason = details.get("reason")
+            if not isinstance(reason, str) or reason not in {
+                "bot_check", "format_unavailable", "timeout", "tls", "challenge", "unavailable",
+            }:
+                reason = "unavailable"
+            status = details.get("status")
+            status = status if type(status) is int and 100 <= status <= 599 else None
+            logger.warning("music_source_child_failed reason=%s status=%s", reason, status)
+            if reason == "bot_check" or status == 429:
+                raise FullMusicUnavailable("YouTube hozir so‘rovni chekladi. Birozdan keyin qayta urinib ko‘ring.")
             raise FullMusicError("Musiqa manbasi vaqtincha mavjud emas.")
         return result
 
@@ -347,6 +399,7 @@ class FullMusicService:
         if not isinstance(entries, list):
             raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
         expected_words = _words(match.title)
+        artist_words = _words(match.artist)
         result, seen = [], set()
         for entry in entries[:12]:
             if not isinstance(entry, dict):
@@ -361,10 +414,18 @@ class FullMusicService:
             if (_words(title) & VARIANT_WORDS) - expected_words:
                 continue
             seen.add(video_id)
-            result.append(_Candidate(video_id, title[:500], float(duration)))
-            if len(result) == 3:
-                break
-        return result
+            title_words = _words(title)
+            channel_words = _words(str(entry.get("channel") or ""))
+            score = (4 * len(title_words & expected_words) / max(1, len(expected_words))
+                     + 2 * len((title_words | channel_words) & artist_words) / max(1, len(artist_words))
+                     + bool(channel_words & {"official", "topic"}))
+            if expected_duration is not None:
+                score -= abs(duration - expected_duration) / max(1, expected_duration)
+            result.append((score, _Candidate(video_id, title[:500], float(duration))))
+        # Rank all the cheap flat-search rows before downloading large files.
+        # Sorting is stable when metadata provides no distinguishing evidence.
+        result.sort(key=lambda item: item[0], reverse=True)
+        return [candidate for _, candidate in result[:3]]
 
     async def _prepare_audio(self, match, directory, *, username=None):
         expected_duration = await self._expected_duration(match)
@@ -391,7 +452,7 @@ class FullMusicService:
                 if await self._verify_identity(target, match, decoded_duration, directory, index):
                     accepted = True
                     return target, decoded_duration, candidate.video_id
-            except FullMusicBusy:
+            except (FullMusicBusy, FullMusicUnavailable):
                 raise
             except FullMusicError:
                 continue
@@ -448,17 +509,17 @@ class FullMusicService:
         expected_key = _track_key(expected)
         if expected_key is None:
             return False
-        for offset in (20, min(60, max(0, duration - 12))):
-            segment = directory / f"check-{index}-{offset}.wav"
-            try:
+        segments = [directory / f"check-{index}-{offset}.wav"
+                    for offset in (20, min(60, max(0, duration - 12)))]
+        try:
+            for offset, segment in zip((20, min(60, max(0, duration - 12))), segments):
                 if not await self.recognizer._extract_segment(path, segment, offset):
                     return False
-                actual = await self.recognizer._recognize_file(segment)
-                if _track_key(actual) != expected_key:
-                    return False
-            finally:
+            results = await self.recognizer._recognize_files(segments)
+            return len(results) == 2 and all(_track_key(actual) == expected_key for actual in results)
+        finally:
+            for segment in segments:
                 segment.unlink(missing_ok=True)
-        return True
 
     async def close(self):
         self._closed = True

@@ -136,6 +136,7 @@ async def test_success_uses_clicked_video_and_sends_audio_without_a_result_card(
     assert progress["reply_parameters"].message_id == original.message_id
     dispatcher["full_music_service"].send.assert_awaited_once_with(
         bot, service.recognize.return_value, 777, original.message_id,
+        source_url="https://www.instagram.com/reel/Find_Me-123/",
     )
     assert bot.delete_message.await_args.kwargs["chat_id"] == 777
     assert bot.delete_message.await_args.kwargs["message_id"] == 20
@@ -227,7 +228,7 @@ async def test_user_recognition_limit_stops_repeated_sequential_requests(dispatc
 
 
 @pytest.mark.asyncio
-async def test_global_audio_capacity_keeps_only_one_heavy_job(dispatch):
+async def test_global_audio_capacity_runs_one_and_queues_other_users(dispatch):
     dispatcher, bot, service = dispatch
     started, release = asyncio.Event(), asyncio.Event()
     in_flight = 0
@@ -248,13 +249,15 @@ async def test_global_audio_capacity_keeps_only_one_heavy_job(dispatch):
         await asyncio.wait_for(started.wait(), timeout=1)
         await feed_music(dispatcher, bot, update_id=3, user_id=889,
                          message=video_message(chat_id=889))
+        await asyncio.sleep(0)
         assert service.recognize.await_count == 1
-        assert bot.send_message.await_count == 1
-        assert len(dispatcher["music_tasks"]) == 1
+        assert bot.send_message.await_count == 3
+        assert len(dispatcher["music_tasks"]) == 3
         assert len(callback_answers(bot)) == 3
     finally:
         release.set()
         await finish_music(dispatcher)
+    assert service.recognize.await_count == 3
 
 
 @pytest.mark.asyncio

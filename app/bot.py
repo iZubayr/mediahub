@@ -26,6 +26,7 @@ from aiogram.types import (
 
 from .admin import create_admin_router, is_admin
 from .audio_mode import delete_audio_messages, stop_audio_session
+from .audio_resources import AudioSlots
 from .config import Settings
 from .downloader import InstagramDownloader
 from .errors import AuthenticationRequired, InvalidInstagramUrl, QueueFull
@@ -34,12 +35,12 @@ from .inline import InlineService, create_inline_router
 from .force_sub import ForceSubscribeMiddleware
 from .limits import RateLimiter
 from .models import DownloadJob
-from .music import MusicService, MusicBusy, MusicRecognitionError
+from .music import MusicService, MusicRecognitionError
 from .music_ui import MUSIC_CALLBACK_PREFIX, FULL_MUSIC_CALLBACK_PREFIX, POST_AUDIO_CALLBACK_PREFIX, music_source, post_audio_source
-from .full_music import FullMusicService, FullMusicError, FullMusicBusy
-from .post_audio import PostAudioService, PostAudioError, PostAudioBusy
+from .full_music import FullMusicService, FullMusicError
+from .post_audio import PostAudioService, PostAudioError
 from .queue import DownloadQueue
-from .runtime_settings import get_int
+from .runtime_settings import RATE_LIMIT_DEFS_BY_KEY, get_int
 from .texts import TEXT_DEFS_BY_KEY, get_text
 from .ui_constants import ADMIN_PANEL_BUTTON_TEXT
 from .users import UserTracker, upsert_user
@@ -121,6 +122,8 @@ def create_dispatcher(
     music_users: set[int] = set()
     full_music_users: set[int] = set()
     music_limits: OrderedDict[int, deque[float]] = OrderedDict()
+    audio_limits: OrderedDict[int, deque[float]] = OrderedDict()
+    music_slots = AudioSlots(settings.music_concurrency)
     music_closing = False
     dispatcher["music_service"] = music_service
     dispatcher["music_tasks"] = music_tasks
@@ -145,7 +148,8 @@ def create_dispatcher(
     # Admin router is included first: /broadcast's text-capture handler must
     # see the admin's next message before the generic link_handler below
     # tries to parse it as an Instagram URL.
-    dispatcher.include_router(create_admin_router(settings, pool))
+    dispatcher.include_router(create_admin_router(settings, pool,
+        on_limits_changed=lambda: current_music_limits()))
 
     router = Router()
 
@@ -171,14 +175,11 @@ def create_dispatcher(
                     if match is None:
                         text = "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin."
                     else:
-                        await full_music_service.send(bot, match, message.chat.id, message.message_id)
+                        await full_music_service.send(bot, match, message.chat.id, message.message_id,
+                            source_url=source_url)
                         audio_sent = True
                         await delete_audio_progress(bot, progress)
                         return
-                except MusicBusy:
-                    text = "Qo‘shiq qidirish band. Birozdan keyin qayta urinib ko‘ring."
-                except FullMusicBusy:
-                    text = "Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring."
                 except (MusicRecognitionError, FullMusicError) as error:
                     text = escape(str(error)[:500])
                 await bot.edit_message_text(
@@ -200,12 +201,59 @@ def create_dispatcher(
         finally:
             music_users.discard(user_id)
 
-    async def current_music_limit() -> int:
+    async def current_music_limits() -> dict[str, int]:
+        keys = ("music_requests_per_minute", "music_downloads_per_minute", "music_concurrency",
+                "music_full_concurrency", "audio_concurrency", "music_queue_size")
         try:
-            return await get_int(pool, "music_requests_per_minute", settings)
+            values = {key: await get_int(pool, key, settings) for key in keys}
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as error:
             logger.warning("music_limit_read_failed error=%s", type(error).__name__)
-            return settings.music_requests_per_minute
+            values = {key: getattr(settings, key) for key in keys}
+        for key, value in values.items():
+            definition = RATE_LIMIT_DEFS_BY_KEY[key]
+            if type(value) is not int or not definition.min_value <= value <= definition.max_value:
+                values[key] = getattr(settings, key)
+        music_slots.set_limit(values["music_concurrency"])
+        music_service.concurrency = values["music_concurrency"]
+        full_music_service.concurrency = values["music_full_concurrency"]
+        full_music_service.queue_size = values["music_queue_size"] + values["music_concurrency"]
+        for slots, key in ((getattr(music_service, "_work_slots", None), "audio_concurrency"),
+                           (getattr(full_music_service, "_preparation_slots", None), "music_full_concurrency")):
+            if isinstance(slots, AudioSlots):
+                slots.set_limit(values[key])
+        return values
+
+    async def run_music_job(work, bot, message, user_id):
+        """Bounded FIFO waiting; a user's second click cannot reserve twice."""
+        queued = None
+        acquired = False
+        try:
+            if music_slots.locked():
+                queued = await bot.send_message(chat_id=message.chat.id,
+                    text="⏳ Audio so‘rovi navbatga olindi. Navbat kelganda avtomatik bajariladi.",
+                    reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10)
+            async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds):
+                await music_slots.acquire()
+            acquired = True
+            if queued is not None:
+                await delete_audio_progress(bot, queued)
+                queued = None
+            await work()
+        except TimeoutError:
+            if queued is not None:
+                with suppress(TelegramAPIError, TimeoutError):
+                    await bot.edit_message_text(chat_id=message.chat.id, message_id=queued.message_id,
+                        text="Audio navbatida kutish vaqti tugadi. Qayta urinib ko‘ring.", request_timeout=5)
+                queued = None
+        except Exception as error:
+            logger.warning("audio_queue_failed error=%s", type(error).__name__)
+        finally:
+            if acquired:
+                music_slots.release()
+            music_users.discard(user_id)
+            full_music_users.discard(user_id)
+            if queued is not None:
+                await delete_audio_progress(bot, queued)
 
     @router.callback_query(F.data.startswith(MUSIC_CALLBACK_PREFIX))
     async def music_handler(callback: CallbackQuery, bot: Bot) -> None:
@@ -223,14 +271,18 @@ def create_dispatcher(
             await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
-        music_limit = await current_music_limit()
+        limits = await current_music_limits()
+        music_limit = limits["music_requests_per_minute"]
         # Refreshing settings may yield to another callback or shutdown.
         # All admission checks below must stay together without an await.
         if music_closing:
             await callback.answer("Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
             return
-        if music_users:
+        if user_id in music_users:
             await callback.answer("Qidirish davom etyapti. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            return
+        if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
+            await callback.answer("Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
         attempts = music_limits.setdefault(user_id, deque())
@@ -252,7 +304,8 @@ def create_dispatcher(
         if music_closing:
             music_users.discard(user_id)
             return
-        task = asyncio.create_task(find_music(bot, message, source[0], source[1], user_id))
+        task = asyncio.create_task(run_music_job(
+            lambda: find_music(bot, message, source[0], source[1], user_id), bot, message, user_id))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 
@@ -273,8 +326,6 @@ def create_dispatcher(
                     audio_sent = True
                     await delete_audio_progress(bot, progress)
                     return
-                except (FullMusicBusy, PostAudioBusy):
-                    text = "Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring."
                 except (FullMusicError, PostAudioError) as error:
                     text = escape(str(error)[:500])
                 await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
@@ -315,24 +366,28 @@ def create_dispatcher(
             await callback.answer("Tugma eskirgan. Videodagi Find music tugmasini qayta bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
-        music_limit = await current_music_limit()
+        limits = await current_music_limits()
+        music_limit = limits["music_downloads_per_minute"]
         if music_closing:
             await callback.answer("To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
             return
-        if music_users:
-            await callback.answer("Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+        if user_id in music_users:
+            await callback.answer("Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
+            return
+        if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
+            await callback.answer("Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
-        attempts = music_limits.setdefault(user_id, deque())
+        attempts = audio_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
         if len(attempts) >= music_limit:
-            await callback.answer("Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
+            await callback.answer("Bir daqiqalik audio yuklash limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
-        music_limits.move_to_end(user_id)
-        while len(music_limits) > 4096:
-            music_limits.popitem(last=False)
+        audio_limits.move_to_end(user_id)
+        while len(audio_limits) > 4096:
+            audio_limits.popitem(last=False)
         music_users.add(user_id)
         full_music_users.add(user_id)
         try:
@@ -345,7 +400,8 @@ def create_dispatcher(
             music_users.discard(user_id)
             full_music_users.discard(user_id)
             return
-        task = asyncio.create_task(send_full_music(bot, message, match, user_id))
+        task = asyncio.create_task(run_music_job(
+            lambda: send_full_music(bot, message, match, user_id), bot, message, user_id))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 
@@ -361,24 +417,28 @@ def create_dispatcher(
             await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
-        music_limit = await current_music_limit()
+        limits = await current_music_limits()
+        music_limit = limits["music_downloads_per_minute"]
         if music_closing:
             await callback.answer("Audio yuklash hozir o‘chiq.", show_alert=True)
             return
-        if music_users:
-            await callback.answer("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+        if user_id in music_users:
+            await callback.answer("Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
+            return
+        if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
+            await callback.answer("Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
-        attempts = music_limits.setdefault(user_id, deque())
+        attempts = audio_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
         if len(attempts) >= music_limit:
-            await callback.answer("Bir daqiqalik audio limiti tugadi. Biroz kuting.", show_alert=True)
+            await callback.answer("Bir daqiqalik audio yuklash limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
-        music_limits.move_to_end(user_id)
-        while len(music_limits) > 4096:
-            music_limits.popitem(last=False)
+        audio_limits.move_to_end(user_id)
+        while len(audio_limits) > 4096:
+            audio_limits.popitem(last=False)
         music_users.add(user_id)
         full_music_users.add(user_id)
         try:
@@ -391,7 +451,8 @@ def create_dispatcher(
             music_users.discard(user_id)
             full_music_users.discard(user_id)
             return
-        task = asyncio.create_task(send_full_music(bot, message, None, user_id, source))
+        task = asyncio.create_task(run_music_job(
+            lambda: send_full_music(bot, message, None, user_id, source), bot, message, user_id))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 

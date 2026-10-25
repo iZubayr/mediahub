@@ -1,9 +1,10 @@
 """Shared bounded network connections; separate slots for CPU/disk audio work."""
 
-import asyncio
 from contextlib import asynccontextmanager
 
 import httpx
+
+from .audio_resources import AudioSlots
 
 
 class MediaTransport:
@@ -15,7 +16,7 @@ class MediaTransport:
         )
         # Recognition, extraction and full-song preparation share one heavy
         # slot. Ordinary bounded video relays do not consume it.
-        self.audio_slots = asyncio.Semaphore(1)
+        self.audio_slots = AudioSlots(settings.audio_concurrency)
 
     async def close(self):
         await self.client.aclose()

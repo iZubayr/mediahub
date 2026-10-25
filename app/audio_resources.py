@@ -2,6 +2,65 @@
 
 from pathlib import Path
 import re
+import asyncio
+from collections import deque
+
+
+class AudioSlots:
+    """FIFO capacity that can be changed without cancelling running work."""
+
+    def __init__(self, limit=1):
+        self._limit = max(1, limit)
+        self._active = 0
+        self._waiters = deque()
+
+    def set_limit(self, limit):
+        self._limit = max(1, limit)
+        self._wake()
+
+    def _wake(self):
+        while self._waiters and self._active < self._limit:
+            waiter = self._waiters.popleft()
+            if not waiter.done():
+                self._active += 1
+                waiter.set_result(True)
+
+    def locked(self):
+        return self._active >= self._limit or bool(self._waiters)
+
+    async def acquire(self):
+        waiter = asyncio.get_running_loop().create_future()
+        self._waiters.append(waiter)
+        self._wake()
+        try:
+            return await waiter
+        except asyncio.CancelledError:
+            if not waiter.cancelled():
+                self.release()
+            else:
+                if waiter in self._waiters:
+                    self._waiters.remove(waiter)
+                self._wake()
+            raise
+
+    def release(self):
+        self._active -= 1
+        self._wake()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *args):
+        self.release()
+
+
+def audio_reserve_mb(slots, reserve_mb):
+    # Hidden cgroups expose only the bot's RSS. Reserve a conservative child
+    # footprint for every other granted heavy slot, including children that
+    # have not finished importing yet. Raising concurrency must not bypass
+    # the fallback 256 MiB budget through simultaneous process launches.
+    return reserve_mb + max(0, getattr(slots, "_active", 1) - 1) * 64
 
 
 def _integer(path):

@@ -10,7 +10,9 @@ def check_runtime(settings: Settings) -> bool:
     print("Video audio: per-post button; no persistent audio mode; bounded temporary files removed after delivery")
     print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
     print(f"Media slots: {settings.worker_concurrency}; immediate execution, overflow queued; no idle queue polling")
-    print("Shared heavy-audio slots: 1 (recognition, full song, post extraction); excess requests rejected promptly")
+    print(f"Shared heavy-audio slots: {settings.audio_concurrency}; accepted requests wait within bounded deadlines")
+    print(f"Audio users: {settings.music_concurrency} running + {settings.music_queue_size} waiting; "
+          f"audio download limit: {settings.music_downloads_per_minute}/minute/user; admin-editable without restart")
     print(f"Find music: {'enabled' if settings.music_enabled else 'disabled'}; free unofficial ShazamIO; "
           f"{settings.music_concurrency} slots; {settings.music_requests_per_minute}/minute/user; no API key")
     print(f"Full music: {'enabled' if settings.music_full_enabled else 'disabled'}; public YouTube; "

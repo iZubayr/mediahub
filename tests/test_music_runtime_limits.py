@@ -65,7 +65,7 @@ async def make_dispatch(monkeypatch):
     monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
     instances = []
 
-    def create(*, env_limit=3, override=None, concurrency=2, music_enabled=True):
+    def create(*, env_limit=3, override=None, concurrency=2, music_enabled=True, queue_size=10, admin_ids=""):
         pool = RuntimePool(override)
         service = SimpleNamespace(recognize=AsyncMock(return_value=None), close=AsyncMock())
         monkeypatch.setattr(bot_module, "MusicService", MagicMock(return_value=service))
@@ -73,7 +73,8 @@ async def make_dispatch(monkeypatch):
         post = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
         monkeypatch.setattr(bot_module, "FullMusicService", MagicMock(return_value=full))
         monkeypatch.setattr(bot_module, "PostAudioService", MagicMock(return_value=post))
-        options = {"MUSIC_ENABLED": music_enabled, "MUSIC_FULL_ENABLED": True, "MUSIC_CONCURRENCY": concurrency}
+        options = {"MUSIC_ENABLED": music_enabled, "MUSIC_FULL_ENABLED": True,
+                   "MUSIC_CONCURRENCY": concurrency, "MUSIC_QUEUE_SIZE": queue_size, "ADMIN_IDS": admin_ids}
         if env_limit is not None:
             options["MUSIC_REQUESTS_PER_MINUTE"] = env_limit
         settings = Settings(_env_file=None, **options)
@@ -206,8 +207,9 @@ async def test_setting_refresh_cannot_double_admit_music_callbacks(make_dispatch
         await asyncio.wait_for(asyncio.gather(*callbacks), timeout=1)
         await asyncio.sleep(0)
         assert instance.service.recognize.await_count == 1
-        assert len(instance.dispatcher["music_tasks"]) == 1
-        assert any("davom" in (answer.text or "") for answer in _answers(instance))
+        assert len(instance.dispatcher["music_tasks"]) == len(set(users))
+        if len(set(users)) == 1:
+            assert any("davom" in (answer.text or "") for answer in _answers(instance))
     finally:
         instance.pool.release_reads.set()
         release_provider.set()
@@ -250,32 +252,39 @@ async def test_transient_music_limit_read_failure_uses_environment_default(make_
 @pytest.mark.asyncio
 async def test_audio_actions_apply_updated_runtime_limit(make_dispatch, action, music_enabled):
     instance = make_dispatch(env_limit=3, override=1, music_enabled=music_enabled)
+    await set_int(instance.pool, "music_downloads_per_minute", 1, updated_by=555)
     service = instance.full if action == "full" else instance.post
     for update_id in (1, 2):
         await _feed(instance, update_id, action=action)
         await _finish(instance)
     assert service.send.await_count == 1
     assert "limiti" in _answers(instance)[-1].text
-    await set_int(instance.pool, KEY, 2, updated_by=555)
+    await set_int(instance.pool, "music_downloads_per_minute", 2, updated_by=555)
     await _feed(instance, 3, action=action)
     await _finish(instance)
     assert service.send.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_music_and_audio_actions_share_attempt_history(make_dispatch):
+async def test_music_and_audio_actions_have_separate_attempt_histories(make_dispatch):
     instance = make_dispatch(override=2)
     for update_id, action in enumerate(("find", "full", "post"), 1):
         await _feed(instance, update_id, action=action)
         await _finish(instance)
     instance.service.recognize.assert_awaited_once()
     instance.full.send.assert_awaited_once()
-    instance.post.send.assert_not_awaited()
+    instance.post.send.assert_awaited_once()
+    await _feed(instance, 4, action="post")
+    await _finish(instance)
+    await _feed(instance, 5, action="full")
+    await _finish(instance)
+    assert instance.post.send.await_count == 2
+    instance.full.send.assert_awaited_once()
     assert "limiti" in _answers(instance)[-1].text
 
 
 @pytest.mark.asyncio
-async def test_mixed_audio_actions_keep_single_reservation_after_settings_read(make_dispatch):
+async def test_mixed_audio_actions_follow_parallel_limit_after_settings_read(make_dispatch):
     instance = make_dispatch(override=3, concurrency=2)
     instance.pool.release_reads = asyncio.Event()
     release = asyncio.Event()
@@ -291,10 +300,107 @@ async def test_mixed_audio_actions_keep_single_reservation_after_settings_read(m
         instance.pool.release_reads.set()
         await asyncio.wait_for(asyncio.gather(*callbacks), timeout=1)
         await asyncio.sleep(0)
-        assert sum(method.await_count for method in (instance.service.recognize, instance.full.send, instance.post.send)) == 1
-        assert len(instance.dispatcher["music_tasks"]) == 1
+        assert sum(method.await_count for method in (instance.service.recognize, instance.full.send, instance.post.send)) == 2
+        assert len(instance.dispatcher["music_tasks"]) == 3
     finally:
         instance.pool.release_reads.set()
         release.set()
         await asyncio.gather(*callbacks)
+        await _finish(instance)
+
+
+@pytest.mark.asyncio
+async def test_parallel_users_can_be_increased_without_restarting_and_queue_drains(make_dispatch):
+    instance = make_dispatch(concurrency=1, queue_size=1)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def hold(*args):
+        entered.set()
+        await release.wait()
+        return None
+    instance.service.recognize.side_effect = hold
+    try:
+        await _feed(instance, 1, 777)
+        await entered.wait()
+        await _feed(instance, 2, 888)
+        await asyncio.sleep(0)
+        assert instance.service.recognize.await_count == 1
+        assert len(instance.dispatcher["music_tasks"]) == 2
+        assert any("navbatga" in call.kwargs["text"] for call in instance.bot.send_message.await_args_list)
+        await _feed(instance, 3, 999)
+        assert "to‘lgan" in _answers(instance)[-1].text
+        await set_int(instance.pool, "music_concurrency", 2, updated_by=555)
+        await _feed(instance, 4, 888)  # refreshes settings, still rejects a duplicate user
+        await asyncio.sleep(0)
+        assert instance.service.recognize.await_count == 2
+        assert instance.service.concurrency == 2
+    finally:
+        release.set()
+        await _finish(instance)
+
+
+@pytest.mark.asyncio
+async def test_queue_full_rejection_does_not_spend_user_rate_limit(make_dispatch):
+    instance = make_dispatch(concurrency=1, queue_size=0, override=1)
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def hold(*args):
+        entered.set()
+        await release.wait()
+    instance.service.recognize.side_effect = hold
+    try:
+        await _feed(instance, 1, 777)
+        await entered.wait()
+        await _feed(instance, 2, 888)
+        assert "to‘lgan" in _answers(instance)[-1].text
+    finally:
+        release.set()
+        await _finish(instance)
+    await _feed(instance, 3, 888)
+    await _finish(instance)
+    assert instance.service.recognize.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_queued_users_without_starting_their_work(make_dispatch):
+    instance = make_dispatch(concurrency=1)
+    entered = asyncio.Event()
+    async def hold(*args):
+        entered.set()
+        await asyncio.Event().wait()
+    instance.service.recognize.side_effect = hold
+    await _feed(instance, 1, 777)
+    await entered.wait()
+    await _feed(instance, 2, 888)
+    await asyncio.sleep(0)
+    await instance.dispatcher.emit_shutdown(bot=instance.bot)
+    instance.closed = True
+    instance.service.recognize.assert_awaited_once()
+    assert not instance.dispatcher["music_tasks"]
+
+
+@pytest.mark.asyncio
+async def test_admin_save_immediately_wakes_queue_without_another_music_callback(make_dispatch, monkeypatch):
+    instance = make_dispatch(concurrency=1, admin_ids="555")
+    monkeypatch.setattr(bot_module, "upsert_user", AsyncMock())
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def hold(*args):
+        entered.set()
+        await release.wait()
+    instance.service.recognize.side_effect = hold
+    try:
+        await _feed(instance, 1, 777)
+        await entered.wait()
+        await _feed(instance, 2, 888)
+        await asyncio.sleep(0)
+        assert instance.service.recognize.await_count == 1
+        callback = CallbackQuery(id="admin-edit", from_user=User(id=555, is_bot=False, first_name="Admin"),
+            chat_instance="chat", message=_video(555, with_video=False), data="admin:dolimit:music_concurrency")
+        await instance.dispatcher.feed_update(instance.bot, Update(update_id=3, callback_query=callback))
+        message = Message(message_id=11, date=datetime.now(timezone.utc), chat=Chat(id=555,type="private"),
+            from_user=User(id=555,is_bot=False,first_name="Admin"), text="2")
+        await instance.dispatcher.feed_update(instance.bot, Update(update_id=4,message=message))
+        await asyncio.sleep(0)
+        assert instance.service.recognize.await_count == 2
+        assert instance.pool.values["music_concurrency"] == 2
+    finally:
+        release.set()
         await _finish(instance)

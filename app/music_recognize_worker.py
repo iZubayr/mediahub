@@ -80,11 +80,24 @@ async def recognize(path):
     return {"matches": [{}] if result["matches"] else [], "track": safe}
 
 
+async def recognize_batch(paths):
+    if len(paths) != 2 or paths[0] == paths[1]:
+        raise ValueError("Expected two distinct local samples")
+    # One small process, two bounded HTTP requests. TaskGroup cancels the
+    # sibling immediately when either validation/provider request fails.
+    async with asyncio.TaskGroup() as group:
+        tasks = [group.create_task(recognize(path)) for path in paths]
+    return [task.result() for task in tasks]
+
+
 def main():
     try:
-        if len(sys.argv) != 2:
+        if len(sys.argv) == 4 and sys.argv[1] == "--batch":
+            result = asyncio.run(recognize_batch([Path(path) for path in sys.argv[2:]]))
+        elif len(sys.argv) == 2:
+            result = asyncio.run(recognize(Path(sys.argv[1])))
+        else:
             raise ValueError("Expected one local segment")
-        result = asyncio.run(recognize(Path(sys.argv[1])))
         payload = json.dumps(result, ensure_ascii=True, allow_nan=False)
         if len(payload) > MAX_OUTPUT_BYTES:
             raise ValueError("Recognition result exceeds the limit")

@@ -157,6 +157,32 @@ async def test_admin_can_edit_music_limit_within_its_range(monkeypatch, value, a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key,value,accepted", [
+    ("music_downloads_per_minute", 30, True), ("music_downloads_per_minute", 31, False),
+    ("music_concurrency", 4, True), ("music_concurrency", 5, False),
+    ("music_full_concurrency", 4, True), ("music_full_concurrency", 0, False),
+    ("audio_concurrency", 2, True), ("audio_concurrency", 5, False),
+    ("music_queue_size", 0, True), ("music_queue_size", 100, True),
+    ("music_queue_size", 101, False),
+])
+async def test_admin_can_change_audio_queue_and_concurrency_settings(monkeypatch, key, value, accepted):
+    save = AsyncMock()
+    monkeypatch.setattr("app.admin.set_int", save)
+    monkeypatch.setattr("app.admin._limit_detail_text", AsyncMock(return_value="Audio sozlamalari"))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    bot = _make_bot()
+    await dispatcher.feed_update(bot, Update(update_id=190,
+        callback_query=_make_callback(f"admin:dolimit:{key}")))
+    await dispatcher.feed_update(bot, Update(update_id=191, message=_make_message(str(value))))
+    if accepted:
+        save.assert_awaited_once_with(save.await_args.args[0], key, value, updated_by=555)
+    else:
+        save.assert_not_awaited()
+    from app.admin import _pending
+    _pending.pop(555, None)
+
+
+@pytest.mark.asyncio
 async def test_admin_stats_callback_edits_same_message(monkeypatch) -> None:
     settings = _settings(monkeypatch)
 

@@ -113,7 +113,7 @@ async def test_find_music_delivers_full_audio_directly_and_deletes_progress(disp
     dispatcher, bot, recognition, full, match = dispatch
     await feed_find(dispatcher, bot)
     await finish_tasks(dispatcher)
-    full.send.assert_awaited_once_with(bot, match, 777, 10)
+    full.send.assert_awaited_once_with(bot, match, 777, 10, source_url=SOURCE_URL)
     full.remember.assert_not_called()
     bot.edit_message_text.assert_not_awaited()
     assert bot.send_message.await_count == 1
@@ -142,7 +142,7 @@ async def test_direct_audio_keeps_progress_and_global_admission_until_delivery_f
     dispatcher, bot, recognition, full, _ = dispatch
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def send(*args):
+    async def send(*args, **kwargs):
         entered.set()
         await release.wait()
 
@@ -160,7 +160,9 @@ async def test_direct_audio_keeps_progress_and_global_admission_until_delivery_f
     finally:
         release.set()
         await finish_tasks(dispatcher)
-    bot.delete_message.assert_awaited_once()
+    assert bot.delete_message.await_count == 3
+    assert recognition.recognize.await_count == 2
+    assert full.send.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -177,7 +179,7 @@ async def test_find_music_deadline_allows_recognition_followed_by_full_delivery(
         await asyncio.sleep(0.3)
         return match
 
-    async def send(*args):
+    async def send(*args, **kwargs):
         await asyncio.sleep(0.8)
 
     recognition.recognize.side_effect = recognize
@@ -200,7 +202,7 @@ async def test_find_music_leaves_work_slot_admission_to_each_processing_service(
         assert not slot.locked()
         return match
 
-    async def send(*args):
+    async def send(*args, **kwargs):
         assert not slot.locked()
 
     recognition.recognize.side_effect = recognize
@@ -372,7 +374,7 @@ async def test_slow_full_download_is_acknowledged_and_duplicate_click_is_rejecte
     dispatcher, bot, recognition, full, _ = dispatch
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def send(*args):
+    async def send(*args, **kwargs):
         started.set()
         await release.wait()
 
@@ -394,7 +396,7 @@ async def test_full_download_global_capacity_rejects_second_user(dispatch):
     dispatcher, bot, recognition, full, _ = dispatch
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def send(*args):
+    async def send(*args, **kwargs):
         started.set()
         await release.wait()
 
@@ -438,7 +440,7 @@ async def test_one_user_cannot_start_full_and_recognition_simultaneously(dispatc
 
 
 @pytest.mark.asyncio
-async def test_recognition_and_full_download_share_user_rate_limit(dispatch):
+async def test_recognition_and_full_download_have_separate_user_rate_limits(dispatch):
     dispatcher, bot, recognition, full, _ = dispatch
     for update_id in [1, 2]:
         await feed_find(dispatcher, bot, update_id=update_id)
@@ -448,7 +450,7 @@ async def test_recognition_and_full_download_share_user_rate_limit(dispatch):
     await feed_full(dispatcher, bot, update_id=4)
     await finish_tasks(dispatcher)
     assert recognition.recognize.await_count == 2
-    assert full.send.await_count == 3
+    assert full.send.await_count == 4
     assert len(callback_answers(bot)) == 4
 
 
@@ -471,7 +473,7 @@ async def test_shutdown_cancels_full_download_and_closes_it_before_recognition(d
     started = asyncio.Event()
     close_order = []
 
-    async def send(*args):
+    async def send(*args, **kwargs):
         started.set()
         await asyncio.Event().wait()
 

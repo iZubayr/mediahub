@@ -163,8 +163,17 @@ def main():
             raise ValueError("Response exceeds the limit")
         print(payload)
         return 0
-    except Exception:
-        print('{"error":"source_unavailable"}')
+    except Exception as error:
+        message = str(error).casefold()
+        reason = next((label for marker, label in (
+            ("sign in to confirm", "bot_check"), ("requested format", "format_unavailable"),
+            ("timed out", "timeout"), ("certificate", "tls"),
+            ("challenge", "challenge"),
+        ) if marker in message), "unavailable")
+        status = re.search(r"http (?:error )?(\d{3})", message)
+        # Return a fixed category, never extractor messages or stream URLs.
+        print(json.dumps({"error":"source_unavailable", "kind":type(error).__name__,
+                          "reason":reason, "status":int(status[1]) if status else None}))
         return 2
 
 

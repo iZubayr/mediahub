@@ -48,8 +48,13 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   foydalanadi, API kaliti va pullik fallback yo‘q. `MUSIC_CONCURRENCY=1`
   va standart `MUSIC_REQUESTS_PER_MINUTE=3` yuklamani cheklaydi. Daqiqalik
   limit admin paneldagi «Qo‘shiq qidirish limiti» orqali 1–10 oralig‘ida
-  restartsiz o‘zgartiriladi. Qo‘shiq va audio tugmalari shu umumiy limitdan
-  foydalanadi; parallel ishlar soni alohida qoladi. Qisqa audioning
+  restartsiz o‘zgartiriladi. «Audio yuklash limiti» (1–30), «Parallel audio
+  foydalanuvchilari» (1–4), «Parallel YouTube tayyorlash» (1–4), «Parallel
+  audio ishlov berish» (1–4) va «Audio navbati hajmi» (0–100) ham shu panelda.
+  Standart navbat 10 ta foydalanuvchini avtomatik kutadi; kutish chegaralangan.
+  Qidirish va bevosita audio tugmalarining daqiqalik hisobi alohida.
+  256 MiB hosting uchun og‘ir audio slotini 1 qoldiring; Telegram’ga yuklash
+  bu slotni band qilmaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
   Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
   Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik

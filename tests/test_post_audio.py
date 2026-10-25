@@ -133,21 +133,25 @@ async def test_cancelled_post_extraction_cleans_files_and_releases_slot(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_recognition_and_full_download_reject_a_held_shared_work_slot(tmp_path):
+async def test_recognition_and_full_download_wait_for_a_held_shared_work_slot(tmp_path):
     settings = Settings(TEMP_DIR=str(tmp_path))
     recognition = MusicService(settings)
     full = FullMusicService(settings, recognition)
     recognition._recognize_video = AsyncMock()
     full._prepare_audio = AsyncMock()
     async with recognition._work_slots:
-        with pytest.raises(MusicBusy):
-            await recognition.recognize(None, None, 0, video())
-        with pytest.raises(FullMusicBusy):
-            await full.send(SimpleNamespace(id=999), MusicMatch("Song", "Artist", shazam_key="123"), 777, 20)
+        tasks = [asyncio.create_task(recognition.recognize(None, None, 0, video())),
+                 asyncio.create_task(full.send(SimpleNamespace(id=999),
+                     MusicMatch("Song", "Artist", shazam_key="123"), 777, 20))]
+        await asyncio.sleep(0.02)
+        assert all(not task.done() for task in tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await full.close()
+        await recognition.close()
     recognition._recognize_video.assert_not_awaited()
     full._prepare_audio.assert_not_awaited()
-    await full.close()
-    await recognition.close()
 
 
 @pytest.mark.asyncio
@@ -231,7 +235,7 @@ async def test_invalid_post_callback_never_prepares_audio(dispatcher, invalid):
 
 
 @pytest.mark.asyncio
-async def test_one_post_audio_blocks_another_users_heavy_audio_job(dispatcher):
+async def test_one_post_audio_queues_another_users_heavy_audio_job(dispatcher):
     dispatch, sender, service = dispatcher
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -245,7 +249,7 @@ async def test_one_post_audio_blocks_another_users_heavy_audio_job(dispatcher):
     try:
         await feed(dispatch, sender, user_id=888, card=message(888), update_id=2)
         assert service.send.await_count == 1
-        assert len(dispatch["music_tasks"]) == 1
+        assert len(dispatch["music_tasks"]) == 2
     finally:
         release.set()
         await finish(dispatch)

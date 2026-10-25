@@ -208,7 +208,7 @@ def _user_detail_markup(user_id: int, is_watched: bool) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
+def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_changed=None) -> Router:
     router = Router()
 
     # ---- Entry point -----------------------------------------------------
@@ -407,6 +407,8 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
         elif action.startswith("resetlimit:"):
             key = action.split(":", 1)[1]
             await reset_int(pool, key)
+            if on_limits_changed is not None:
+                await on_limits_changed()
             await callback.message.edit_text(
                 await _limit_detail_text(pool, key, settings), reply_markup=_limit_detail_markup(key)
             )
@@ -523,6 +525,8 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
                 )
                 return
             await set_int(pool, extra, value, updated_by=admin_id)
+            if on_limits_changed is not None:
+                await on_limits_changed()
             await message.answer(f"✅ Yangilandi.\n\n{await _limit_detail_text(pool, extra, settings)}")
 
         elif action is PendingAction.SEARCH_USER:

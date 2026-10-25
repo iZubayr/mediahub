@@ -15,7 +15,7 @@ from aiogram.methods import SendAudio
 from aiogram.types import FSInputFile
 
 from app import full_music
-from app.full_music import FullMusicBusy, FullMusicError, FullMusicService, _Candidate
+from app.full_music import FullMusicBusy, FullMusicError, FullMusicUnavailable, FullMusicService, _Candidate
 from app.full_music_source import download as source_download, search as source_search
 
 
@@ -278,6 +278,47 @@ async def test_song_title_and_filename_preserve_artist_but_metadata_uses_bot_use
 
 
 @pytest.mark.asyncio
+async def test_full_song_uses_audio_avatar_and_requested_caption_on_first_and_cached_send(tmp_path, monkeypatch):
+    cover = b"\xff\xd8small-jpeg"
+    cover_lookup = AsyncMock(return_value=cover)
+    monkeypatch.setattr(full_music, "bot_audio_cover", cover_lookup)
+    service = FullMusicService(settings(tmp_path), None)
+    async def prepare(expected, directory, **kwargs):
+        path = directory/"song.m4a"
+        path.write_bytes(b"audio")
+        return path, 205, "sMcWOaJFuw0"
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    sender = bot()
+    sender.me = AsyncMock(return_value=SimpleNamespace(username="hubm_bot"))
+    try:
+        await service.send(sender, match(), 1, 10, source_url="https://www.instagram.com/reel/ONE/")
+        await service.send(sender, match(), 2, 20, source_url="https://www.instagram.com/reel/ONE/")
+        first, cached = [call.kwargs for call in sender.send_audio.await_args_list]
+        assert first["thumbnail"].data == cover
+        assert "thumbnail" not in cached
+        assert first["caption"] == cached["caption"] == (
+            'I Will Survive - Gloria Gaynor\n'
+            '<a href="https://www.instagram.com/reel/ONE/">Manba havolasi</a>\nㅤ\n@hubm_bot')
+        cover_lookup.assert_awaited_once_with(sender)
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
+async def test_global_youtube_refusal_stops_before_trying_other_candidates(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    service._search_candidates = AsyncMock(return_value=[
+        _Candidate("AAAAAAAAAAA", "Song", 205), _Candidate("BBBBBBBBBBB", "Song", 205)])
+    service._source_command = AsyncMock(side_effect=FullMusicUnavailable("YouTube hozir so‘rovni chekladi."))
+    try:
+        with pytest.raises(FullMusicUnavailable):
+            await service._prepare_audio(match(), tmp_path)
+        service._source_command.assert_awaited_once()
+    finally:
+        await service.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("duration", [30, 601, True, "205", float("inf"), float("nan")])
 async def test_known_unsupported_duration_fails_before_search(tmp_path, duration):
     service = FullMusicService(settings(tmp_path), None)
@@ -332,14 +373,28 @@ async def test_search_scans_twelve_metadata_rows_but_downloads_at_most_three_ful
 @pytest.mark.asyncio
 async def test_two_distinct_fingerprints_require_exact_key_and_safe_short_song_offsets(tmp_path):
     recognizer = SimpleNamespace(_extract_segment=AsyncMock(return_value=True),
-        _recognize_file=AsyncMock(side_effect=[match(), match()]))
+        _recognize_files=AsyncMock(return_value=[match(), match()]))
     service = FullMusicService(settings(tmp_path), recognizer)
     assert await service._verify_identity(tmp_path / "audio", match(), 60, tmp_path, 0)
     assert [call.args[2] for call in recognizer._extract_segment.await_args_list] == [20, 48]
-    recognizer._recognize_file.side_effect = [match(), match("999")]
+    recognizer._recognize_files.return_value = [match(), match("999")]
     assert not await service._verify_identity(tmp_path / "audio", match(), 205, tmp_path, 1)
-    recognizer._recognize_file.side_effect = [None]
+    recognizer._recognize_files.return_value = [None, None]
     assert not await service._verify_identity(tmp_path / "audio", match(), 205, tmp_path, 2)
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_search_ranks_matching_artist_and_unicode_title_before_downloading(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    service._source_command = AsyncMock(return_value={"entries": [
+        {"id": "AAAAAAAAAAA", "title": "Some unrelated song", "channel": "Random", "duration": 205},
+        {"id": "BBBBBBBBBBB", "title": "Любовь", "channel": "Other Artist", "duration": 205},
+        {"id": "CCCCCCCCCCC", "title": "Любовь", "channel": "Певец - Topic", "duration": 205},
+        {"id": "DDDDDDDDDDD", "title": "Любовь", "channel": "Певец Official", "duration": 205},
+    ]})
+    candidates = await service._search_candidates(match(title="Любовь", artist="Певец"), 205)
+    assert [candidate.video_id for candidate in candidates] == ["CCCCCCCCCCC", "DDDDDDDDDDD", "BBBBBBBBBBB"]
     await service.close()
 
 
@@ -583,3 +638,15 @@ def test_source_worker_only_accepts_audio_only_m4a_aac(monkeypatch, tmp_path, ch
             source_download("sMcWOaJFuw0", tmp_path / "source", 2048, 600)
     else:
         assert source_download("sMcWOaJFuw0", tmp_path / "source", 2048, 600)["size"] == 14
+
+
+def test_source_worker_error_categories_never_contain_extractor_secrets(monkeypatch, capsys):
+    from app import full_music_source as source
+    monkeypatch.setattr(sys, "argv", ["worker", "search", "query"])
+    def fail(query):
+        raise ValueError("HTTP Error 403: sign in to confirm https://secret.invalid/token=PRIVATE")
+    monkeypatch.setattr(source, "search", fail)
+    assert source.main() == 2
+    output = capsys.readouterr().out
+    assert json.loads(output) == {"error":"source_unavailable", "kind":"ValueError", "reason":"bot_check", "status":403}
+    assert "secret" not in output and "PRIVATE" not in output

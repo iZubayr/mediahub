@@ -18,12 +18,22 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   tekshiradi. Shazam’ga qisqa audioning raqamli izi (fingerprint) yuboriladi;
   Telegram bot tokeni va fayl manzili yuborilmaydi. Vaqtinchalik video va
   audio fayllar qidirish tugaganda o‘chiriladi.
-  Barcha og‘ir audio ishlari uchun bitta umumiy joy bor; band paytda yangi
-  so‘rov kutish navbatiga yig‘ilmaydi. Foydalanuvchiga daqiqasiga 3 urinish,
+  Barcha og‘ir audio ishlari standart holatda bitta umumiy slotdan foydalanadi.
+  Band paytda so‘rov avtomatik navbatda kutadi: standart 1 ta bajarilayotgan
+  va 10 ta kutayotgan foydalanuvchi. Bir foydalanuvchining takroriy bosishi
+  yangi ish yaratmaydi. Navbat to‘lsa, tushunarli xabar qaytariladi.
+  Foydalanuvchiga qidirish uchun daqiqasiga 3 urinish,
   topilgan natija uchun 24 soatlik, ko‘pi bilan 128 elementli process keshi.
   `MUSIC_ENABLED=false` funksiyani o‘chiradi; qolgan `MUSIC_*` sozlamalari
-  `.env.example`da. Daqiqalik qidirish limiti `/admin` → «Rate limit sozlamalari»
-  → «Qo‘shiq qidirish limiti» orqali 1–10 oralig‘ida, restartsiz o‘zgartiriladi.
+  `.env.example`da. `/admin` → «Rate limit sozlamalari» orqali qidirish
+  limiti (1–10), audio yuklash limiti (1–30), parallel foydalanuvchilar
+  (1–4), parallel YouTube tayyorlash (1–4), umumiy og‘ir audio ishlari
+  (1–4) va kutish navbati (0–100) restartsiz o‘zgartiriladi.
+  Video audiosi va eski qo‘shiq yuklash tugmalari alohida audio limitidan
+  foydalanadi; Find music’dan keyingi avtomatik audio shu qidirish urinishiga kiradi.
+  Limit oshirilsa, navbatdagi ishlar darhol bo‘shagan joylarga o‘tadi;
+  kamaytirilsa, bajarilayotgan ishlar bekor qilinmaydi. Xotira tekshiruvi saqlanadi;
+  256 MiB hostingda og‘ir audio ishlari sonini 1 qoldirish tavsiya qilinadi.
   Admin belgilagan qiymat bazada saqlanadi; sozlanmagan bo‘lsa
   `MUSIC_REQUESTS_PER_MINUTE` ishlatiladi. Natija keshi va urinishlar hisobi
   bot restartida yangilanadi.
@@ -32,11 +42,22 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
 - **Qo‘shiq audiosi** — `Find music` public YouTube’dan faqat audio oqimini
   oladi. Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
-  audioning ikki joyi yana Shazam bilan solishtiriladi. Dastlabki recording
+  audioning ikki joyi bitta kichik workerda parallel Shazam so‘rovlari bilan
+  solishtiriladi. Yengil qidirish natijalari nom, ijrochi, kanal va mavjud
+  davomiylikka qarab saralanadi; keyin ko‘pi bilan uchta fayl yuklanadi. Dastlabki recording
   ID mos kelmasa, boshqa cover/remix yoki noma’lum yozuv yuborilmaydi.
   Apple Music ID yoki alohida katalog so‘rovi talab qilinmaydi. Butun fayl
   dekodlanib tekshiriladi; tayyor M4A/AAC audiosi qayta kodlanmaydi.
   Ichki nom va bot username’i tez qayta qadoqlash orqali yoziladi.
+  Telegram audio nomi `Qo‘shiq - Ijrochi`; metadata ijrochisi bot username’i.
+  Caption shu nom, qo‘shiqni topishda ishlatilgan Instagram postining havolasi
+  yashirilgan `Manba havolasi`, `ㅤ` qatori va `@bot_username` imzosidan iborat.
+  Bu ko‘rinish tayyor Telegram `file_id` nusxalarida ham saqlanadi.
+  Bir xil qo‘shiq turli postlarda topilsa, har bir audio xabari o‘z so‘rovidagi
+  Instagram havolasini oladi; umumiy fayl keshi uni boshqa post bilan almashtirmaydi.
+  Qo‘shiq audiosi ham Video audiosi kabi bot avatari bilan yuboriladi;
+  avatar olinmasa, audio yuborilishi davom etadi.
+  Telegram’ga yuklash paytida umumiy og‘ir audio sloti bo‘shaydi.
   Haqiqiy hajm va YouTube bildirgan davomiylikka
   mosligi tekshiriladi. Tanish natijasida davomiylik mavjud bo‘lsa, u ham
   tekshiriladi. Qo‘shiq nashrining aniq davomiyligi noma’lum bo‘lsa,
