@@ -124,6 +124,37 @@ async def test_find_music_delivers_full_audio_directly_and_deletes_progress(disp
 
 
 @pytest.mark.asyncio
+async def test_recognized_title_is_shown_before_full_audio_without_blocking_delivery(dispatch):
+    dispatcher, bot, recognition, full, match = dispatch
+    entered, release, shown = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def send(*args, **kwargs):
+        entered.set()
+        await release.wait()
+
+    async def edit(**kwargs):
+        assert kwargs["chat_id"] == 777 and kwargs["message_id"] == 30
+        assert "Song &lt;name&gt;" in kwargs["text"] and "Artist &amp; friend" in kwargs["text"]
+        assert "tayyorlanyapti" in kwargs["text"]
+        shown.set()
+        # A slow status edit must not hold up the actual audio.
+        await asyncio.Event().wait()
+
+    full.send.side_effect = send
+    bot.edit_message_text.side_effect = edit
+    await feed_find(dispatcher, bot)
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    try:
+        await asyncio.wait_for(shown.wait(), timeout=.5)
+        bot.delete_message.assert_not_awaited()
+    finally:
+        release.set()
+        await asyncio.wait_for(finish_tasks(dispatcher), timeout=1)
+    bot.delete_message.assert_awaited_once()
+    assert bot.send_message.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_failed_direct_full_download_keeps_safe_error_without_result_buttons(dispatch):
     dispatcher, bot, recognition, full, match = dispatch
     full.send.side_effect = FullMusicError("Audio <topilmadi> & qayta urining")
@@ -151,7 +182,7 @@ async def test_direct_audio_keeps_progress_and_global_admission_until_delivery_f
     await asyncio.wait_for(entered.wait(), timeout=1)
     try:
         bot.delete_message.assert_not_awaited()
-        bot.edit_message_text.assert_not_awaited()
+        assert "Topildi:" in bot.edit_message_text.await_args.kwargs["text"]
         await feed_find(dispatcher, bot, user_id=888, update_id=2)
         assert recognition.recognize.await_count == 1
         assert full.send.await_count == 1
@@ -189,7 +220,7 @@ async def test_find_music_deadline_allows_recognition_followed_by_full_delivery(
     await asyncio.wait_for(asyncio.gather(*tuple(dispatcher["music_tasks"])), timeout=3)
     full.send.assert_awaited_once()
     bot.delete_message.assert_awaited_once()
-    bot.edit_message_text.assert_not_awaited()
+    assert "Topildi:" in bot.edit_message_text.await_args.kwargs["text"]
 
 
 @pytest.mark.asyncio

@@ -351,7 +351,9 @@ async def test_postgres_audio_result_cache_migration_roundtrip_expiry_and_upsert
     assert await cache.load(scope, 60) is None
     await cache.store(scope, {"file_id": "replacement"}, 60)
     assert (await cache.load(scope, 60))[0] == {"file_id": "replacement"}
-    await cache.invalidate(scope)
+    await cache.invalidate(scope, file_id="stale-id")
+    assert (await cache.load(scope, 60))[0] == {"file_id": "replacement"}
+    await cache.invalidate(scope, file_id="replacement")
     assert await cache.load(scope, 60) is None
 
 

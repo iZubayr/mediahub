@@ -26,7 +26,8 @@ def pool_with_rows():
 
     async def execute(query, key, *args):
         if query.startswith("DELETE"):
-            rows.pop(key, None)
+            if not args or (key in rows and json.loads(rows[key]["payload"]).get("file_id") == args[0]):
+                rows.pop(key, None)
         else:
             payload, ttl = args
             rows[key] = {"payload": payload, "remaining": ttl, "age": 0}
@@ -400,6 +401,17 @@ async def test_cache_scopes_and_ttl_are_not_extended_or_shared_between_bots():
     assert await cache.load((123, "track"), 60) is None
     row["remaining"] = -1
     assert await cache.load((123, "track"), 100) is None
+
+
+@pytest.mark.asyncio
+async def test_stale_database_invalidation_preserves_a_replacement_file_id():
+    pool, _, _ = pool_with_rows()
+    cache = AudioResultCache(pool, "full:v1")
+    await cache.store((123, "track"), {"file_id": "new"}, 60)
+    await cache.invalidate((123, "track"), file_id="old")
+    assert (await cache.load((123, "track"), 60))[0] == {"file_id": "new"}
+    await cache.invalidate((123, "track"), file_id="new")
+    assert await cache.load((123, "track"), 60) is None
 
 
 @pytest.mark.asyncio

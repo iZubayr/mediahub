@@ -15,6 +15,7 @@ import re
 import signal
 import subprocess
 import sys
+import wave
 from tempfile import TemporaryDirectory
 from time import monotonic
 from aiogram.exceptions import TelegramBadRequest
@@ -26,6 +27,7 @@ from .audio_timing import audio_slot, audio_stage
 from .audio_cover import audio_thumbnail, bot_audio_cover
 from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
 from .errors import InvalidInstagramUrl, MediaHubError
+from .music_candidates import rank_candidates, search_query
 from .validation import validate_instagram_url
 
 
@@ -37,7 +39,6 @@ MAX_STDOUT = 65536
 # Reserve its measured footprint plus headroom inside the 256 MiB budget.
 SOURCE_RESERVE_MB = 56
 MIN_FULL_DURATION = 60
-VARIANT_WORDS = {"cover", "remix", "live", "karaoke", "nightcore", "slowed", "sped", "instrumental", "reaction"}
 logger = logging.getLogger(__name__)
 
 
@@ -76,10 +77,6 @@ def _track_key(match):
 
 def _duration(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-
-
-def _words(value):
-    return set(re.findall(r"[^\W_]+", value.casefold()))
 
 
 def _full_duration_matches(actual, expected):
@@ -257,21 +254,23 @@ class FullMusicService:
         # One Shazam recording may point at a different catalog edition.
         # A previous edition's file must not bypass the new duration check.
         scope = self._scope(bot, match)
-        cached = await self._cached(scope)
-        if cached is not None:
-            self._files.move_to_end(scope)
+        rejected = set()
+        for _ in range(2):
+            cached = await self._cached(scope)
+            if cached is None or cached.file_id in rejected:
+                break
             if await self._send_cached(bot, match, chat_id, reply_to_message_id, cached, source_url=source_url):
                 return
-            self._files.pop(scope, None)
-            await self._persistent.invalidate(scope)
+            rejected.add(cached.file_id)
+            await self._discard_cached(scope, cached)
         task = self._inflight.get(scope)
         if task is not None:
             cached = await asyncio.shield(task)
             if cached is None or not await self._send_cached(
                 bot, match, chat_id, reply_to_message_id, cached, source_url=source_url,
             ):
-                self._files.pop(scope, None)
-                await self._persistent.invalidate(scope)
+                if cached is not None:
+                    await self._discard_cached(scope, cached)
                 raise FullMusicError("Tayyor audio nusxasini olib bo‘lmadi. Tugmani qayta bosing.")
             return
         if len(self._inflight) >= self.concurrency + self.queue_size:
@@ -288,6 +287,13 @@ class FullMusicService:
     def _consume_exception(task):
         if not task.cancelled():
             task.exception()
+
+    async def _discard_cached(self, scope, record):
+        # A delayed rejection of an old ID must not delete a replacement
+        # confirmed by another request/process during the Telegram round trip.
+        if self._files.get(scope) is record:
+            self._files.pop(scope, None)
+        await self._persistent.invalidate(scope, file_id=record.file_id)
 
     def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id, username=None, *, source_url=None):
         label = f"{match.title[:240]} - {match.artist[:200]}"
@@ -434,80 +440,90 @@ class FullMusicService:
         return float(supplied)
 
     async def _search_candidates(self, match, expected_duration=None):
-        variant = "full album version" if expected_duration is not None and expected_duration >= 240 else "full audio"
-        query = re.sub(r"[\x00-\x1f\x7f]+", " ", f"{match.artist} - {match.title} {variant}")[:700]
+        query = search_query(match.title, match.artist, expected_duration)
         response = await self._source_command("search", query)
-        entries = response.get("entries")
-        if not isinstance(entries, list):
+        try:
+            entries = rank_candidates(response.get("entries"), match.title, match.artist,
+                                      expected_duration, self.settings.music_full_max_duration_seconds)
+        except ValueError:
             raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
-        expected_words = _words(match.title)
-        artist_words = _words(match.artist)
-        result, seen = [], set()
-        for entry in entries[:12]:
-            if not isinstance(entry, dict):
-                continue
-            video_id, title, duration = entry.get("id"), entry.get("title"), entry.get("duration")
-            if (not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id) or video_id in seen
-                    or not isinstance(title, str) or not _duration(duration)
-                    or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds):
-                continue
-            if expected_duration is not None and not _full_duration_matches(duration, expected_duration):
-                continue
-            if (_words(title) & VARIANT_WORDS) - expected_words:
-                continue
-            seen.add(video_id)
-            title_words = _words(title)
-            channel_words = _words(str(entry.get("channel") or ""))
-            score = (4 * len(title_words & expected_words) / max(1, len(expected_words))
-                     + 2 * len((title_words | channel_words) & artist_words) / max(1, len(artist_words))
-                     + bool(channel_words & {"official", "topic"}))
-            if expected_duration is not None:
-                score -= abs(duration - expected_duration) / max(1, expected_duration)
-            result.append((score, _Candidate(video_id, title[:500], float(duration))))
-        # Rank all the cheap flat-search rows before downloading large files.
-        # Sorting is stable when metadata provides no distinguishing evidence.
-        result.sort(key=lambda item: item[0], reverse=True)
-        return [candidate for _, candidate in result[:3]]
+        return [_Candidate(entry["id"], entry["title"], entry["duration"]) for entry in entries]
+
+    async def _prepare_source(self, match, directory, expected_duration):
+        metadata = json.dumps({"title": match.title, "artist": match.artist, "duration": expected_duration},
+                              ensure_ascii=True, allow_nan=False)
+        response = await self._source_command("prepare", metadata, directory / "source-0.media",
+            self.settings.music_full_max_size_mb * 1024 * 1024, self.settings.music_full_max_duration_seconds)
+        rows, index = response.get("candidates"), response.get("candidate_index")
+        if (not isinstance(rows, list) or not 1 <= len(rows) <= 3 or type(index) is not int
+                or not 0 <= index < len(rows)):
+            raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
+        candidates, seen = [], set()
+        for row in rows:
+            if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not VIDEO_ID.fullmatch(row["id"])
+                    or row["id"] in seen or not isinstance(row.get("title"), str)
+                    or not _duration(row.get("duration"))
+                    or not MIN_FULL_DURATION <= row["duration"] <= self.settings.music_full_max_duration_seconds
+                    or (expected_duration is not None and not _full_duration_matches(row["duration"], expected_duration))):
+                raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
+            seen.add(row["id"])
+            candidates.append(_Candidate(row["id"], row["title"][:500], float(row["duration"])))
+        for stage in ("search", "download"):
+            value = response.get(stage + "_ms")
+            if _duration(value) and value >= 0:
+                logger.info("music_source_stage stage=%s elapsed_ms=%.0f", stage, value)
+        return candidates, response
 
     async def _prepare_audio(self, match, directory, *, username=None):
         expected_duration = await self._expected_duration(match)
-        candidates = await self._search_candidates(match, expected_duration)
-        for index, candidate in enumerate(candidates):
-            source, target = directory / f"source-{index}.media", directory / f"music-{index}.m4a"
-            accepted = False
-            try:
-                response = await self._source_command("download", candidate.video_id, source,
-                    self.settings.music_full_max_size_mb * 1024 * 1024, self.settings.music_full_max_duration_seconds)
-                duration, size = response.get("duration"), response.get("size")
-                if (response.get("id") != candidate.video_id or not _duration(duration)
-                        or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
-                        or (expected_duration is not None and not _full_duration_matches(duration, expected_duration))
-                        or not isinstance(size, int) or not source.is_file()
-                        or size != source.stat().st_size or not 0 < size <= self.settings.music_full_max_size_mb * 1024 * 1024):
+        prefetched = directory / "source-0.media"
+        try:
+            candidates, prepared = await self._prepare_source(match, directory, expected_duration)
+            first = prepared["candidate_index"]
+            for index in range(first, len(candidates)):
+                candidate = candidates[index]
+                source = prefetched if index == first else directory / f"source-{index}.media"
+                target = directory / f"music-{index}.m4a"
+                samples = [directory / f"check-{index}-{slot}.wav" for slot in range(2)]
+                accepted = False
+                try:
+                    response = prepared if index == first else await self._source_command("download", candidate.video_id, source,
+                        self.settings.music_full_max_size_mb * 1024 * 1024, self.settings.music_full_max_duration_seconds)
+                    duration, size = response.get("duration"), response.get("size")
+                    if (response.get("id") != candidate.video_id or not _duration(duration)
+                            or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
+                            or (expected_duration is not None and not _full_duration_matches(duration, expected_duration))
+                            or type(size) is not int or not source.is_file()
+                            or size != source.stat().st_size or not 0 < size <= self.settings.music_full_max_size_mb * 1024 * 1024):
+                        continue
+                    metadata = {"title": f"{match.title[:240]} - {match.artist[:200]}"}
+                    if username:
+                        metadata["performer"] = username
+                    with audio_stage("full", "remux_and_validate"):
+                        decoded_duration = await self._convert_audio(source, target, float(duration), samples=samples, **metadata)
+                    if expected_duration is not None and not _full_duration_matches(decoded_duration, expected_duration):
+                        continue
+                    with audio_stage("full", "fingerprints"):
+                        verified = await self._verify_identity(target, match, decoded_duration, directory, index, samples=samples)
+                    if verified:
+                        accepted = True
+                        return target, decoded_duration, candidate.video_id
+                except (FullMusicBusy, FullMusicUnavailable):
+                    raise
+                except FullMusicError:
                     continue
-                metadata = {"title": f"{match.title[:240]} - {match.artist[:200]}"}
-                if username:
-                    metadata["performer"] = username
-                with audio_stage("full", "remux_and_validate"):
-                    decoded_duration = await self._convert_audio(source, target, float(duration), **metadata)
-                if expected_duration is not None and not _full_duration_matches(decoded_duration, expected_duration):
-                    continue
-                with audio_stage("full", "fingerprints"):
-                    verified = await self._verify_identity(target, match, decoded_duration, directory, index)
-                if verified:
-                    accepted = True
-                    return target, decoded_duration, candidate.video_id
-            except (FullMusicBusy, FullMusicUnavailable):
-                raise
-            except FullMusicError:
-                continue
-            finally:
-                source.unlink(missing_ok=True)
-                if not accepted:
-                    target.unlink(missing_ok=True)
+                finally:
+                    source.unlink(missing_ok=True)
+                    for sample in samples:
+                        sample.unlink(missing_ok=True)
+                    if not accepted:
+                        target.unlink(missing_ok=True)
+        finally:
+            prefetched.unlink(missing_ok=True)
+            Path(f"{prefetched}.part").unlink(missing_ok=True)
         raise FullMusicError("Aynan shu qo‘shiqning tekshirilgan to‘liq audiosi topilmadi.")
 
-    async def _convert_audio(self, source, target, declared_duration, *, title=None, performer=None):
+    async def _convert_audio(self, source, target, declared_duration, *, title=None, performer=None, samples=None):
         max_bytes = self.settings.music_full_max_size_mb * 1024 * 1024
         metadata = []
         if title:
@@ -530,36 +546,93 @@ class FullMusicService:
                 or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
                 or abs(duration - declared_duration) > tolerance):
             raise FullMusicError("Manba audiosi to‘liq emas yoki hajm limitidan katta.")
-        # Remuxing preserves the AAC packets and avoids expensive MP3 encoding.
-        # A packet copy alone can carry corrupt frames, so decode the finished
-        # file to null before checking its two independent fingerprints.
-        code, output = await _run_process(
-            audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
-            "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", target,
-            "-map", "0:a:0", "-vn", "-sn", "-dn", "-threads", "1",
-            "-t", str(self.settings.music_full_max_duration_seconds + 1),
-            "-progress", "pipe:1", "-stats_period", "1", "-f", "null", "-",
-        )
-        progress = output.decode("ascii", errors="ignore")
-        timings = re.findall(r"(?m)^out_time_us=([0-9]+)\r?$", progress)
-        decoded_duration = int(timings[-1]) / 1_000_000 if timings else 0
-        if (code != 0 or "progress=end" not in progress
-                or not MIN_FULL_DURATION <= decoded_duration <= self.settings.music_full_max_duration_seconds
-                or abs(decoded_duration - declared_duration) > tolerance
-                or abs(decoded_duration - duration) > tolerance):
-            raise FullMusicError("Manba audiosi to‘liq emas yoki uni tekshirib bo‘lmadi.")
+        # Decode the FINISHED file in full; split that one decode into the
+        # two recognition windows instead of opening/decoding it twice more.
+        graph, mapping, outputs = [], "0:a:0", []
+        if samples is not None:
+            if len(samples) != 2 or samples[0] == samples[1]:
+                raise FullMusicError("Audio tekshiruvi uchun ikkita alohida namuna kerak.")
+            second = min(60, max(0, declared_duration - 12))
+            graph = ["-filter_complex_threads", "1", "-filter_complex",
+                f"[0:a:0]asplit=3[whole][a][b];"
+                f"[whole]asetnsamples=n=65536:p=0[verify];"
+                f"[a]atrim=start=20:duration=12,asetpts=PTS-STARTPTS[first];"
+                f"[b]atrim=start={second}:duration=12,asetpts=PTS-STARTPTS[second]"]
+            mapping = "[verify]"
+            for label, sample in zip(("[first]", "[second]"), samples):
+                outputs.extend(("-map", label, "-vn", "-sn", "-dn", "-map_metadata", "-1", "-threads", "1",
+                    "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-fs", "388096", sample))
+        try:
+            verification = ["-f", "null", "-"] if samples is None else [
+                "-c:a", "pcm_s16le", "-f", "framecrc", "-"]
+            reporting = ["-progress", "pipe:1", "-stats_period", "1"] if samples is None else []
+            code, output = await _run_process(
+                audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
+                "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", target, *graph, *outputs,
+                "-map", mapping, "-vn", "-sn", "-dn", "-threads", "1",
+                "-t", str(self.settings.music_full_max_duration_seconds + 1),
+                *reporting, *verification,
+                stdout_limit=262144 if samples is not None else MAX_STDOUT,
+            )
+            progress = output.decode("ascii", errors="ignore")
+            timings = re.findall(r"(?m)^out_time_us=([0-9]+)\r?$", progress)
+            if samples is None:
+                decoded_duration = int(timings[-1]) / 1_000_000 if timings else 0
+            else:
+                # FFmpeg's multi-output progress can end at a short WAV's
+                # timestamp. Count the complete verifier's PCM samples instead.
+                frames = re.findall(r"(?m)^\s*0,\s*-?\d+,\s*-?\d+,\s*(\d+),\s*\d+,\s*0x", progress)
+                timebase = re.search(r"(?m)^#tb 0:\s*(\d+)/(\d+)", progress)
+                decoded_duration = (sum(map(int, frames)) * int(timebase[1]) / int(timebase[2])
+                                    if timebase and int(timebase[2]) > 0 else 0)
+                # AAC's last decoded frame can contain a few padding samples
+                # beyond the MP4 edit-list endpoint (including exactly 600s).
+                if timebase and int(timebase[2]) > 0:
+                    padding = 2048 * int(timebase[1]) / int(timebase[2])
+                    if abs(decoded_duration - duration) <= padding:
+                        decoded_duration = duration
+            if (code != 0 or (samples is None and "progress=end" not in progress)
+                    or not MIN_FULL_DURATION <= decoded_duration <= self.settings.music_full_max_duration_seconds
+                    or abs(decoded_duration - declared_duration) > tolerance
+                    or abs(decoded_duration - duration) > tolerance
+                    or (samples is not None and not self._valid_samples(samples))):
+                raise FullMusicError("Manba audiosi to‘liq emas yoki uni tekshirib bo‘lmadi.")
+        except BaseException:
+            for sample in samples or ():
+                sample.unlink(missing_ok=True)
+            raise
         return decoded_duration
 
-    async def _verify_identity(self, path, expected, duration, directory, index):
+    @staticmethod
+    def _valid_samples(samples):
+        try:
+            if len(samples) != 2 or samples[0] == samples[1]:
+                return False
+            for sample in samples:
+                if not 0 < sample.stat().st_size <= 388096:
+                    return False
+                with wave.open(str(sample), "rb") as clip:
+                    if (clip.getnchannels() != 1 or clip.getsampwidth() != 2 or clip.getframerate() != 16000
+                            or not 11.5 * 16000 <= clip.getnframes() <= 12 * 16000):
+                        return False
+            return True
+        except (OSError, EOFError, wave.Error):
+            return False
+
+    async def _verify_identity(self, path, expected, duration, directory, index, *, samples=None):
         expected_key = _track_key(expected)
         if expected_key is None:
             return False
-        segments = [directory / f"check-{index}-{offset}.wav"
+        segments = samples if samples is not None else [directory / f"check-{index}-{offset}.wav"
                     for offset in (20, min(60, max(0, duration - 12)))]
         try:
-            for offset, segment in zip((20, min(60, max(0, duration - 12))), segments):
-                if not await self.recognizer._extract_segment(path, segment, offset):
+            if samples is not None:
+                if not self._valid_samples(samples):
                     return False
+            else:
+                for offset, segment in zip((20, min(60, max(0, duration - 12))), segments):
+                    if not await self.recognizer._extract_segment(path, segment, offset):
+                        return False
             results = await self.recognizer._recognize_files(segments)
             return len(results) == 2 and all(_track_key(actual) == expected_key for actual in results)
         finally:

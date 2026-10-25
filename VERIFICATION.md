@@ -859,3 +859,32 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   O‘zgarishlar mahalliy ishchi katalogda tayyor; yangi jadval keyingi startup’da
   mavjud schema migratsiyasi orqali avtomatik yaratiladi. Yangi paket yoki
   pullik servis qo‘shilmadi, mavjud `.env` fayllari o‘zgartirilmadi.
+
+## Qo‘shiq tayyorlashning ketma-ket ishlarini kamaytirish (2026-10-25)
+
+- `ae9ee46` server logidagi bitta jonli so‘rovda tanish va manba olish ~1 s,
+  to‘liq audio yetkazish ~13 s bo‘lgan; navbatda kutish 0 ms. YouTube qidirish
+  1846 ms, yuklash 2847 ms, remux/tekshiruv 1201 ms, fingerprintlar 2350 ms,
+  Telegram upload 2328 ms bo‘lgan. Bu bitta so‘rovning o‘lchovi.
+- Qo‘shiq topilgach ayni progress xabari nom/ijrochi bilan yangilanadi. Yangilash
+  parallel, ikki soniyada cheklangan; kechikkan edit audio yuborishni ushlamaydi,
+  yakuniy xatoni yoki progress o‘chirilishini keyin almashtirmaydi.
+- YouTube flat qidirish, saralash va birinchi mos M4A yuklash bitta `-I -S`
+  worker/client’da bajariladi. Qo‘shimcha kutib turuvchi worker yo‘q. Dastlabki
+  manba rad etilsa, qolganlari avvalgidek ketma-ket tekshiriladi; jami 3 ta.
+  HTTP 429/bot tekshiruvida ortiqcha nomzodlar sinab ko‘rilmaydi.
+- Tayyor M4A’ni to‘liq dekodlash va ikkita WAV namuna olish bir FFmpeg ishida
+  bajariladi. AAC paketlari o‘zgarmaydi; ikki mustaqil recording-ID tekshiruvi,
+  butun fayldagi buzilish, davomiylik/hajm chegaralari saqlangan. FFmpeg
+  jarayonlari 4 → 2. Multi-output progress o‘rniga framecrc PCM sanog‘i ishlaydi;
+  aynan 600 soniyalik AAC’dagi kichik oxirgi freym padding’i ham tekshirildi.
+- Kechikkan eski fayl ID xatosi yangi tasdiqlangan nusxani RAM/bazadan o‘chirishi
+  va qayta yuklashni boshlashi test bilan qaytarildi va tuzatildi. Invalidation
+  rad etilgan `file_id`ga bog‘langan. Noaniq upload xatosida qayta yuborish yo‘q.
+- To‘liq mahalliy suite: **1167 passed, 40 skipped, 8 warnings**, 175.67 s.
+  Tegishli 131 ta test, `compileall`, `pip check`, `git diff --check` ham o‘tdi.
+- `scripts/benchmark_full_music.py` eski/yangi yo‘lni alohida jarayonlarda
+  solishtiradi: vaqt, Linux FFmpeg CPU/peak RSS, jarayonlar soni va AAC paketlari
+  tengligi. Mahalliy test faqat tayyorlash bosqichini o‘lchaydi; tarmoq va
+  Telegram vaqtlari unga kirmaydi. Server/native PostgreSQL va jonli manba
+  tekshiruvi API deploy jarayonida alohida bajariladi.

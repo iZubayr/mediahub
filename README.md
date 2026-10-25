@@ -44,13 +44,23 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   videoli Reel/TV manbasidan qayta olishga uriniladi. Carousel yoki `/p/`
   postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
 - **Qo‘shiq audiosi** — `Find music` public YouTube’dan faqat audio oqimini
-  oladi. Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
+  oladi. Qo‘shiq aniqlangach, mavjud holat xabarida uning nomi va ijrochisi
+  darhol ko‘rinadi; audio avtomatik tayyorlanadi. Holatni yangilash yuborishni
+  ushlab turmaydi va kechikib yakuniy xabarni almashtirmaydi.
+  Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
   audioning ikki joyi bitta kichik workerda parallel Shazam so‘rovlari bilan
   solishtiriladi. Yengil qidirish natijalari nom, ijrochi, kanal va mavjud
-  davomiylikka qarab saralanadi; keyin ko‘pi bilan uchta fayl yuklanadi. Dastlabki recording
+  davomiylikka qarab saralanadi. Qidirish va birinchi mos faylni olish bitta
+  izolatsiyalangan YouTube workerida bajariladi; keyin ko‘pi bilan uchta fayl
+  yuklanadi. Worker FFmpeg va tanish boshlanishidan oldin tugaydi, shuning
+  uchun uning xotirasi shu ishlar bilan bir vaqtda saqlanmaydi. Dastlabki recording
   ID mos kelmasa, boshqa cover/remix yoki noma’lum yozuv yuborilmaydi.
   Apple Music ID yoki alohida katalog so‘rovi talab qilinmaydi. Butun fayl
   dekodlanib tekshiriladi; tayyor M4A/AAC audiosi qayta kodlanmaydi.
+  Butun faylning bitta dekodlashidan `asplit` orqali ikkita PCM namuna olinadi;
+  alohida ikkita FFmpeg o‘qishi kerak emas. To‘liq davomiylik `framecrc`dagi
+  dekodlangan namunalar bo‘yicha hisoblanadi, qisqa WAV’ning progress vaqtiga
+  tayanilmaydi. Oxirgi AAC freymidagi juda kichik padding alohida hisobga olinadi.
   Ichki nom va bot username’i tez qayta qadoqlash orqali yoziladi.
   Telegram audio nomi `Qo‘shiq - Ijrochi`; metadata ijrochisi bot username’i.
   Caption shu nom, qo‘shiqni topishda ishlatilgan Instagram postining havolasi
@@ -244,6 +254,8 @@ avtomatik yaratiladi; yangi paket, API kaliti yoki alohida server kerak emas.
 Jadvalda media baytlari yo‘q. `MUSIC_CACHE_TTL_SECONDS` tanish natijasiga,
 `MUSIC_FULL_CACHE_TTL_SECONDS` tayyor audio nusxalariga tegishli; `0` o‘chiradi.
 Kesh so‘rovi 0.5 soniyada cheklanadi; baza vaqtincha ishlamasa odatiy yo‘l qoladi.
+Eski fayl ID’sining kechikkan xatosi yangiroq tasdiqlangan nusxani o‘chirmaydi;
+RAM va bazadagi invalidation aynan rad etilgan ID’ga tegishli bo‘ladi.
 Eskirgan yozuvlar indeks orqali, har yangi yozishda ko‘pi bilan 64 tadan tozalanadi.
 
 Bosqich vaqtlarini `audio_stage kind=... stage=... elapsed_ms=...` loglari
@@ -253,11 +265,15 @@ Mahalliy, akkauntsiz audio tayyorlash taqqoslashini takrorlash:
 
 ```powershell
 python scripts/benchmark_audio.py --duration 120 --rounds 3 --output artifacts/audio-speed.json
+python scripts/benchmark_full_music.py --duration 120 --rounds 3 --output artifacts/full-audio-speed.json
 ```
 
 Bu benchmark yaratilgan faylda MP3 va M4A tayyorlashni o‘lchaydi; YouTube,
 Shazam, Telegram tarmog‘i yoki production tezligini o‘lchamaydi. AAC paketlari
 o‘zgarmaganligi va natijaning dekodlanishi ham tekshiriladi.
+Ikkinchi benchmark eski `ae9ee46` versiyadagi to‘liq audio tekshiruvi va ikki
+namuna olishni yangi yo‘l bilan solishtiradi. Linux’da har ikki variant alohida
+jarayonda o‘lchanadi: FFmpeg CPU va eng yuqori RSS ham hisobotga kiradi.
 Task xatosi qolgan yuklashlarni to‘xtatmaydi. Kutilmagan texnik xatolar yagona `ADMIN_IDS`
 hisobiga yoki `ERROR_NOTIFY_CHAT_ID` bilan belgilangan bitta oluvchiga
 yuboriladi. Takroriy ogohlantirishlar cheklanadi, token va manba URL yuborilmaydi.

@@ -162,6 +162,15 @@ def create_dispatcher(
             # into a failed upload or cause another audio to be sent.
             logger.warning("audio_progress_delete_failed error=%s", type(error).__name__)
 
+    async def show_recognized_progress(bot, progress, match):
+        try:
+            async with asyncio.timeout(2):
+                await bot.edit_message_text(chat_id=progress.chat.id, message_id=progress.message_id,
+                    text=f"🎵 Topildi: <b>{escape(match.title[:240])}</b> — {escape(match.artist[:200])}\n"
+                         "Audio tayyorlanyapti…", parse_mode="HTML", reply_markup=None, request_timeout=2)
+        except Exception as error:
+            logger.debug("music_progress_update_failed error=%s", type(error).__name__)
+
     async def find_music(bot: Bot, message: Message, source_url: str, index: int, user_id: int) -> None:
         progress = None
         audio_sent = False
@@ -176,8 +185,15 @@ def create_dispatcher(
                     if match is None:
                         text = "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin."
                     else:
-                        await full_music_service.send(bot, match, message.chat.id, message.message_id,
-                            source_url=source_url)
+                        update = asyncio.create_task(show_recognized_progress(bot, progress, match))
+                        try:
+                            await full_music_service.send(bot, match, message.chat.id, message.message_id,
+                                source_url=source_url)
+                        finally:
+                            # An optional edit cannot delay audio or arrive
+                            # after its final error/progress deletion.
+                            update.cancel()
+                            await asyncio.gather(update, return_exceptions=True)
                         audio_sent = True
                         await delete_audio_progress(bot, progress)
                         return

@@ -104,14 +104,18 @@ class AudioResultCache:
             logger.warning("audio_cache_failed kind=%s operation=store error=%s",
                            self.namespace, type(error).__name__)
 
-    async def invalidate(self, scope):
+    async def invalidate(self, scope, *, file_id=None):
         if self.pool is None:
             return
         try:
             async with asyncio.timeout(CACHE_TIMEOUT_SECONDS):
                 async with self.pool.acquire() as conn:
-                    await conn.execute("DELETE FROM mediahub_audio_result_cache WHERE cache_key = $1",
-                                       self._key(scope))
+                    if file_id is None:
+                        await conn.execute("DELETE FROM mediahub_audio_result_cache WHERE cache_key = $1",
+                                           self._key(scope))
+                    else:
+                        await conn.execute("DELETE FROM mediahub_audio_result_cache WHERE cache_key = $1 AND payload->>'file_id' = $2",
+                                           self._key(scope), file_id)
         except Exception as error:
             logger.warning("audio_cache_failed kind=%s operation=invalidate error=%s",
                            self.namespace, type(error).__name__)

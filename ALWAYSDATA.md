@@ -68,8 +68,9 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   talab qilinmaydi. `Video audiosi` bot avatari va avtomatik `@username` oladi.
   Public YouTube, ikkita Shazam recording ID tekshiruvi, 60–600 soniya /
   24 MiB limit, bitta parallel tayyorlash. M4A/AAC qayta kodlanmaydi;
-  ichki username yozilgach, butun audio dekodlanib va ikkita namunasi
-  tekshiriladi. Qo‘shimcha JS runtime o‘chiq;
+  ichki username yozilgach, butun audio bitta o‘qishda dekodlanadi va ikkita
+  namunasi olinadi, keyin ikkala fingerprint tekshiriladi. YouTube qidirish
+  va birinchi yuklash ham bitta qisqa workerda bajariladi. Qo‘shimcha JS runtime o‘chiq;
   256 MiB tarifda katta JS jarayoni ishga tushmaydi. Cookie, pullik API va
   proxy kerak emas. Hudud/IP cheklovida xavfsiz xato qaytariladi.
 - `STORY_ANONYMOUS_PROVIDER=storysaver`: public story rasm/video barcha

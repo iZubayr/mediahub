@@ -333,11 +333,12 @@ async def test_known_unsupported_duration_fails_before_search(tmp_path, duration
 async def test_missing_catalog_id_and_duration_still_downloads_and_verifies_full_source(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
     expected = match(duration_seconds=None, apple_music_id="")
-    service._search_candidates = AsyncMock(return_value=[_Candidate("sMcWOaJFuw0", "Song full audio", 205)])
 
-    async def source(command, video_id, path, *args):
+    async def source(command, metadata, path, *args):
+        assert command == "prepare" and json.loads(metadata)["duration"] is None
         path.write_bytes(b"complete-source")
-        return {"id": video_id, "size": 15, "duration": 205}
+        return {"id": "sMcWOaJFuw0", "size": 15, "duration": 205, "candidate_index": 0,
+            "candidates": [{"id": "sMcWOaJFuw0", "title": "Song full audio", "duration": 205}]}
 
     async def convert(source, target, duration, **metadata):
         target.write_bytes(b"complete-m4a")
@@ -347,8 +348,9 @@ async def test_missing_catalog_id_and_duration_still_downloads_and_verifies_full
     service._convert_audio = AsyncMock(side_effect=convert)
     service._verify_identity = AsyncMock(return_value=True)
     target, duration, video_id = await service._prepare_audio(expected, tmp_path)
-    service._search_candidates.assert_awaited_once_with(expected, None)
-    service._verify_identity.assert_awaited_once_with(target, expected, 205, tmp_path, 0)
+    service._source_command.assert_awaited_once()
+    service._verify_identity.assert_awaited_once_with(target, expected, 205, tmp_path, 0,
+        samples=[tmp_path / "check-0-0.wav", tmp_path / "check-0-1.wav"])
     assert duration == 205 and video_id == "sMcWOaJFuw0" and target.read_bytes() == b"complete-m4a"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["music-0.m4a"]
     await service.close()
@@ -401,17 +403,18 @@ async def test_search_ranks_matching_artist_and_unicode_title_before_downloading
 @pytest.mark.asyncio
 async def test_rejected_candidate_is_deleted_before_trying_next_and_verified_file_retained(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
-    service._search_candidates = AsyncMock(return_value=[
-        _Candidate("AAAAAAAAAAA", "Song", 205), _Candidate("BBBBBBBBBBB", "Song", 205)])
     seen = []
 
     async def source(command, video_id, path, *args):
         if seen:
             assert not (tmp_path / "music-0.m4a").exists()
             assert not (tmp_path / "source-0.media").exists()
+        video_id = "AAAAAAAAAAA" if command == "prepare" else video_id
         seen.append(video_id)
         path.write_bytes(b"source")
-        return {"id": video_id, "size": 6, "duration": 205}
+        return {"id": video_id, "size": 6, "duration": 205, "candidate_index": 0, "candidates": [
+            {"id": "AAAAAAAAAAA", "title": "Song", "duration": 205},
+            {"id": "BBBBBBBBBBB", "title": "Song", "duration": 205}]}
 
     async def convert(source, target, duration, **metadata):
         target.write_bytes(b"converted")
@@ -430,11 +433,11 @@ async def test_rejected_candidate_is_deleted_before_trying_next_and_verified_fil
 @pytest.mark.asyncio
 async def test_same_fingerprint_radio_edit_rejected_by_known_duration_before_conversion(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
-    service._search_candidates = AsyncMock(return_value=[_Candidate("6dYWe1c3OyU", "Song", 296)])
 
     async def source(command, video_id, path, *args):
         path.write_bytes(b"radio-edit")
-        return {"id": video_id, "size": 10, "duration": 194}
+        return {"id": "6dYWe1c3OyU", "size": 10, "duration": 194, "candidate_index": 0,
+            "candidates": [{"id": "6dYWe1c3OyU", "title": "Song", "duration": 296}]}
 
     service._source_command = AsyncMock(side_effect=source)
     service._convert_audio = AsyncMock()

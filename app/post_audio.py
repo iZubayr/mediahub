@@ -69,12 +69,15 @@ class PostAudioService:
             caption=caption if isinstance(caption, str) else f'🎧 <a href="{escape(source_url, quote=True)}">Video audiosi</a>', parse_mode="HTML",
             reply_parameters=ReplyParameters(message_id=reply_id, allow_sending_without_reply=True),
             request_timeout=min(90, self.settings.upload_timeout_seconds))
-        cached = await self._cached(key)
-        if cached:
+        rejected = set()
+        for _ in range(2):
+            cached = await self._cached(key)
+            if cached is None or cached[1] in rejected:
+                break
             if await self._send_cached(bot, cached, options):
                 return
-            self._cache.pop(key, None)
-            await self._persistent.invalidate(key)
+            rejected.add(cached[1])
+            await self._discard_cached(key, cached)
         task = self._inflight.get(key)
         first = task is None
         if first:
@@ -87,8 +90,8 @@ class PostAudioService:
             record = await asyncio.shield(task)
             if not first:
                 if record is None or not await self._send_cached(bot, record, options):
-                    self._cache.pop(key, None)
-                    await self._persistent.invalidate(key)
+                    if record is not None:
+                        await self._discard_cached(key, record)
                     raise PostAudioError("Tayyor audio nusxasini olib bo‘lmadi. Tugmani qayta bosing.")
         finally:
             self._waiters[key] -= 1
@@ -119,6 +122,11 @@ class PostAudioService:
         record = (monotonic() + ttl, payload["file_id"], size)
         self._remember(key, record)
         return record
+
+    async def _discard_cached(self, key, record):
+        if self._cache.get(key) is record:
+            self._cache.pop(key, None)
+        await self._persistent.invalidate(key, file_id=record[1])
 
     def _remember(self, key, record):
         if self.settings.music_full_cache_ttl_seconds > 0:
