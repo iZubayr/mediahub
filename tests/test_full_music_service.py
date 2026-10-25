@@ -1,6 +1,7 @@
 import asyncio
 import json
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import wave
@@ -45,14 +46,57 @@ async def test_remember_validates_ids_and_bounds_metadata(tmp_path, monkeypatch)
     assert not service.remember(SimpleNamespace(title="old", artist="old"))
     assert not service.remember(match("1:../file"))
     assert not service.remember(match("0"))
-    for key in ("1", "2", "3"):
-        assert service.remember(match(key))
-    assert service.get_match("1") is None
-    assert service.get_match("3").shazam_key == "3"
-    now[0] += 86401
+    tokens = [service.remember(match(key)) for key in ("1", "2", "3")]
+    assert all(isinstance(token, str) and re.fullmatch(r"[0-9a-f]{24}", token) for token in tokens)
+    assert service.get_match(tokens[0]) is None
+    assert service.get_match(tokens[2]).shazam_key == "3"
     assert service.get_match("3") is None
+    now[0] += 86401
+    assert service.get_match(tokens[2]) is None
     await service.close()
     assert not service.remember(match())
+
+
+@pytest.mark.asyncio
+async def test_metadata_token_preserves_the_original_edition_with_same_shazam_key(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    original = match(apple_music_id="111", duration_seconds=240, title="Song (Album)")
+    later = match(apple_music_id="222", duration_seconds=180, title="Song (Radio Edit)")
+    original_token = service.remember(original)
+    later_token = service.remember(later)
+
+    assert original_token != later_token
+    assert service.get_match(original_token) == original
+    assert service.get_match(later_token) == later
+    assert service.remember(match(apple_music_id="111", duration_seconds=240, title="Song (Album)")) == original_token
+    assert service.get_match(original_token).duration_seconds == 240
+    assert service.get_match(original_token).apple_music_id == "111"
+    await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [
+    {"shazam_key": "222"}, {"apple_music_id": "222"},
+    {"duration_seconds": 240.0}, {"title": "Another edition"}, {"artist": "Another artist"},
+])
+async def test_metadata_tokens_bind_every_recording_identity_field(tmp_path, changed):
+    service = FullMusicService(settings(tmp_path), None)
+    original = match()
+    modified = SimpleNamespace(**{**vars(original), **changed})
+    assert service.remember(original) != service.remember(modified)
+    await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [
+    "53982678", "a" * 23, "a" * 25, "A" * 24, "g" * 24,
+    "a" * 23 + "\n", "", None,
+])
+async def test_metadata_lookup_rejects_legacy_ids_and_malformed_tokens(tmp_path, invalid):
+    service = FullMusicService(settings(tmp_path), None)
+    service.remember(match())
+    assert service.get_match(invalid) is None
+    await service.close()
 
 
 @pytest.mark.asyncio

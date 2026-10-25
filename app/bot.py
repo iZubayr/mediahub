@@ -174,9 +174,10 @@ def create_dispatcher(
                     else:
                         text = f"🎵 <b>{escape(match.title[:240])}</b>\n👤 {escape(match.artist[:200])}"
                         rows = []
-                        if settings.music_full_enabled and full_music_service.remember(match):
+                        token = full_music_service.remember(match) if settings.music_full_enabled else None
+                        if token:
                             rows.append([InlineKeyboardButton(text="⬇️ To‘liq audio",
-                                callback_data=f"{FULL_MUSIC_CALLBACK_PREFIX}{match.shazam_key}")])
+                                callback_data=f"{FULL_MUSIC_CALLBACK_PREFIX}{token}")])
                         parsed = urlparse(match.url or "")
                         if parsed.scheme == "https" and parsed.hostname in {"shazam.com", "www.shazam.com"} and not parsed.username and not parsed.password and parsed.port in {None, 443}:
                             rows.append([InlineKeyboardButton(text="🎧 Shazam’da ochish", url=match.url)])
@@ -287,7 +288,7 @@ def create_dispatcher(
         if not settings.music_enabled or not settings.music_full_enabled or music_closing:
             await callback.answer("To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
             return
-        if (not key.isascii() or not key.isdecimal() or not 0 < len(key) <= 30
+        if (len(key) != 24 or any(char not in "0123456789abcdef" for char in key)
             or not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
             or message.chat.id != callback.from_user.id or message.from_user is None
             or not message.from_user.is_bot or message.from_user.id != bot.id

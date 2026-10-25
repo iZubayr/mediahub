@@ -12,23 +12,26 @@ from aiogram.types import (
 
 from app import bot as bot_module
 from app.config import Settings
+from app.full_music import FullMusicService
 from app.music_ui import music_markup
 
 
 TRACK_KEY = "123456789"
-FULL_DATA = f"music:audio:{TRACK_KEY}"
+METADATA_TOKEN = "0123456789abcdef01234567"
+FULL_DATA = f"music:audio:{METADATA_TOKEN}"
 SOURCE_URL = "https://www.instagram.com/reel/FullSong/"
 
 
 def recognition_card(*, chat_id=777, chat_type="private", sender_id=999,
-                     sender_is_bot=True, message_id=20, with_markup=True):
+                     sender_is_bot=True, message_id=20, with_markup=True,
+                     callback_data=FULL_DATA):
     return Message(
         message_id=message_id, date=datetime.now(timezone.utc),
         chat=Chat(id=chat_id, type=chat_type),
         from_user=User(id=sender_id, is_bot=sender_is_bot, first_name="Sender"),
         text="Recognized song",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="⬇️ To‘liq audio", callback_data=FULL_DATA),
+            InlineKeyboardButton(text="⬇️ To‘liq audio", callback_data=callback_data),
         ]]) if with_markup else None,
     )
 
@@ -53,7 +56,7 @@ def dispatch(monkeypatch):
     )
     recognition = SimpleNamespace(recognize=AsyncMock(return_value=match), close=AsyncMock())
     full = SimpleNamespace(
-        remember=MagicMock(return_value=True), get_match=MagicMock(return_value=match),
+        remember=MagicMock(return_value=METADATA_TOKEN), get_match=MagicMock(return_value=match),
         send=AsyncMock(return_value=None), close=AsyncMock(),
     )
     monkeypatch.setattr(bot_module, "MusicService", MagicMock(return_value=recognition))
@@ -119,7 +122,7 @@ async def test_recognition_result_offers_full_audio_and_keeps_shazam_link(dispat
 @pytest.mark.asyncio
 async def test_unavailable_full_audio_is_not_advertised(dispatch):
     dispatcher, bot, recognition, full, match = dispatch
-    full.remember.return_value = False
+    full.remember.return_value = None
     await feed_find(dispatcher, bot)
     await finish_tasks(dispatcher)
     result = bot.edit_message_text.await_args.kwargs
@@ -134,7 +137,7 @@ async def test_full_download_uses_bound_match_and_replies_to_recognition_card(di
     card = recognition_card()
     await feed_full(dispatcher, bot, message=card)
     await finish_tasks(dispatcher)
-    full.get_match.assert_called_once_with(TRACK_KEY)
+    full.get_match.assert_called_once_with(METADATA_TOKEN)
     full.send.assert_awaited_once_with(bot, match, 777, card.message_id)
     recognition.recognize.assert_not_awaited()
     assert callback_answers(bot)
@@ -153,11 +156,16 @@ async def test_full_download_uses_bound_match_and_replies_to_recognition_card(di
     {"message": recognition_card(sender_id=555)},
     {"message": recognition_card(sender_is_bot=False)},
     {"message": recognition_card(with_markup=False)},
+    {"data": "music:audio:" + "a" * 24},
     {"data": "music:audio:987654321"},
     {"data": "music:audio:-1"},
     {"data": "music:audio:not-a-track"},
     {"data": "music:audio:123:https://evil.test"},
     {"data": "music:audio:" + "9" * 80},
+    {"message": recognition_card(callback_data=f"music:audio:{TRACK_KEY}"),
+     "data": f"music:audio:{TRACK_KEY}"},
+    {"message": recognition_card(callback_data="music:audio:" + "A" * 24),
+     "data": "music:audio:" + "A" * 24},
 ])
 async def test_invalid_or_unbound_full_callback_never_downloads(dispatch, invalid):
     dispatcher, bot, recognition, full, _ = dispatch
@@ -179,6 +187,44 @@ async def test_expired_recognition_does_not_start_a_new_title_search(dispatch):
     bot.send_message.assert_not_awaited()
     answers = callback_answers(bot)
     assert answers and answers[-1].text
+
+
+@pytest.mark.asyncio
+async def test_old_recognition_card_keeps_its_edition_after_same_key_is_recognized_again(dispatch):
+    dispatcher, bot, recognition, full, first_match = dispatch
+    first_match.apple_music_id = "111"
+    first_match.duration_seconds = 240
+    metadata = FullMusicService(Settings(_env_file=None, MUSIC_FULL_ENABLED=True), recognition)
+    full.remember.side_effect = metadata.remember
+    full.get_match.side_effect = metadata.get_match
+
+    await feed_find(dispatcher, bot, update_id=1)
+    await finish_tasks(dispatcher)
+    first_result = bot.edit_message_text.await_args.kwargs
+    original_card = recognition_card(message_id=30).model_copy(update={
+        "text": first_result["text"], "reply_markup": first_result["reply_markup"],
+    })
+    original_data = next(button.callback_data
+        for row in original_card.reply_markup.inline_keyboard for button in row
+        if button.callback_data and button.callback_data.startswith("music:audio:"))
+
+    later_match = SimpleNamespace(
+        title="Song (Radio Edit)", artist=first_match.artist, shazam_key=TRACK_KEY,
+        apple_music_id="222", duration_seconds=180, url=first_match.url,
+    )
+    recognition.recognize.return_value = later_match
+    await feed_find(dispatcher, bot, update_id=2)
+    await finish_tasks(dispatcher)
+    later_result = bot.edit_message_text.await_args.kwargs
+    later_data = next(button.callback_data
+        for row in later_result["reply_markup"].inline_keyboard for button in row
+        if button.callback_data and button.callback_data.startswith("music:audio:"))
+
+    assert original_data != later_data
+    await feed_full(dispatcher, bot, data=original_data, message=original_card, update_id=3)
+    await finish_tasks(dispatcher)
+    full.send.assert_awaited_once_with(bot, first_match, 777, original_card.message_id)
+    await metadata.close()
 
 
 @pytest.mark.asyncio

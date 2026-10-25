@@ -4,6 +4,7 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 from html import escape
+import hashlib
 import json
 import math
 import os
@@ -26,6 +27,7 @@ from .errors import MediaHubError
 
 
 KEY = re.compile(r"[1-9][0-9]{0,29}\Z")
+METADATA_TOKEN = re.compile(r"[a-f0-9]{24}\Z")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MAX_STDOUT = 65536
 MIN_FULL_DURATION = 60
@@ -144,20 +146,29 @@ class FullMusicService:
         self._catalog_http = None
         self._work_slots = getattr(recognizer, "_work_slots", None) or asyncio.Semaphore(1)
 
-    def remember(self, match) -> bool:
+    def remember(self, match) -> str | None:
         key = _track_key(match)
         if (self._closed or not self.settings.music_full_enabled or key is None
                 or not isinstance(getattr(match, "title", None), str)
                 or not isinstance(getattr(match, "artist", None), str)):
-            return False
+            return None
+        # A recording key can span catalog editions. Keep old cards bound to
+        # their original metadata while keeping Telegram callback data short.
+        identity = [key, getattr(match, "apple_music_id", ""),
+                    getattr(match, "duration_seconds", None), match.title, match.artist]
+        try:
+            token = hashlib.sha256(json.dumps(identity, ensure_ascii=True, allow_nan=False,
+                                             separators=(",", ":")).encode()).hexdigest()[:24]
+        except (TypeError, ValueError):
+            return None
         self._prune(self._metadata)
-        self._metadata[key] = (monotonic() + max(300, self.settings.music_full_cache_ttl_seconds), match)
-        self._metadata.move_to_end(key)
+        self._metadata[token] = (monotonic() + max(300, self.settings.music_full_cache_ttl_seconds), match)
+        self._metadata.move_to_end(token)
         self._bound(self._metadata)
-        return True
+        return token
 
     def get_match(self, key):
-        if self._closed or not isinstance(key, str) or not KEY.fullmatch(key):
+        if self._closed or not isinstance(key, str) or not METADATA_TOKEN.fullmatch(key):
             return None
         self._prune(self._metadata)
         record = self._metadata.get(key)
