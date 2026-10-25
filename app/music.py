@@ -5,7 +5,8 @@ credentials stay inside aiogram; downloads and extracted clips are temporary.
 """
 
 import asyncio
-import os
+import json
+import sys
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -287,19 +288,16 @@ class MusicService:
             raise MusicRecognitionError("Videodan ovozni ajratib bo‘lmadi.") from None
 
     async def _recognize_file(self, segment):
-        if self._shazam is None:
-            for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-                os.environ[variable] = "1"
-            # Import lazily: disabled recognition and ordinary media delivery
-            # do not load NumPy/Rust/audio dependencies.
-            from shazamio import Shazam
-
-            self._http = httpx.AsyncClient(
-                timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
-                limits=httpx.Limits(max_connections=self.settings.music_concurrency, max_keepalive_connections=2),
-            )
-            self._shazam = Shazam(http_client=_ShazamHTTPClient(self._http), segment_duration_seconds=SEGMENT_SECONDS)
-        return _parse_match(await self._shazam.recognize(str(segment)))
+        # Import the generic bounded process runner lazily to keep module
+        # initialization acyclic. NumPy/Rust never load in the bot process.
+        from .full_music import _run_process
+        code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", segment)
+        if code != 0:
+            raise MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti.")
+        try:
+            return _parse_match(json.loads(output))
+        except (ValueError, TypeError):
+            raise MusicRecognitionError("Qo‘shiq aniqlash xizmati kutilmagan javob qaytardi.") from None
 
     async def close(self):
         self._closed = True

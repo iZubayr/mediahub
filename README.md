@@ -42,6 +42,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   mavjud bo‘lmasa, tushunarli xato qaytariladi. Audio fayllar RAM’da
   yig‘ilmaydi, vaqtinchalik diskka oqim bilan yoziladi. FFmpeg va native
   hisoblash bitta thread ishlatadi; jarayonlar muddat tugaganda bekor qilinadi.
+  Shazam/NumPy qisqa alohida jarayonda ishlaydi va ish tugashi bilan uning
+  xotirasi qaytariladi; bot jarayonida native audio kutubxonasi saqlanmaydi.
   Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa yoki bot RSS’i 248 MiB’dan
   oshsa, yangi og‘ir ish boshlanmaydi. Platforma xotira metrikalarini yashirsa,
   bitta slot, hajm/muddat va JS jarayonini o‘chirish chegaralari saqlanadi.
