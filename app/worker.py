@@ -425,7 +425,7 @@ async def _send_audio_with_cover(
                     for attempt in range(settings.retry_attempts + 1):
                         try:
                             sent = await bot.send_audio(
-                                chat_id=job.chat_id, audio=FSInputFile(target, filename="@hubm_bot.mp3"), caption=caption,
+                                chat_id=job.chat_id, audio=FSInputFile(target, filename=f"@hubm_bot{target.suffix}"), caption=caption,
                                 request_timeout=settings.upload_timeout_seconds,
                                 thumbnail=audio_thumbnail(cover),
                             )
@@ -545,7 +545,7 @@ async def process_job(
             audio_cover = await cover_task if cover_task is not None else None
             if job.audio_only:
                 digest = hashlib.sha256(audio_cover or b"").hexdigest()
-                cache_options["variant"] = f"audio:mp3-192k-v1:{digest}"
+                cache_options["variant"] = f"audio:m4a-copy-mp3-v2:{digest}"
             cached = await _cache_call(load_cached_media(
                 pool,
                 job.source_url,

@@ -23,7 +23,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   va 10 ta kutayotgan foydalanuvchi. Bir foydalanuvchining takroriy bosishi
   yangi ish yaratmaydi. Navbat to‘lsa, tushunarli xabar qaytariladi.
   Foydalanuvchiga qidirish uchun daqiqasiga 3 urinish,
-  topilgan natija uchun 24 soatlik, ko‘pi bilan 128 elementli process keshi.
+  topilgan natija uchun 24 soatlik doimiy kesh va RAM’da ko‘pi bilan 128 element.
   `MUSIC_ENABLED=false` funksiyani o‘chiradi; qolgan `MUSIC_*` sozlamalari
   `.env.example`da. `/admin` → «Rate limit sozlamalari» orqali qidirish
   limiti (1–10), audio yuklash limiti (1–30), parallel foydalanuvchilar
@@ -35,8 +35,11 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   kamaytirilsa, bajarilayotgan ishlar bekor qilinmaydi. Xotira tekshiruvi saqlanadi;
   256 MiB hostingda og‘ir audio ishlari sonini 1 qoldirish tavsiya qilinadi.
   Admin belgilagan qiymat bazada saqlanadi; sozlanmagan bo‘lsa
-  `MUSIC_REQUESTS_PER_MINUTE` ishlatiladi. Natija keshi va urinishlar hisobi
-  bot restartida yangilanadi.
+  `MUSIC_REQUESTS_PER_MINUTE` ishlatiladi. Topilgan qo‘shiq natijasi Postgres’da
+  saqlanadi; urinishlar hisobi restartda yangilanadi. Katta Telegram videosida
+  avval ko‘pi bilan 4 MiB boshlang‘ich qismdan to‘liq 12 soniyalik namuna olinadi.
+  Fast-start bo‘lmagan MP4 yoki qisqa namuna uchun to‘liq yuklash yo‘li qoladi;
+  dastlabki o‘qish/ajratishga ko‘pi bilan 8 soniya beriladi.
   20 MB’dan katta yoki Telegram’dan olinmagan video uchun faqat bitta
   videoli Reel/TV manbasidan qayta olishga uriniladi. Carousel yoki `/p/`
   postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
@@ -86,10 +89,16 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   `MUSIC_FULL_ENABLED=false` bevosita qo‘shiq yuklashni o‘chiradi. YouTube server
   IP’ni cheklashi yoki faylni hudud bo‘yicha yopishi mumkin; bunday holatda
   bot tekshirilmagan manbaga o‘tmaydi. Hostingning trafik/CPU limitlari saqlanadi.
-  Natija metadatasi va tasdiqlangan Telegram audio `file_id` keshi restartgacha
-  saqlanadi. `file_id` bot va qo‘shiq ID’si bo‘yicha alohida keshlanadi;
+  Tasdiqlangan Telegram audio `file_id`, YouTube ID, hajm va davomiylik Postgres’da
+  TTL tugaguncha saqlanadi; restart qayta qidirish/yuklashni majburlamaydi.
+  `file_id` bot, recording ID, katalog nashri va ma’lum davomiylikka bog‘langan;
+  har bir xabar o‘z caption/manba havolasini oladi. Tayyor kesh band audio
+  navbatini kutmaydi. Yaroqsiz ID o‘chiriladi; noaniq upload xatosida qayta
+  yuklash avtomatik boshlanmaydi;
 - **`🎧 Video audiosi`** — har bir ovozli post/Reel videosi ostidagi tugma
-  aynan shu video ovozini MP3 qiladi. Alohida audio rejimi va Stop kerak emas;
+  aynan shu video ovozini ajratadi: mos kodek M4A’ga qayta kodlanmasdan olinadi,
+  audio paketlari shu jarayonda dekodlanib tekshiriladi; boshqalari MP3 192k’ga
+  o‘tadi. Alohida audio rejimi va Stop kerak emas;
   audio rasmi bot avatarining kichik JPEG nusxasi, nomi haqiqiy
   `@bot_username` bo‘ladi, takroriy ijrochi maydoni berilmaydi. Qo‘shiq uchun
   `Qo‘shiq - Ijrochi.m4a` nomi ishlatiladi, fayl va Telegram ijrochi metadatasiga
@@ -224,10 +233,31 @@ Video audiosi uchun standartda `imageio-ffmpeg` wheel bilan keladigan kichikroq
 FFmpeg ishlatiladi; serverdagi tizim FFmpeg’i tanlanmaydi. Serverda alohida
 `apt install` kerak emas. Boshqa FFmpeg’ni ataylab ishlatish kerak bo‘lsa,
 `FFMPEG_BINARY=/to‘liq/yo‘l/ffmpeg` beriladi. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
-ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
+ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va tayyor audio o‘chiriladi.
 Qo‘shiqni topish, to‘liq M4A va videodan audio ajratish bitta umumiy slotdan
 foydalanadi; oddiy video oqimlari bu slotni kutmaydi. Yuborilgan audio Telegram
 `file_id` orqali qayta ishlatiladi; vaqtinchalik manba va tayyor audio o‘chiriladi.
+Bir xil video audiosi uchun parallel so‘rovlar bitta tayyorlashni bo‘lishadi;
+har bir chatga alohida caption bilan yuboriladi. Oxirgi kutuvchi bekor qilinsa,
+tayyorlash ham to‘xtatiladi. Kesh jadvali `mediahub_audio_result_cache` startup’da
+avtomatik yaratiladi; yangi paket, API kaliti yoki alohida server kerak emas.
+Jadvalda media baytlari yo‘q. `MUSIC_CACHE_TTL_SECONDS` tanish natijasiga,
+`MUSIC_FULL_CACHE_TTL_SECONDS` tayyor audio nusxalariga tegishli; `0` o‘chiradi.
+Kesh so‘rovi 0.5 soniyada cheklanadi; baza vaqtincha ishlamasa odatiy yo‘l qoladi.
+Eskirgan yozuvlar indeks orqali, har yangi yozishda ko‘pi bilan 64 tadan tozalanadi.
+
+Bosqich vaqtlarini `audio_stage kind=... stage=... elapsed_ms=...` loglari
+ko‘rsatadi: navbat, namuna/manba olish, YouTube qidirish/yuklash, audio ajratish,
+tekshiruv va Telegram upload. Loglarga URL, token, fayl ID yoki qidiruv matni yozilmaydi.
+Mahalliy, akkauntsiz audio tayyorlash taqqoslashini takrorlash:
+
+```powershell
+python scripts/benchmark_audio.py --duration 120 --rounds 3 --output artifacts/audio-speed.json
+```
+
+Bu benchmark yaratilgan faylda MP3 va M4A tayyorlashni o‘lchaydi; YouTube,
+Shazam, Telegram tarmog‘i yoki production tezligini o‘lchamaydi. AAC paketlari
+o‘zgarmaganligi va natijaning dekodlanishi ham tekshiriladi.
 Task xatosi qolgan yuklashlarni to‘xtatmaydi. Kutilmagan texnik xatolar yagona `ADMIN_IDS`
 hisobiga yoki `ERROR_NOTIFY_CHAT_ID` bilan belgilangan bitta oluvchiga
 yuboriladi. Takroriy ogohlantirishlar cheklanadi, token va manba URL yuborilmaydi.

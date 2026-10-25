@@ -8,6 +8,8 @@ def check_runtime(settings: Settings) -> bool:
     print("Delivery: stream (Instagram -> Telegram)")
     print("Ordinary media: disk cache disabled; transcoding disabled; system FFmpeg/ffprobe not required")
     print("Video audio: per-post button; no persistent audio mode; bounded temporary files removed after delivery")
+    print("Audio optimization: compatible M4A packet copy, MP3 fallback; verified results/file_ids persist in PostgreSQL")
+    print("Recognition: bounded prefix sample for large fast-start videos; complete-download fallback")
     print(f"Relay chunk: {STREAM_CHUNK_SIZE // 1024} KiB (not the total process RAM)")
     print(f"Media slots: {settings.worker_concurrency}; immediate execution, overflow queued; no idle queue polling")
     print(f"Shared heavy-audio slots: {settings.audio_concurrency}; accepted requests wait within bounded deadlines")

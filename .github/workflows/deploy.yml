@@ -45,7 +45,8 @@ jobs:
 
   deploy:
     needs: test
-    if: github.ref == 'refs/heads/main'
+    # API deployments still run all CI tests; avoid a second SSH deployment.
+    if: github.ref == 'refs/heads/main' && !contains(github.event.head_commit.message, '[api deploy]')
     runs-on: ubuntu-latest
     steps:
       - name: Deploy over SSH

@@ -30,13 +30,15 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
     async def download(bot, url, index, metadata, target):
         target.write_bytes(b"source")
 
-    async def extract(source, target, settings):
+    async def extract(source, directory, settings):
         assert slots.locked()
+        target = directory / "audio.mp3"
         target.write_bytes(b"prepared MP3")
+        return target
 
     service._reader._download_source = AsyncMock(side_effect=download)
     prepare = AsyncMock(side_effect=extract)
-    monkeypatch.setattr(post_audio, "extract_audio", prepare)
+    monkeypatch.setattr(post_audio, "prepare_audio_file", prepare)
     cover = AsyncMock(return_value=b"\xff\xd8small-bot-avatar")
     monkeypatch.setattr(post_audio, "bot_audio_cover", cover)
     sender = SimpleNamespace(id=999, me=AsyncMock(return_value=SimpleNamespace(username="current_media_bot")),
@@ -94,11 +96,13 @@ async def test_optional_bot_identity_or_avatar_failure_does_not_block_audio(tmp_
     async def download(bot, url, index, metadata, target):
         target.write_bytes(b"source")
 
-    async def extract(source, target, settings):
+    async def extract(source, directory, settings):
+        target = directory / "audio.mp3"
         target.write_bytes(b"prepared MP3")
+        return target
 
     service._reader._download_source = AsyncMock(side_effect=download)
-    monkeypatch.setattr(post_audio, "extract_audio", extract)
+    monkeypatch.setattr(post_audio, "prepare_audio_file", extract)
     monkeypatch.setattr(post_audio, "bot_audio_cover", AsyncMock(side_effect=RuntimeError("avatar unavailable")))
     sender = SimpleNamespace(id=999, me=AsyncMock(side_effect=RuntimeError("Telegram unavailable")),
         send_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="confirmed"))))
@@ -250,6 +254,34 @@ async def test_one_post_audio_queues_another_users_heavy_audio_job(dispatcher):
         await feed(dispatch, sender, user_id=888, card=message(888), update_id=2)
         assert service.send.await_count == 1
         assert len(dispatch["music_tasks"]) == 2
+    finally:
+        release.set()
+        await finish(dispatch)
+
+
+@pytest.mark.asyncio
+async def test_cached_audio_bypasses_another_users_heavy_audio_job(dispatcher):
+    dispatch, sender, service = dispatcher
+    started, release = asyncio.Event(), asyncio.Event()
+    service.is_cached = AsyncMock(side_effect=lambda bot, video: release.is_set())
+
+    async def send(bot, source, index, video, chat_id, *args, **kwargs):
+        if chat_id == 777:
+            started.set()
+            await release.wait()
+
+    service.send.side_effect = send
+    await feed(dispatch, sender)
+    await started.wait()
+    service.is_cached = AsyncMock(return_value=True)
+    try:
+        await feed(dispatch, sender, user_id=888, card=message(888), update_id=2)
+        for _ in range(20):
+            await asyncio.sleep(0)
+            if service.send.await_count == 2:
+                break
+        assert service.send.await_count == 2
+        assert not release.is_set()
     finally:
         release.set()
         await finish(dispatch)

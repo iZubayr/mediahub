@@ -185,7 +185,7 @@ async def test_story_audio_cache_preserves_visibility_and_audio_variant(delivery
     await worker.process_job(*delivery)
     options = worker.load_cached_media.await_args.kwargs
     assert options["story_scope"] == worker._story_cache_options(settings)["story_scope"]
-    assert options["variant"].startswith("audio:mp3-192k-v1:")
+    assert options["variant"].startswith("audio:m4a-copy-mp3-v2:")
     downloader.resolve.assert_not_awaited()
 
 

@@ -334,6 +334,28 @@ async def test_postgres_webhook_recovery_wakes_workers_and_keeps_other_bots_inta
 
 
 @pytest.mark.asyncio
+async def test_postgres_audio_result_cache_migration_roundtrip_expiry_and_upsert(admission_db):
+    from app.audio_cache import AudioResultCache
+    pool = admission_db.pool
+    cache = AudioResultCache(pool, "full:fixture:v1")
+    scope = (123, "recording", "edition", 180)
+    async with pool.acquire() as conn:
+        await conn.execute(SCHEMA)
+        await conn.execute(SCHEMA)
+    await cache.store(scope, {"file_id": "confirmed"}, 60)
+    payload, ttl = await AudioResultCache(pool, "full:fixture:v1").load(scope, 60)
+    assert payload == {"file_id": "confirmed"} and 0 < ttl <= 60
+    assert await cache.load((456, "recording", "edition", 180), 60) is None
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE mediahub_audio_result_cache SET expires_at=now()-interval '1 second'")
+    assert await cache.load(scope, 60) is None
+    await cache.store(scope, {"file_id": "replacement"}, 60)
+    assert (await cache.load(scope, 60))[0] == {"file_id": "replacement"}
+    await cache.invalidate(scope)
+    assert await cache.load(scope, 60) is None
+
+
+@pytest.mark.asyncio
 async def test_postgres_audio_cache_migration_preserves_old_video_and_accepts_audio(admission_db):
     from app.media_cache import CachedTelegramMedia, load_cached_media, store_cached_media
     url = "https://instagram.com/p/fixture/"

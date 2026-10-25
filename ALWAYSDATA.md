@@ -56,7 +56,11 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   256 MiB hosting uchun og‘ir audio slotini 1 qoldiring; Telegram’ga yuklash
   bu slotni band qilmaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
-  Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
+  Qidirish vazifasi process ichida, tasdiqlangan natija va audio `file_id` keshi
+  esa TTL davomida Postgres’da saqlanadi. Restartda uzilgan ish uchun tugmani
+  qayta bosing; tugagan ish natijasi qayta ishlatiladi. Startup yangi
+  `mediahub_audio_result_cache` jadvalini avtomatik yaratadi; alohida migratsiya
+  buyrug‘i yoki servis kerak emas. RAM keshi tez yo‘l bo‘lib qoladi.
   Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik
   o‘rnatiladi; serverdagi Python versiyasini almashtirish talab qilinmaydi.
 - `MUSIC_FULL_ENABLED=true`: `Find music` aniqlangan qo‘shiq M4A’sini darhol
@@ -119,6 +123,11 @@ yoki `ALWAYSDATA_API_TOKEN`, `ALWAYSDATA_ACCOUNT`, `ALWAYSDATA_SITE_ID`
 repository secrets orqali olinadi. Bo‘sh optional secrets fayldagi
 qiymatlarni bekor qilmaydi. Script aniq webhook Site ekanini tekshiradi,
 API orqali restart qiladi va yangi revision bilan health tekshiruvini kutadi.
+
+AlwaysData API orqali alohida deploy qilinadigan commit xabarida `[api deploy]`
+belgisi ishlatiladi. GitHub’dagi to‘liq testlar, jumladan ajratilgan PostgreSQL
+tekshiruvlari bajariladi; avtomatik SSH deploy takroran ishga tushmaydi.
+API deploy testlar muvaffaqiyatli tugagach aniq commit SHA bilan bajariladi.
 
 ## 4. Tekshirish va xarajatlar
 

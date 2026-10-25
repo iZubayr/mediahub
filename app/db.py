@@ -225,6 +225,17 @@ BEGIN
 END;
 $audio_cache$;
 
+-- Audio preparation results survive restarts. Only short metadata and
+-- Telegram file_ids are stored, scoped by a hashed version/bot/recording key.
+CREATE TABLE IF NOT EXISTS mediahub_audio_result_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload JSONB NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mediahub_audio_result_cache_expires
+    ON mediahub_audio_result_cache (expires_at);
+
 CREATE TABLE IF NOT EXISTS mediahub_active_jobs (
     user_id BIGINT NOT NULL,
     job_id UUID NOT NULL,

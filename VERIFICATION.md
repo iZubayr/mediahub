@@ -820,3 +820,42 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   saqlangan, status uchun alohida SQL so‘rovi qo‘shilmadi.
 - Yakuniy lokal suite: **842 passed, 39 skipped, 10 warnings**, 163.59 s.
   PostgreSQL va Linux tekshiruvlari uchun CI natijasi alohida olinadi.
+
+## Audio tezligi va restartdan keyingi kesh (2026-10-25)
+
+- Qo‘shiqni tanish natijasi, tekshirilgan YouTube audiosi va video audiosi
+  `mediahub_audio_result_cache` jadvalida TTL bilan saqlanadi. Media baytlari
+  saqlanmaydi. Kalitlar versiya, bot va yozuv/video identifikatoriga bog‘langan;
+  qo‘shiqning katalog nashri va ma’lum davomiyligi ham ajratiladi.
+- Yaroqli audio kesh band tayyorlash navbatini kutmaydi. Bir xil video audiosi
+  uchun parallel so‘rovlar bitta tayyorlash va birinchi uploadni bo‘lishadi,
+  so‘ng har bir chat o‘z caption/reply bilan tasdiqlangan `file_id`ni oladi.
+  Bekor qilingan oxirgi kutuvchi vaqtinchalik fayl/jarayonni tozalaydi.
+- Katta Telegram videosida cheklangan prefix’dan to‘liq 12 soniyalik namuna
+  olinadi. Mos kelmasa, eski to‘liq yuklash yo‘li qoladi. Response generatori
+  normal tugashda ham, bekor qilishda ham yopilishi test bilan tekshirildi.
+- M4A’ga mos audio paketlari nusxalanadi; shu FFmpeg jarayonidagi null decode
+  buzilgan paketlarni aniqlaydi. Boshqa kodeklar MP3 192k yo‘liga o‘tadi.
+  Buzilgan AAC, hajm limiti, cancellation va asl metadata tozalanishi tekshirildi.
+- Kesh query 0.5 s bilan chegaralangan; vaqtinchalik nosozlikda 5 s tanaffus
+  va oddiy tayyorlash yo‘li ishlaydi. Expiry indeksi va cheklangan 64 qatorli
+  tozalash bor. Bosqich loglarida credential/source URL yoki query matni yo‘q.
+- Yangi holatlar avval muvaffaqiyatsiz test bilan qaytarildi, keyin tuzatildi:
+  restartdan keyingi audio/tanish natijasi, single-flight va buzilgan AAC.
+- Yakuniy mahalliy suite: **1152 passed, 40 skipped, 9 warnings**, 114.13 s.
+  `compileall`, `pip check`, `app.check_runtime`, `git diff --check` o‘tdi.
+- Haqiqiy dastur SQL’i bilan bir sessiyali, vaqtinchalik PGlite’da **13 ta
+  tekshiruv** o‘tdi: idempotent migratsiya, JSON payload, TTL, namespace/bot
+  kaliti, eskirgan qatorni yangilash, bounded pruning va invalidation.
+  Native PostgreSQL testlari uchun loopback `TEST_DATABASE_URL` berilmagan;
+  Docker daemon mavjud emas. PGlite natijasi ko‘p sessiyali PostgreSQL sinovi emas.
+- `python scripts/benchmark_audio.py --duration 120 --rounds 3` bilan faqat
+  mahalliy audio tayyorlash o‘lchandi: MP3 median **0.692 s**, M4A copy + audio
+  tekshiruvi **0.162 s**, **4.28x**. AAC paketlarining SHA-256 natijasi teng,
+  chiqish dekodlanadi. Bu YouTube/Shazam/Telegram yoki production latency emas.
+  Hisobot: `artifacts/audio-optimization-20261025/benchmark.json`;
+  SQL natijasi: `artifacts/audio-optimization-20261025/sql-result.json`.
+- Push/deploy, server restart, jonli provider va telefon tekshiruvi bajarilmadi.
+  O‘zgarishlar mahalliy ishchi katalogda tayyor; yangi jadval keyingi startup’da
+  mavjud schema migratsiyasi orqali avtomatik yaratiladi. Yangi paket yoki
+  pullik servis qo‘shilmadi, mavjud `.env` fayllari o‘zgartirilmadi.

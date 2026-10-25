@@ -80,7 +80,7 @@ async def test_audio_cache_hit_avoids_instagram_download_and_encoding(monkeypatc
     await worker.process_job(bot, MagicMock(), queue, MagicMock(), downloader, Settings(), request)
     bot.send_audio.assert_awaited_once()
     assert bot.send_audio.await_args.kwargs["audio"] == "saved-mp3"
-    assert read.await_args.kwargs["variant"].startswith("audio:mp3-192k-v1:")
+    assert read.await_args.kwargs["variant"].startswith("audio:m4a-copy-mp3-v2:")
     prepare.assert_not_awaited()
     downloader.resolve.assert_not_awaited()
 

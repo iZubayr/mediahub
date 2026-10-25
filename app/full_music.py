@@ -21,6 +21,8 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, ReplyParameters
 
 from .audio import audio_ffmpeg_binary
+from .audio_cache import AudioResultCache
+from .audio_timing import audio_slot, audio_stage
 from .audio_cover import audio_thumbnail, bot_audio_cover
 from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
 from .errors import InvalidInstagramUrl, MediaHubError
@@ -64,6 +66,7 @@ class _CachedAudio:
     duration: float
     video_id: str
     expires_at: float
+    size: int = 0
 
 
 def _track_key(match):
@@ -155,7 +158,7 @@ async def _run_process(*args, stdout_limit=MAX_STDOUT):
 
 
 class FullMusicService:
-    def __init__(self, settings, recognizer):
+    def __init__(self, settings, recognizer, pool=None):
         self.settings = settings
         self.recognizer = recognizer
         self._metadata = OrderedDict()
@@ -166,6 +169,39 @@ class FullMusicService:
         self.concurrency = settings.music_full_concurrency
         self.queue_size = getattr(settings, "music_queue_size", 0)
         self._preparation_slots = AudioSlots(self.concurrency)
+        self._persistent = AudioResultCache(pool, "full:verified-m4a:v1")
+
+    @staticmethod
+    def _scope(bot, match):
+        return (bot.id, _track_key(match), getattr(match, "apple_music_id", ""),
+                getattr(match, "duration_seconds", None))
+
+    async def _cached(self, scope):
+        self._prune(self._files)
+        record = self._files.get(scope)
+        if record is not None:
+            self._files.move_to_end(scope)
+            return record
+        saved = await self._persistent.load(scope, self.settings.music_full_cache_ttl_seconds)
+        if saved is None:
+            return None
+        value, ttl = saved
+        duration, size = value.get("duration"), value.get("size")
+        if (not isinstance(value.get("file_id"), str) or not value["file_id"]
+                or not isinstance(value.get("video_id"), str) or not VIDEO_ID.fullmatch(value["video_id"])
+                or not _duration(duration) or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
+                or (scope[3] is not None and not _full_duration_matches(duration, scope[3]))
+                or type(size) is not int or not 0 < size <= self.settings.music_full_max_size_mb * 1024 * 1024):
+            return None
+        record = _CachedAudio(value["file_id"], duration, value["video_id"], monotonic() + ttl, size)
+        self._files[scope] = record
+        self._bound(self._files)
+        logger.info("audio_cache_hit kind=full source=database")
+        return record
+
+    async def is_cached(self, bot, match):
+        return (not self._closed and self.settings.music_full_enabled and _track_key(match) is not None
+                and await self._cached(self._scope(bot, match)) is not None)
 
     def remember(self, match) -> str | None:
         key = _track_key(match)
@@ -218,17 +254,16 @@ class FullMusicService:
                 raise FullMusicError("Qo‘shiq qidirilgan Instagram havolasi noto‘g‘ri.") from None
         if not self.remember(match):
             raise FullMusicError("Bu qo‘shiqni to‘liq yuklash hozir mavjud emas.")
-        key = _track_key(match)
         # One Shazam recording may point at a different catalog edition.
         # A previous edition's file must not bypass the new duration check.
-        scope = (bot.id, key, getattr(match, "apple_music_id", ""), getattr(match, "duration_seconds", None))
-        self._prune(self._files)
-        cached = self._files.get(scope)
+        scope = self._scope(bot, match)
+        cached = await self._cached(scope)
         if cached is not None:
             self._files.move_to_end(scope)
             if await self._send_cached(bot, match, chat_id, reply_to_message_id, cached, source_url=source_url):
                 return
             self._files.pop(scope, None)
+            await self._persistent.invalidate(scope)
         task = self._inflight.get(scope)
         if task is not None:
             cached = await asyncio.shield(task)
@@ -236,6 +271,7 @@ class FullMusicService:
                 bot, match, chat_id, reply_to_message_id, cached, source_url=source_url,
             ):
                 self._files.pop(scope, None)
+                await self._persistent.invalidate(scope)
                 raise FullMusicError("Tayyor audio nusxasini olib bo‘lmadi. Tugmani qayta bosing.")
             return
         if len(self._inflight) >= self.concurrency + self.queue_size:
@@ -275,9 +311,10 @@ class FullMusicService:
         try:
             async with asyncio.timeout(self.settings.music_full_timeout_seconds):
                 username = await _bot_username(bot)
-                await bot.send_audio(audio=cached.file_id,
-                    **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id, username,
-                                         source_url=source_url))
+                with audio_stage("full", "cached_upload"):
+                    await bot.send_audio(audio=cached.file_id,
+                        **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id, username,
+                                             source_url=source_url))
             return True
         except TelegramBadRequest as error:
             text = error.message.casefold()
@@ -300,7 +337,7 @@ class FullMusicService:
                 with TemporaryDirectory(prefix="full-music-", dir=root) as temporary:
                     username = await _bot_username(bot)
                     async with self._preparation_slots:
-                        async with self._work_slots:
+                        async with audio_slot(self._work_slots, "full"):
                             if not audio_memory_available(audio_reserve_mb(self._work_slots, SOURCE_RESERVE_MB)):
                                 logger.warning("audio_admission_rejected kind=full_music reason=memory")
                                 raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
@@ -312,21 +349,25 @@ class FullMusicService:
                     upload_started = True
                     label = f"{match.title[:240]} - {match.artist[:200]}"
                     filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", label).strip(" .")[:180] or "music"
-                    message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.m4a"),
-                        thumbnail=audio_thumbnail(cover),
-                        **self._send_options(match, chat_id, reply_id, duration, video_id, username, source_url=source_url))
+                    with audio_stage("full", "upload"):
+                        message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.m4a"),
+                            thumbnail=audio_thumbnail(cover),
+                            **self._send_options(match, chat_id, reply_id, duration, video_id, username, source_url=source_url))
                     file_id = getattr(getattr(message, "audio", None), "file_id", None)
                     if not isinstance(file_id, str) or not file_id:
                         # The first send succeeded. Missing cache metadata is
                         # not permission to replay an already-sent message.
                         return None
                     record = _CachedAudio(file_id, duration, video_id,
-                        monotonic() + self.settings.music_full_cache_ttl_seconds)
+                        monotonic() + self.settings.music_full_cache_ttl_seconds, audio.stat().st_size)
                     if self.settings.music_full_cache_ttl_seconds > 0:
                         self._prune(self._files)
                         self._files[scope] = record
                         self._bound(self._files)
-                    return record
+            # Cache I/O cannot turn a confirmed upload into a delivery timeout.
+            await self._persistent.store(scope, {"file_id": record.file_id, "duration": record.duration,
+                "video_id": record.video_id, "size": record.size}, self.settings.music_full_cache_ttl_seconds)
+            return record
         except FullMusicError:
             raise
         except MediaHubError as error:
@@ -355,10 +396,11 @@ class FullMusicService:
         try:
             async with asyncio.timeout(min(self.settings.music_full_timeout_seconds,
                                            30 if args[0] == "search" else self.settings.music_full_timeout_seconds)):
-                code, output = await _run_process(
-                    sys.executable, "-I", "-S", Path(__file__).with_name("full_music_source.py"),
-                    "--package", package, *args,
-                )
+                with audio_stage("full", f"youtube_{args[0]}"):
+                    code, output = await _run_process(
+                        sys.executable, "-I", "-S", Path(__file__).with_name("full_music_source.py"),
+                        "--package", package, *args,
+                    )
         except TimeoutError:
             logger.warning("music_source_child_failed reason=timeout")
             raise FullMusicError("Musiqa manbasidan javob olish vaqti tugadi.") from None
@@ -446,10 +488,13 @@ class FullMusicService:
                 metadata = {"title": f"{match.title[:240]} - {match.artist[:200]}"}
                 if username:
                     metadata["performer"] = username
-                decoded_duration = await self._convert_audio(source, target, float(duration), **metadata)
+                with audio_stage("full", "remux_and_validate"):
+                    decoded_duration = await self._convert_audio(source, target, float(duration), **metadata)
                 if expected_duration is not None and not _full_duration_matches(decoded_duration, expected_duration):
                     continue
-                if await self._verify_identity(target, match, decoded_duration, directory, index):
+                with audio_stage("full", "fingerprints"):
+                    verified = await self._verify_identity(target, match, decoded_duration, directory, index)
+                if verified:
                     accepted = True
                     return target, decoded_duration, candidate.video_id
             except (FullMusicBusy, FullMusicUnavailable):

@@ -100,7 +100,7 @@ async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, mo
     await worker.process_job(bot, pool, queue, MagicMock(), downloader, settings, request)
 
     cached.assert_awaited_once()
-    assert cached.await_args.kwargs["variant"].startswith("audio:mp3-192k-v1:")
+    assert cached.await_args.kwargs["variant"].startswith("audio:m4a-copy-mp3-v2:")
     store.assert_not_awaited()
     bot.send_audio.assert_awaited_once()
     assert isinstance(bot.send_audio.await_args.kwargs["audio"], FSInputFile)
@@ -134,7 +134,7 @@ async def test_confirmed_single_audio_is_cached_and_rejected_id_is_replaced(deli
     await worker.process_job(bot, MagicMock(), queue, MagicMock(), downloader, settings, request)
     assert store.await_args.args[2] == CachedTelegramMedia("confirmed-new-mp3", "audio")
     variant = store.await_args.kwargs["variant"]
-    assert variant.startswith("audio:mp3-192k-v1:")
+    assert variant.startswith("audio:m4a-copy-mp3-v2:")
     assert invalidate.await_count == int(rejected_cache)
     if rejected_cache:
         assert invalidate.await_args.kwargs["variant"] == variant

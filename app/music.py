@@ -9,7 +9,8 @@ import json
 import logging
 import sys
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+import math
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -21,6 +22,8 @@ import aiofiles
 import httpx
 
 from .audio import audio_ffmpeg_binary
+from .audio_cache import AudioResultCache
+from .audio_timing import audio_slot, audio_stage
 from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
 from .errors import MediaHubError
 from .media_transport import media_client, transport_for
@@ -125,7 +128,7 @@ def _parse_match(result) -> MusicMatch | None:
 
 
 class MusicService:
-    def __init__(self, settings, downloader=None):
+    def __init__(self, settings, downloader=None, pool=None):
         self.settings = settings
         self.downloader = downloader
         self._cache = OrderedDict()
@@ -136,6 +139,44 @@ class MusicService:
         transport = transport_for(downloader)
         self._work_slots = transport.audio_slots if transport is not None else AudioSlots(getattr(settings, "audio_concurrency", 1))
         self.concurrency = settings.music_concurrency
+        self._persistent = AudioResultCache(pool, "recognition:v1")
+
+    async def cached_match(self, bot, video):
+        """Return only positive results; callers may bypass the heavy queue."""
+        key = getattr(video, "file_unique_id", None) or getattr(video, "file_id", None)
+        if not isinstance(key, str) or not key or self._closed or not self.settings.music_enabled:
+            return None
+        cached = self._cache.get(key)
+        if cached is not None and cached[0] > monotonic():
+            return cached[1]
+        saved = await self._persistent.load((getattr(bot, "id", None), key), self.settings.music_cache_ttl_seconds)
+        if saved is None:
+            return None
+        payload, ttl = saved
+        value = payload.get("match")
+        if not isinstance(value, dict):
+            return None
+        try:
+            match = MusicMatch(**value)
+            if (not isinstance(match.title, str) or not 0 < len(match.title) <= 300
+                    or not isinstance(match.artist, str) or not 0 < len(match.artist) <= 300
+                    or not isinstance(match.shazam_key, str) or not match.shazam_key.isascii()
+                    or not match.shazam_key.isdecimal() or not 0 < len(match.shazam_key) <= 30
+                    or not isinstance(match.apple_music_id, str) or len(match.apple_music_id) > 30
+                    or (match.apple_music_id and not match.apple_music_id.isdecimal())
+                    or (match.duration_seconds is not None and (type(match.duration_seconds) not in (int, float)
+                        or not math.isfinite(match.duration_seconds) or match.duration_seconds <= 0))):
+                return None
+            # Reconstruct the link instead of trusting a persisted provider URL.
+            match = MusicMatch(match.title, match.artist, f"https://www.shazam.com/track/{match.shazam_key}",
+                               match.shazam_key, match.apple_music_id, match.duration_seconds)
+        except (TypeError, ValueError):
+            return None
+        self._cache[key] = (monotonic() + ttl, match)
+        while len(self._cache) > self.settings.music_max_cache_entries:
+            self._cache.popitem(last=False)
+        logger.info("audio_cache_hit kind=recognition source=database")
+        return match
 
     async def recognize(self, bot, source_url: str | None, item_index: int, video) -> MusicMatch | None:
         if self._closed or not self.settings.music_enabled:
@@ -171,7 +212,10 @@ class MusicService:
     async def _run_and_cache(self, key, bot, source_url, item_index, video):
         try:
             async with asyncio.timeout(self.settings.music_timeout_seconds):
-                async with self._work_slots:
+                cached = await self.cached_match(bot, video)
+                if cached is not None:
+                    return cached
+                async with audio_slot(self._work_slots, "recognition"):
                     if not audio_memory_available(audio_reserve_mb(self._work_slots, 40)):
                         logger.warning("audio_admission_rejected kind=recognition reason=memory")
                         raise MusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
@@ -189,6 +233,8 @@ class MusicService:
                 self._cache[key] = (now + ttl, match)
                 while len(self._cache) > self.settings.music_max_cache_entries:
                     self._cache.popitem(last=False)
+            if match is not None:
+                await self._persistent.store((getattr(bot, "id", None), key), {"match": asdict(match)}, ttl)
             return match
         except MusicRecognitionError:
             raise
@@ -207,9 +253,22 @@ class MusicService:
         with TemporaryDirectory(prefix="music-", dir=root) as directory:
             directory = Path(directory)
             source = directory / "source.media"
-            await self._download_source(bot, source_url, item_index, video, source)
+            first_sample = directory / "prefix.wav"
+            checked_first = False
+            if await self._prepare_prefix_sample(bot, video, source, first_sample):
+                with audio_stage("recognition", "fingerprint"):
+                    match = await self._recognize_file(first_sample)
+                if match is not None:
+                    return match
+                checked_first = True
+            with audio_stage("recognition", "source_download"):
+                await self._download_source(bot, source_url, item_index, video, source)
             duration = getattr(video, "duration", None)
             offsets = [0, SEGMENT_SECONDS] if duration is None or duration >= 18 else [0]
+            if checked_first:
+                # The complete first 12 seconds were already checked. A
+                # negative match still gets the normal second-sample fallback.
+                offsets = [offset for offset in offsets if offset != 0]
             for offset in offsets:
                 segment = directory / f"segment-{offset}.wav"
                 extracted = await self._extract_segment(source, segment, offset)
@@ -217,10 +276,61 @@ class MusicService:
                     if offset == 0:
                         raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.")
                     break
-                match = await self._recognize_file(segment)
+                with audio_stage("recognition", "fingerprint"):
+                    match = await self._recognize_file(segment)
                 if match is not None:
                     return match
             return None
+
+    async def _prepare_prefix_sample(self, bot, video, source, target):
+        """Try the first 12s without receiving the rest of a large Telegram file.
+
+        Fast-start MP4s can be decoded from a bounded prefix. Tail-moov files,
+        incomplete samples and slow reads use the existing complete download.
+        Only local files reach FFmpeg; Telegram's credential URL stays in its
+        own session and the response generator is always closed explicitly.
+        """
+        size, duration = getattr(video, "file_size", None), getattr(video, "duration", None)
+        if (type(size) is not int or not 2 * 1024 * 1024 < size <= min(
+                TELEGRAM_DOWNLOAD_LIMIT, self.settings.max_media_size_bytes)
+                or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 24):
+            return False
+        limit = min(4 * 1024 * 1024, max(512 * 1024, int(size * 18 / duration) + 256 * 1024))
+        if limit >= size:
+            return False
+        received = 0
+        try:
+            async with asyncio.timeout(min(8, self.settings.music_timeout_seconds / 4)):
+                if bot.session.api.is_local:
+                    return False
+                file = await bot.get_file(video.file_id)
+                if not isinstance(file.file_path, str) or not file.file_path:
+                    return False
+                url = bot.session.api.file_url(bot.token, file.file_path)
+                stream = bot.session.stream_content(url, timeout=8, chunk_size=65536)
+                try:
+                    with audio_stage("recognition", "prefix_download"):
+                        async with aiofiles.open(source, "wb") as destination:
+                            async for chunk in stream:
+                                data = chunk[:limit - received]
+                                await destination.write(data)
+                                received += len(data)
+                                if received >= limit:
+                                    break
+                finally:
+                    await stream.aclose()
+                if not await self._extract_segment(source, target, 0):
+                    return False
+                with wave.open(str(target), "rb") as segment:
+                    if segment.getnframes() < SEGMENT_SECONDS * SAMPLE_RATE:
+                        return False
+                logger.info("audio_prefix_ready bytes=%s source_bytes=%s", received, size)
+                return True
+        except Exception as error:
+            logger.debug("audio_prefix_fallback error=%s", type(error).__name__)
+            return False
+        finally:
+            source.unlink(missing_ok=True)
 
     async def _download_source(self, bot, source_url, item_index, video, target):
         size = getattr(video, "file_size", None)

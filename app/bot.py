@@ -39,6 +39,7 @@ from .music import MusicService, MusicRecognitionError
 from .music_ui import MUSIC_CALLBACK_PREFIX, FULL_MUSIC_CALLBACK_PREFIX, POST_AUDIO_CALLBACK_PREFIX, music_source, post_audio_source
 from .full_music import FullMusicService, FullMusicError
 from .post_audio import PostAudioService, PostAudioError
+from .audio_timing import audio_stage
 from .queue import DownloadQueue
 from .runtime_settings import RATE_LIMIT_DEFS_BY_KEY, get_int
 from .texts import TEXT_DEFS_BY_KEY, get_text
@@ -115,9 +116,9 @@ def create_dispatcher(
     async def close_inline():
         await inline_service.close()
 
-    music_service = MusicService(settings, downloader)
-    full_music_service = FullMusicService(settings, music_service)
-    post_audio_service = PostAudioService(settings, music_service)
+    music_service = MusicService(settings, downloader, pool)
+    full_music_service = FullMusicService(settings, music_service, pool)
+    post_audio_service = PostAudioService(settings, music_service, pool)
     music_tasks: set[asyncio.Task] = set()
     music_users: set[int] = set()
     full_music_users: set[int] = set()
@@ -223,17 +224,39 @@ def create_dispatcher(
                 slots.set_limit(values[key])
         return values
 
-    async def run_music_job(work, bot, message, user_id):
+    async def cached_full(bot, match):
+        lookup = getattr(full_music_service, "is_cached", None)
+        return callable(lookup) and await lookup(bot, match) is True
+
+    async def cached_post(bot, video):
+        lookup = getattr(post_audio_service, "is_cached", None)
+        return callable(lookup) and await lookup(bot, video) is True
+
+    async def cached_music(bot, video):
+        lookup = getattr(music_service, "cached_match", None)
+        if not callable(lookup):
+            return False
+        match = await lookup(bot, video)
+        return match is not None and await cached_full(bot, match)
+
+    async def run_music_job(work, bot, message, user_id, cache_ready=None):
         """Bounded FIFO waiting; a user's second click cannot reserve twice."""
         queued = None
         acquired = False
         try:
+            # Warm only verified metadata/file IDs. Services still enforce
+            # their own bounded preparation slots if an ID expires/rejects.
+            if cache_ready is not None and await cache_ready():
+                logger.info("audio_queue_bypassed reason=verified_cache")
+                await work()
+                return
             if music_slots.locked():
                 queued = await bot.send_message(chat_id=message.chat.id,
                     text="⏳ Audio so‘rovi navbatga olindi. Navbat kelganda avtomatik bajariladi.",
                     reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10)
             async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds):
-                await music_slots.acquire()
+                with audio_stage("callback", "queue_wait"):
+                    await music_slots.acquire()
             acquired = True
             if queued is not None:
                 await delete_audio_progress(bot, queued)
@@ -305,7 +328,8 @@ def create_dispatcher(
             music_users.discard(user_id)
             return
         task = asyncio.create_task(run_music_job(
-            lambda: find_music(bot, message, source[0], source[1], user_id), bot, message, user_id))
+            lambda: find_music(bot, message, source[0], source[1], user_id), bot, message, user_id,
+            lambda: cached_music(bot, message.video)))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 
@@ -401,7 +425,8 @@ def create_dispatcher(
             full_music_users.discard(user_id)
             return
         task = asyncio.create_task(run_music_job(
-            lambda: send_full_music(bot, message, match, user_id), bot, message, user_id))
+            lambda: send_full_music(bot, message, match, user_id), bot, message, user_id,
+            lambda: cached_full(bot, match)))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 
@@ -452,7 +477,8 @@ def create_dispatcher(
             full_music_users.discard(user_id)
             return
         task = asyncio.create_task(run_music_job(
-            lambda: send_full_music(bot, message, None, user_id, source), bot, message, user_id))
+            lambda: send_full_music(bot, message, None, user_id, source), bot, message, user_id,
+            lambda: cached_post(bot, message.video)))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 
