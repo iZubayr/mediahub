@@ -1,4 +1,4 @@
-"""Bounded audio extraction for /audio jobs; ordinary media keeps streaming."""
+"""Bounded per-post audio extraction; ordinary media keeps streaming."""
 
 import asyncio
 import os
@@ -46,7 +46,7 @@ def audio_ffmpeg_binary(settings: Settings) -> str:
 async def extract_audio(source: Path, target: Path, settings: Settings) -> None:
     process = await asyncio.create_subprocess_exec(
         audio_ffmpeg_binary(settings), "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-y", "-protocol_whitelist", "file,pipe", "-i", str(source),
+        "-y", "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", str(source),
         "-map", "0:a:0", "-vn", "-sn", "-dn", "-map_metadata", "-1",
         "-threads", "1", "-c:a", "libmp3lame", "-b:a", "192k",
         "-fs", str(settings.max_media_size_bytes + 65536), str(target),

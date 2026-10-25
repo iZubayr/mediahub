@@ -29,7 +29,7 @@ from aiogram.types import (
 )
 
 from .admin import create_admin_router, is_admin
-from .audio_mode import delete_audio_messages, get_audio_session, save_audio_session, stop_audio_session
+from .audio_mode import delete_audio_messages, stop_audio_session
 from .config import Settings
 from .downloader import InstagramDownloader
 from .errors import AuthenticationRequired, InvalidInstagramUrl, QueueFull
@@ -39,7 +39,9 @@ from .force_sub import ForceSubscribeMiddleware
 from .limits import RateLimiter
 from .models import DownloadJob
 from .music import MusicService, MusicBusy, MusicRecognitionError
-from .music_ui import MUSIC_CALLBACK_PREFIX, music_source
+from .music_ui import MUSIC_CALLBACK_PREFIX, FULL_MUSIC_CALLBACK_PREFIX, POST_AUDIO_CALLBACK_PREFIX, music_source, post_audio_source
+from .full_music import FullMusicService, FullMusicError, FullMusicBusy
+from .post_audio import PostAudioService, PostAudioError, PostAudioBusy
 from .queue import DownloadQueue
 from .runtime_settings import get_int
 from .texts import TEXT_DEFS_BY_KEY, get_text
@@ -55,7 +57,6 @@ logger = logging.getLogger(__name__)
 USER_COMMANDS = [
     BotCommand(command="start", description="Botni boshlash"),
     BotCommand(command="help", description="Yordam"),
-    BotCommand(command="audio", description="Havolalardan faqat audio yuklash"),
 ]
 
 ADMIN_EXTRA_COMMANDS = [
@@ -118,12 +119,17 @@ def create_dispatcher(
         await inline_service.close()
 
     music_service = MusicService(settings, downloader)
+    full_music_service = FullMusicService(settings, music_service)
+    post_audio_service = PostAudioService(settings, music_service)
     music_tasks: set[asyncio.Task] = set()
     music_users: set[int] = set()
+    full_music_users: set[int] = set()
     music_limits: OrderedDict[int, deque[float]] = OrderedDict()
     music_closing = False
     dispatcher["music_service"] = music_service
     dispatcher["music_tasks"] = music_tasks
+    dispatcher["full_music_service"] = full_music_service
+    dispatcher["post_audio_service"] = post_audio_service
 
     @dispatcher.shutdown()
     async def close_music():
@@ -132,6 +138,8 @@ def create_dispatcher(
         for task in list(music_tasks):
             task.cancel()
         await asyncio.gather(*list(music_tasks), return_exceptions=True)
+        await full_music_service.close()
+        await post_audio_service.close()
         await music_service.close()
 
     queue = DownloadQueue(pool, settings)
@@ -165,11 +173,14 @@ def create_dispatcher(
                         text = "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin."
                     else:
                         text = f"🎵 <b>{escape(match.title[:240])}</b>\n👤 {escape(match.artist[:200])}"
+                        rows = []
+                        if settings.music_full_enabled and full_music_service.remember(match):
+                            rows.append([InlineKeyboardButton(text="⬇️ To‘liq audio",
+                                callback_data=f"{FULL_MUSIC_CALLBACK_PREFIX}{match.shazam_key}")])
                         parsed = urlparse(match.url or "")
                         if parsed.scheme == "https" and parsed.hostname in {"shazam.com", "www.shazam.com"} and not parsed.username and not parsed.password and parsed.port in {None, 443}:
-                            markup = InlineKeyboardMarkup(inline_keyboard=[[
-                                InlineKeyboardButton(text="🎧 Shazam’da ochish", url=match.url),
-                            ]])
+                            rows.append([InlineKeyboardButton(text="🎧 Shazam’da ochish", url=match.url)])
+                        markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
                 await bot.edit_message_text(
                     chat_id=message.chat.id, message_id=progress.message_id, text=text,
                     parse_mode="HTML", reply_markup=markup,
@@ -206,7 +217,7 @@ def create_dispatcher(
             await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
-        if user_id in music_users or len(music_users) >= settings.music_concurrency:
+        if music_users:
             await callback.answer("Qidirish davom etyapti. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
@@ -230,6 +241,134 @@ def create_dispatcher(
             music_users.discard(user_id)
             return
         task = asyncio.create_task(find_music(bot, message, source[0], source[1], user_id))
+        music_tasks.add(task)
+        task.add_done_callback(music_tasks.discard)
+
+    async def send_full_music(bot: Bot, message: Message, match, user_id: int, post_source=None) -> None:
+        progress = None
+        try:
+            async with asyncio.timeout(settings.music_full_timeout_seconds + 20):
+                progress = await bot.send_message(chat_id=message.chat.id,
+                    text="🎧 Video audiosi ajratilyapti…" if post_source else "⬇️ To‘liq audio qidirilyapti va tekshirilyapti…",
+                    reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10)
+                try:
+                    if post_source:
+                        await post_audio_service.send(bot, post_source[0], post_source[1], message.video, message.chat.id,
+                            message.message_id, caption=message.html_text)
+                    else:
+                        await full_music_service.send(bot, match, message.chat.id, message.message_id)
+                    text = "✅ Video audiosi yuborildi." if post_source else "✅ To‘liq audio yuborildi."
+                except (FullMusicBusy, PostAudioBusy):
+                    text = "Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring."
+                except (FullMusicError, PostAudioError) as error:
+                    text = escape(str(error)[:500])
+                await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
+                    text=text, parse_mode="HTML", request_timeout=10)
+        except asyncio.CancelledError:
+            if progress is not None:
+                with suppress(TelegramAPIError, TimeoutError):
+                    await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
+                        text="Audio tayyorlash to‘xtatildi. Keyinroq qayta urinib ko‘ring.", request_timeout=3)
+            raise
+        except Exception as error:
+            logger.warning("full_music_failed error=%s", type(error).__name__)
+            if progress is not None:
+                with suppress(TelegramAPIError, TimeoutError):
+                    await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
+                        text="To‘liq audioni yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)
+        finally:
+            music_users.discard(user_id)
+            full_music_users.discard(user_id)
+
+    @router.callback_query(F.data.startswith(FULL_MUSIC_CALLBACK_PREFIX))
+    async def full_music_handler(callback: CallbackQuery, bot: Bot) -> None:
+        message = callback.message
+        key = (callback.data or "").removeprefix(FULL_MUSIC_CALLBACK_PREFIX)
+        if not settings.music_enabled or not settings.music_full_enabled or music_closing:
+            await callback.answer("To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
+            return
+        if (not key.isascii() or not key.isdecimal() or not 0 < len(key) <= 30
+            or not isinstance(message, Message) or message.chat.type != ChatType.PRIVATE
+            or message.chat.id != callback.from_user.id or message.from_user is None
+            or not message.from_user.is_bot or message.from_user.id != bot.id
+            or message.reply_markup is None or not any(button.callback_data == callback.data
+                for row in message.reply_markup.inline_keyboard for button in row)):
+            await callback.answer("Bu tugmani botning shaxsiy chatida bosing.", show_alert=True)
+            return
+        match = full_music_service.get_match(key)
+        if match is None:
+            await callback.answer("Tugma eskirgan. Videodagi Find music tugmasini qayta bosing.", show_alert=True)
+            return
+        user_id = callback.from_user.id
+        if music_users:
+            await callback.answer("Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            return
+        now = monotonic()
+        attempts = music_limits.setdefault(user_id, deque())
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if len(attempts) >= settings.music_requests_per_minute:
+            await callback.answer("Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
+            return
+        attempts.append(now)
+        music_limits.move_to_end(user_id)
+        while len(music_limits) > 4096:
+            music_limits.popitem(last=False)
+        music_users.add(user_id)
+        full_music_users.add(user_id)
+        try:
+            await callback.answer()
+        except BaseException:
+            music_users.discard(user_id)
+            full_music_users.discard(user_id)
+            raise
+        if music_closing:
+            music_users.discard(user_id)
+            full_music_users.discard(user_id)
+            return
+        task = asyncio.create_task(send_full_music(bot, message, match, user_id))
+        music_tasks.add(task)
+        task.add_done_callback(music_tasks.discard)
+
+    @router.callback_query(F.data.startswith(POST_AUDIO_CALLBACK_PREFIX))
+    async def post_audio_handler(callback: CallbackQuery, bot: Bot) -> None:
+        message = callback.message
+        source = post_audio_source(callback.data or "")
+        if music_closing or (source is None or not isinstance(message, Message) or message.video is None
+            or message.chat.type != ChatType.PRIVATE or message.chat.id != callback.from_user.id
+            or message.from_user is None or not message.from_user.is_bot or message.from_user.id != bot.id
+            or message.reply_markup is None or not any(button.callback_data == callback.data
+                for row in message.reply_markup.inline_keyboard for button in row)):
+            await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
+            return
+        if music_users:
+            await callback.answer("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
+            return
+        user_id = callback.from_user.id
+        now = monotonic()
+        attempts = music_limits.setdefault(user_id, deque())
+        while attempts and attempts[0] <= now - 60:
+            attempts.popleft()
+        if len(attempts) >= settings.music_requests_per_minute:
+            await callback.answer("Bir daqiqalik audio limiti tugadi. Biroz kuting.", show_alert=True)
+            return
+        attempts.append(now)
+        music_limits.move_to_end(user_id)
+        while len(music_limits) > 4096:
+            music_limits.popitem(last=False)
+        music_users.add(user_id)
+        full_music_users.add(user_id)
+        try:
+            await callback.answer()
+        except BaseException:
+            music_users.discard(user_id)
+            full_music_users.discard(user_id)
+            raise
+        if music_closing:
+            music_users.discard(user_id)
+            full_music_users.discard(user_id)
+            return
+        task = asyncio.create_task(send_full_music(bot, message, None, user_id, source))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 
@@ -291,33 +430,7 @@ def create_dispatcher(
 
     @router.message(Command("audio"), F.chat.type == ChatType.PRIVATE)
     async def audio_handler(message: Message, bot: Bot) -> None:
-        if message.from_user is None:
-            return
-        try:
-            previous = await get_audio_session(pool, message.chat.id, message.from_user.id)
-            status = await message.answer(
-                await get_text(pool, "audio_started"),
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                    InlineKeyboardButton(text="⏹ Stop", callback_data="audio:stop"),
-                ]]),
-            )
-            try:
-                await save_audio_session(
-                    pool, message.chat.id, message.from_user.id, message.message_id, status.message_id,
-                )
-            except (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, OSError):
-                # A lost commit response is uncertain. Keep the button so a
-                # persisted session can still be stopped once DB recovers.
-                raise
-            except Exception:
-                with suppress(TelegramAPIError):
-                    await bot.delete_message(chat_id=message.chat.id, message_id=status.message_id)
-                raise
-            if previous is not None:
-                await delete_audio_messages(bot, message.chat.id, previous)
-        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
-            logger.exception("audio_mode_db_error")
-            await message.answer(await get_text(pool, "server_busy"))
+        await message.answer("Instagram havolasini yuboring, keyin video ostidagi 🎧 Video audiosi tugmasini bosing. Alohida audio rejimi kerak emas.")
 
     @router.callback_query(F.data == "audio:stop")
     async def audio_stop_handler(callback: CallbackQuery, bot: Bot) -> None:
@@ -398,9 +511,7 @@ def create_dispatcher(
             if not allowed_per_day:
                 await message.answer(await get_text(pool, "daily_limit_reached"))
                 return
-            audio_only = message.chat.type == ChatType.PRIVATE and (
-                await get_audio_session(pool, message.chat.id, user_id) is not None
-            )
+            audio_only = False
         except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError):
             logger.exception("download_checks_failed")
             await message.answer(await get_text(pool, "server_busy"))

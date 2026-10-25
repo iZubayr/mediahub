@@ -34,7 +34,7 @@ def test_parse_provider_result_filters_links_and_limits_metadata():
         "title": "  Song  ", "subtitle": " Artist ", "key": "123",
         "url": "https://www.shazam.com.evil.test/track/123",
     }}
-    assert _parse_match(data) == MusicMatch("Song", "Artist", "https://www.shazam.com/track/123")
+    assert _parse_match(data) == MusicMatch("Song", "Artist", "https://www.shazam.com/track/123", "123")
     data["track"]["url"] = "https://www.shazam.com/track/123/song?token=secret#fragment"
     assert _parse_match(data).url == "https://www.shazam.com/track/123/song"
     data["track"].pop("key")
@@ -48,6 +48,15 @@ def test_parse_provider_result_filters_links_and_limits_metadata():
 def test_malformed_provider_result_is_not_a_cached_no_match(result):
     with pytest.raises(ValueError):
         _parse_match(result)
+
+
+@pytest.mark.parametrize("apple_id,expected", [("1475006475", "1475006475"), ("https://example.com", ""), ("1" * 31, "")])
+def test_recognition_preserves_only_a_valid_catalog_id_for_full_duration_check(apple_id, expected):
+    match = _parse_match({"matches": [{}], "track": {
+        "title": "Song", "subtitle": "Artist", "key": "123", "trackadamid": apple_id,
+    }})
+    assert match.shazam_key == "123"
+    assert match.apple_music_id == expected
 
 
 @pytest.mark.asyncio

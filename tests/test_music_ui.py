@@ -214,7 +214,7 @@ async def test_user_recognition_limit_stops_repeated_sequential_requests(dispatc
 
 
 @pytest.mark.asyncio
-async def test_global_capacity_rejects_third_user_without_starting_work(dispatch):
+async def test_global_audio_capacity_keeps_only_one_heavy_job(dispatch):
     dispatcher, bot, service = dispatch
     started, release = asyncio.Event(), asyncio.Event()
     in_flight = 0
@@ -222,7 +222,7 @@ async def test_global_capacity_rejects_third_user_without_starting_work(dispatch
     async def recognize(*args):
         nonlocal in_flight
         in_flight += 1
-        if in_flight == 2:
+        if in_flight == 1:
             started.set()
         await release.wait()
         return None
@@ -235,9 +235,9 @@ async def test_global_capacity_rejects_third_user_without_starting_work(dispatch
         await asyncio.wait_for(started.wait(), timeout=1)
         await feed_music(dispatcher, bot, update_id=3, user_id=889,
                          message=video_message(chat_id=889))
-        assert service.recognize.await_count == 2
-        assert bot.send_message.await_count == 2
-        assert len(dispatcher["music_tasks"]) == 2
+        assert service.recognize.await_count == 1
+        assert bot.send_message.await_count == 1
+        assert len(dispatcher["music_tasks"]) == 1
         assert len(callback_answers(bot)) == 3
     finally:
         release.set()
@@ -319,6 +319,8 @@ async def test_fresh_delivery_attaches_music_only_to_enabled_audible_videos(
     sent = getattr(bot, f"send_{media_type}").await_args.kwargs
     if show_button:
         assert sent["reply_markup"].inline_keyboard[0][0].callback_data == button_data(index=1)
+    elif media_type == "video" and has_audio is not False:
+        assert sent["reply_markup"].inline_keyboard[0][0].text == "🎧 Video audiosi"
     else:
         assert sent.get("reply_markup") is None
 
@@ -338,5 +340,7 @@ async def test_cached_delivery_preserves_video_music_button(media_type, enabled,
     sent = getattr(bot, f"send_{media_type}").await_args.kwargs
     if show_button:
         assert sent["reply_markup"].inline_keyboard[0][0].callback_data == button_data()
+    elif media_type == "video":
+        assert sent["reply_markup"].inline_keyboard[0][0].text == "🎧 Video audiosi"
     else:
         assert sent.get("reply_markup") is None

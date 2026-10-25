@@ -5,6 +5,7 @@ credentials stay inside aiogram; downloads and extracted clips are temporary.
 """
 
 import asyncio
+import os
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ import aiofiles
 import httpx
 
 from .audio import audio_ffmpeg_binary
+from .audio_resources import audio_memory_available
 from .errors import MediaHubError
 from .media_transport import media_client, transport_for
 from .streaming import StreamingInputFile
@@ -44,6 +46,9 @@ class MusicMatch:
     title: str
     artist: str
     url: str = ""
+    shazam_key: str = ""
+    apple_music_id: str = ""
+    duration_seconds: float | None = None
 
 
 class _LimitedWriter:
@@ -108,9 +113,12 @@ def _parse_match(result) -> MusicMatch | None:
                 and parsed.path.startswith(("/track/", "/song/"))):
             url = urlunsplit(("https", "www.shazam.com", parsed.path, "", ""))
     key = track.get("key")
-    if not url and isinstance(key, str) and key.isascii() and key.isdecimal() and len(key) <= 30:
+    valid_key = isinstance(key, str) and key.isascii() and key.isdecimal() and 0 < len(key) <= 30
+    if not url and valid_key:
         url = f"https://www.shazam.com/track/{key}"
-    return MusicMatch(title.strip()[:300], artist.strip()[:300], url)
+    apple_id = track.get("trackadamid")
+    valid_apple = isinstance(apple_id, str) and apple_id.isascii() and apple_id.isdecimal() and 0 < len(apple_id) <= 30
+    return MusicMatch(title.strip()[:300], artist.strip()[:300], url, key if valid_key else "", apple_id if valid_apple else "")
 
 
 class MusicService:
@@ -122,6 +130,8 @@ class MusicService:
         self._closed = False
         self._http = None
         self._shazam = None
+        transport = transport_for(downloader)
+        self._work_slots = transport.audio_slots if transport is not None else asyncio.Semaphore(1)
 
     async def recognize(self, bot, source_url: str | None, item_index: int, video) -> MusicMatch | None:
         if self._closed or not self.settings.music_enabled:
@@ -156,8 +166,11 @@ class MusicService:
 
     async def _run_and_cache(self, key, bot, source_url, item_index, video):
         try:
-            async with asyncio.timeout(self.settings.music_timeout_seconds):
-                match = await self._recognize_video(bot, source_url, item_index, video)
+            if self._work_slots.locked() or not audio_memory_available(48):
+                raise MusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
+            async with self._work_slots:
+                async with asyncio.timeout(self.settings.music_timeout_seconds):
+                    match = await self._recognize_video(bot, source_url, item_index, video)
             ttl = self.settings.music_cache_ttl_seconds
             if match is None:
                 ttl = min(ttl, NO_MATCH_CACHE_SECONDS)
@@ -250,7 +263,7 @@ class MusicService:
     async def _extract_segment(self, source, target, offset):
         process = await asyncio.create_subprocess_exec(
             audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-y", "-protocol_whitelist", "file,pipe", "-ss", str(offset), "-i", str(source),
+            "-y", "-protocol_whitelist", "file,pipe", "-ss", str(offset), "-threads", "1", "-i", str(source),
             "-t", str(SEGMENT_SECONDS), "-map", "0:a:0", "-vn", "-sn", "-dn",
             "-map_metadata", "-1", "-threads", "1", "-ac", "1", "-ar", str(SAMPLE_RATE),
             "-c:a", "pcm_s16le", "-fs", str(MAX_SEGMENT_BYTES), str(target),
@@ -275,6 +288,8 @@ class MusicService:
 
     async def _recognize_file(self, segment):
         if self._shazam is None:
+            for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+                os.environ[variable] = "1"
             # Import lazily: disabled recognition and ordinary media delivery
             # do not load NumPy/Rust/audio dependencies.
             from shazamio import Shazam

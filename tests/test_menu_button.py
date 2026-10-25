@@ -35,7 +35,7 @@ async def test_default_commands_and_menu_button_are_set(monkeypatch) -> None:
     command_names = [c.command for c in default_call.kwargs["commands"]]
     assert "start" in command_names
     assert "help" in command_names
-    assert "audio" in command_names
+    assert "audio" not in command_names
     assert "admin" not in command_names  # not exposed to everyone
     assert "story" not in command_names
 
@@ -61,7 +61,7 @@ async def test_each_admin_gets_admin_command_in_their_own_scope(monkeypatch) -> 
     for call in admin_scoped_calls:
         command_names = [c.command for c in call.kwargs["commands"]]
         assert "admin" in command_names
-        assert "audio" in command_names
+        assert "audio" not in command_names
         assert "start" in command_names  # admins still get the base commands too
         assert "story" not in command_names
 

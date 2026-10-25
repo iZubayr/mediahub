@@ -36,13 +36,19 @@ class Settings(BaseSettings):
 
     max_queue_size: int = Field(default=500, alias="MAX_QUEUE_SIZE")
     worker_concurrency: int = Field(default=10, ge=1, le=16, alias="WORKER_CONCURRENCY")
-    audio_concurrency: int = Field(default=2, ge=1, le=4, alias="AUDIO_CONCURRENCY")
+    audio_concurrency: int = Field(default=1, ge=1, le=4, alias="AUDIO_CONCURRENCY")
     music_enabled: bool = Field(default=True, alias="MUSIC_ENABLED")
-    music_concurrency: int = Field(default=2, ge=1, le=4, alias="MUSIC_CONCURRENCY")
+    music_concurrency: int = Field(default=1, ge=1, le=4, alias="MUSIC_CONCURRENCY")
     music_timeout_seconds: int = Field(default=60, ge=5, le=180, alias="MUSIC_TIMEOUT_SECONDS")
     music_requests_per_minute: int = Field(default=3, ge=1, le=10, alias="MUSIC_REQUESTS_PER_MINUTE")
     music_cache_ttl_seconds: int = Field(default=86400, ge=0, le=604800, alias="MUSIC_CACHE_TTL_SECONDS")
-    music_max_cache_entries: int = Field(default=512, ge=1, le=4096, alias="MUSIC_MAX_CACHE_ENTRIES")
+    music_max_cache_entries: int = Field(default=128, ge=1, le=512, alias="MUSIC_MAX_CACHE_ENTRIES")
+    music_full_enabled: bool = Field(default=True, alias="MUSIC_FULL_ENABLED")
+    music_full_concurrency: int = Field(default=1, ge=1, le=2, alias="MUSIC_FULL_CONCURRENCY")
+    music_full_timeout_seconds: int = Field(default=180, ge=30, le=300, alias="MUSIC_FULL_TIMEOUT_SECONDS")
+    music_full_max_duration_seconds: int = Field(default=600, ge=60, le=1200, alias="MUSIC_FULL_MAX_DURATION_SECONDS")
+    music_full_max_size_mb: int = Field(default=24, ge=1, le=48, alias="MUSIC_FULL_MAX_SIZE_MB")
+    music_full_cache_ttl_seconds: int = Field(default=86400, ge=0, le=604800, alias="MUSIC_FULL_CACHE_TTL_SECONDS")
     error_notify_chat_id: int | None = Field(default=None, alias="ERROR_NOTIFY_CHAT_ID")
     # Zero derives the pool ceiling from every source of concurrent database
     # work. Set a positive value only when the database plan imposes a lower
@@ -73,7 +79,7 @@ class Settings(BaseSettings):
     download_timeout_seconds: int = Field(default=120, ge=1, alias="DOWNLOAD_TIMEOUT_SECONDS")
     upload_timeout_seconds: int = Field(default=180, ge=1, alias="UPLOAD_TIMEOUT_SECONDS")
     retry_attempts: int = Field(default=2, ge=0, le=5, alias="RETRY_ATTEMPTS")
-    # /audio temporarily downloads a bounded source and extracts MP3, then
+    # Per-post audio temporarily downloads a bounded source and extracts MP3, then
     # removes both files. Ordinary video/photo requests still relay bytes.
     temp_dir: str = Field(default="/tmp/mediahub", alias="TEMP_DIR")
     # ``bundled`` uses the small project-local binary shipped by

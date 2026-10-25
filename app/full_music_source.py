@@ -1,0 +1,142 @@
+"""Small isolated, anonymous yt-dlp search/download worker.
+
+Invoked only as ``python -m app.full_music_source``. Stdout is one bounded
+JSON record; extractor errors, cookies and signed stream URLs are never sent
+back to the bot process. No user supplied URL is accepted.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
+MIN_DURATION = 60
+MAX_OUTPUT = 32768
+
+
+class _QuietLogger:
+    def debug(self, *args, **kwargs):
+        pass
+
+    info = warning = error = debug
+
+
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _options():
+    # Only this isolated worker and its JS child inherit these bounds.
+    os.environ["NODE_OPTIONS"] = "--max-old-space-size=64"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    os.environ["OMP_NUM_THREADS"] = "1"
+    return {
+        "quiet": True, "no_warnings": True, "logger": _QuietLogger(),
+        "cachedir": False, "noplaylist": True, "retries": 0,
+        "fragment_retries": 0, "extractor_retries": 0,
+        "socket_timeout": 15, "concurrent_fragment_downloads": 1,
+        # No JS child process on the 256 MiB host. Public audio formats that
+        # require a JS challenge fail safely instead of increasing the budget.
+        "js_runtimes": {}, "remote_components": set(),
+        "proxy": "", "cookiefile": None, "cookiesfrombrowser": None,
+        "nocheckcertificate": False,
+    }
+
+
+def search(query):
+    from yt_dlp import YoutubeDL
+
+    if not isinstance(query, str) or not query.strip() or len(query) > 800:
+        raise ValueError("Invalid query")
+    options = {**_options(), "extract_flat": "in_playlist", "playlistend": 12,
+               "skip_download": True}
+    with YoutubeDL(options) as downloader:
+        result = downloader.extract_info(f"ytsearch12:{query}", download=False)
+    entries = []
+    for item in (result or {}).get("entries", [])[:12]:
+        if not isinstance(item, dict) or not VIDEO_ID.fullmatch(str(item.get("id", ""))):
+            continue
+        duration = item.get("duration")
+        if not _number(duration) or duration < MIN_DURATION:
+            continue
+        entries.append({
+            "id": item["id"], "title": str(item.get("title") or "")[:500],
+            "duration": float(duration),
+            "channel": str(item.get("channel") or item.get("uploader") or "")[:300],
+        })
+    return {"entries": entries}
+
+
+def download(video_id, output_path, max_bytes, max_duration):
+    from yt_dlp import YoutubeDL
+
+    if not VIDEO_ID.fullmatch(video_id):
+        raise ValueError("Invalid video ID")
+    max_bytes, max_duration = int(max_bytes), int(max_duration)
+    if not 1024 <= max_bytes <= 50 * 1024 * 1024 or not MIN_DURATION <= max_duration <= 3600:
+        raise ValueError("Invalid source bounds")
+    output = Path(output_path)
+    if not output.parent.is_dir() or output.exists():
+        raise ValueError("Invalid output destination")
+
+    def check(info, *, incomplete=False):
+        duration = info.get("duration")
+        if incomplete and duration is None:
+            return None
+        if (not _number(duration) or not MIN_DURATION <= duration <= max_duration
+                or info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming"}):
+            return "Source duration is unavailable or outside the limit"
+        declared_size = info.get("filesize")
+        if _number(declared_size) and declared_size > max_bytes:
+            return "Source exceeds the byte limit"
+        return None
+
+    def progress(data):
+        received = data.get("downloaded_bytes")
+        if _number(received) and received > max_bytes:
+            raise ValueError("Source exceeds the byte limit")
+        # Some downloaders report a temporary filename but no byte counter.
+        # Inspect only yt-dlp's own local output inside our temporary folder.
+        for candidate in (output, Path(f"{output}.part")):
+            if candidate.is_file() and candidate.stat().st_size > max_bytes:
+                raise ValueError("Source exceeds the byte limit")
+
+    options = {
+        **_options(), "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "outtmpl": str(output), "overwrites": True, "continuedl": False,
+        "max_filesize": max_bytes, "match_filter": check,
+        "progress_hooks": [progress], "postprocessors": [],
+        "writethumbnail": False, "writeinfojson": False,
+    }
+    with YoutubeDL(options) as downloader:
+        result = downloader.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+    if (not isinstance(result, dict) or result.get("id") != video_id or check(result)
+            or not output.is_file() or not 0 < output.stat().st_size <= max_bytes):
+        raise ValueError("Source download was incomplete")
+    return {"id": video_id, "duration": float(result["duration"]), "size": output.stat().st_size}
+
+
+def main():
+    try:
+        command, *args = sys.argv[1:]
+        if command == "search" and len(args) == 1:
+            result = search(args[0])
+        elif command == "download" and len(args) == 4:
+            result = download(*args)
+        else:
+            raise ValueError("Invalid command")
+        payload = json.dumps(result, ensure_ascii=True, allow_nan=False)
+        if len(payload) > MAX_OUTPUT:
+            raise ValueError("Response exceeds the limit")
+        print(payload)
+        return 0
+    except Exception:
+        print('{"error":"source_unavailable"}')
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

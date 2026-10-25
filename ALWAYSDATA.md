@@ -40,16 +40,22 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   so‘rov bitta atomar admission yozuvi bilan saqlanadi.
   Bitta foydalanuvchi ham shu 10 ta joydan foydalanishi va qolgan havolalarini
   navbatga qo‘yishi mumkin; eski `MAX_ACTIVE_JOBS_PER_USER` bu yo‘lda ishlatilmaydi.
-- `AUDIO_CONCURRENCY=2`: CPU va disk ishlatadigan audio tayyorlash alohida
-  cheklanadi. Oddiy video oqimlari bu limitni kutmaydi.
+- Og‘ir audio ishlari uchun bitta umumiy slot: qo‘shiq topish, to‘liq MP3,
+  video audiosi bir vaqtda ishlamaydi. Oddiy video oqimlari bu slotni kutmaydi.
 - `MUSIC_ENABLED=true`: shaxsiy chatdagi post/Reel videolari ostida
-  `🎵 Find music` tugmasi chiqadi. ShazamIO bepul norasmiy xizmatdan
-  foydalanadi, API kaliti va pullik fallback yo‘q. `MUSIC_CONCURRENCY=2`
+  `🎵 Find music` va `🎧 Video audiosi` tugmalari chiqadi. Alohida `/audio`
+  rejimi yo‘q. ShazamIO bepul norasmiy xizmatdan
+  foydalanadi, API kaliti va pullik fallback yo‘q. `MUSIC_CONCURRENCY=1`
   va `MUSIC_REQUESTS_PER_MINUTE=3` yuklamani cheklaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
   Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
   Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik
   o‘rnatiladi; serverdagi Python versiyasini almashtirish talab qilinmaydi.
+- `MUSIC_FULL_ENABLED=true`: topilgan qo‘shiq natijasidan to‘liq MP3 olinadi.
+  Public YouTube, ikkita Shazam recording ID tekshiruvi, 60–600 soniya /
+  24 MiB limit, bitta parallel tayyorlash. Qo‘shimcha JS runtime o‘chiq;
+  256 MiB tarifda katta JS jarayoni ishga tushmaydi. Cookie, pullik API va
+  proxy kerak emas. Hudud/IP cheklovida xavfsiz xato qaytariladi.
 - `STORY_ANONYMOUS_PROVIDER=storysaver`: public story rasm/video barcha
   foydalanuvchilar uchun akkauntsiz olinadi. Chrome, yangi paket yoki API kaliti
   kerak emas. Username StorySaver’ga yuboriladi; bepul web interfeysining

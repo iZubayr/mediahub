@@ -1,0 +1,344 @@
+import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiogram.methods import AnswerCallbackQuery
+from aiogram.types import (
+    CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup,
+    Message, Update, User, Video,
+)
+
+from app import bot as bot_module
+from app.config import Settings
+from app.music_ui import music_markup
+
+
+TRACK_KEY = "123456789"
+FULL_DATA = f"music:audio:{TRACK_KEY}"
+SOURCE_URL = "https://www.instagram.com/reel/FullSong/"
+
+
+def recognition_card(*, chat_id=777, chat_type="private", sender_id=999,
+                     sender_is_bot=True, message_id=20, with_markup=True):
+    return Message(
+        message_id=message_id, date=datetime.now(timezone.utc),
+        chat=Chat(id=chat_id, type=chat_type),
+        from_user=User(id=sender_id, is_bot=sender_is_bot, first_name="Sender"),
+        text="Recognized song",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="⬇️ To‘liq audio", callback_data=FULL_DATA),
+        ]]) if with_markup else None,
+    )
+
+
+def source_video(*, chat_id=777):
+    return Message(
+        message_id=10, date=datetime.now(timezone.utc),
+        chat=Chat(id=chat_id, type="private"),
+        from_user=User(id=999, is_bot=True, first_name="Bot"),
+        video=Video(file_id="video-id", file_unique_id="video-unique", duration=25,
+                    width=640, height=360, file_size=1024),
+        reply_markup=music_markup(SOURCE_URL),
+    )
+
+
+@pytest.fixture
+def dispatch(monkeypatch):
+    monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
+    match = SimpleNamespace(
+        title="Song <name>", artist="Artist & friend", shazam_key=TRACK_KEY,
+        url=f"https://www.shazam.com/track/{TRACK_KEY}/song",
+    )
+    recognition = SimpleNamespace(recognize=AsyncMock(return_value=match), close=AsyncMock())
+    full = SimpleNamespace(
+        remember=MagicMock(return_value=True), get_match=MagicMock(return_value=match),
+        send=AsyncMock(return_value=None), close=AsyncMock(),
+    )
+    monkeypatch.setattr(bot_module, "MusicService", MagicMock(return_value=recognition))
+    monkeypatch.setattr(bot_module, "FullMusicService", MagicMock(return_value=full))
+    settings = Settings(
+        TELEGRAM_BOT_TOKEN="123456:ABCDEFabcdefGHIJKLmnopQRSTUVwxyz1234567",
+        MUSIC_ENABLED=True, MUSIC_FULL_ENABLED=True,
+    )
+    dispatcher = bot_module.create_dispatcher(settings, MagicMock())
+    bot = AsyncMock()
+    bot.id = 999
+    bot.send_message.return_value = recognition_card(message_id=30, with_markup=False)
+    return dispatcher, bot, recognition, full, match
+
+
+async def feed_full(dispatcher, bot, *, data=FULL_DATA, message=None,
+                    user_id=777, update_id=1):
+    callback = CallbackQuery(
+        id=f"full-{update_id}", from_user=User(id=user_id, is_bot=False, first_name="User"),
+        chat_instance="chat", message=message or recognition_card(), data=data,
+    )
+    await dispatcher.feed_update(bot, Update(update_id=update_id, callback_query=callback))
+
+
+async def feed_find(dispatcher, bot, *, user_id=777, update_id=1):
+    message = source_video(chat_id=user_id)
+    callback = CallbackQuery(
+        id=f"find-{update_id}", from_user=User(id=user_id, is_bot=False, first_name="User"),
+        chat_instance="chat", message=message,
+        data=message.reply_markup.inline_keyboard[0][0].callback_data,
+    )
+    await dispatcher.feed_update(bot, Update(update_id=update_id, callback_query=callback))
+
+
+async def finish_tasks(dispatcher):
+    tasks = tuple(dispatcher["music_tasks"])
+    if tasks:
+        await asyncio.wait_for(asyncio.gather(*tasks), timeout=1)
+    await asyncio.sleep(0)
+
+
+def callback_answers(bot):
+    return [call.args[0] for call in bot.call_args_list
+            if call.args and isinstance(call.args[0], AnswerCallbackQuery)]
+
+
+@pytest.mark.asyncio
+async def test_recognition_result_offers_full_audio_and_keeps_shazam_link(dispatch):
+    dispatcher, bot, recognition, full, match = dispatch
+    await feed_find(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    full.remember.assert_called_once_with(match)
+    result = bot.edit_message_text.await_args.kwargs
+    buttons = [button for row in result["reply_markup"].inline_keyboard for button in row]
+    full_button = next(button for button in buttons if button.callback_data == FULL_DATA)
+    assert full_button.text == "⬇️ To‘liq audio"
+    assert len(full_button.callback_data.encode()) <= 64
+    assert any(button.url == match.url for button in buttons)
+    assert "Song &lt;name&gt;" in result["text"]
+    assert "Artist &amp; friend" in result["text"]
+
+
+@pytest.mark.asyncio
+async def test_unavailable_full_audio_is_not_advertised(dispatch):
+    dispatcher, bot, recognition, full, match = dispatch
+    full.remember.return_value = False
+    await feed_find(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    result = bot.edit_message_text.await_args.kwargs
+    buttons = [button for row in result["reply_markup"].inline_keyboard for button in row]
+    assert all(button.callback_data != FULL_DATA for button in buttons)
+    assert any(button.url == match.url for button in buttons)
+
+
+@pytest.mark.asyncio
+async def test_full_download_uses_bound_match_and_replies_to_recognition_card(dispatch):
+    dispatcher, bot, recognition, full, match = dispatch
+    card = recognition_card()
+    await feed_full(dispatcher, bot, message=card)
+    await finish_tasks(dispatcher)
+    full.get_match.assert_called_once_with(TRACK_KEY)
+    full.send.assert_awaited_once_with(bot, match, 777, card.message_id)
+    recognition.recognize.assert_not_awaited()
+    assert callback_answers(bot)
+    progress = bot.send_message.await_args.kwargs
+    assert progress["reply_parameters"].message_id == card.message_id
+    result = bot.edit_message_text.await_args.kwargs
+    assert "yuborildi" in result["text"].lower()
+    assert result["chat_id"] == 777 and result["message_id"] == 30
+    assert not dispatcher["music_tasks"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [
+    {"user_id": 888},
+    {"message": recognition_card(chat_id=-100123, chat_type="supergroup")},
+    {"message": recognition_card(sender_id=555)},
+    {"message": recognition_card(sender_is_bot=False)},
+    {"message": recognition_card(with_markup=False)},
+    {"data": "music:audio:987654321"},
+    {"data": "music:audio:-1"},
+    {"data": "music:audio:not-a-track"},
+    {"data": "music:audio:123:https://evil.test"},
+    {"data": "music:audio:" + "9" * 80},
+])
+async def test_invalid_or_unbound_full_callback_never_downloads(dispatch, invalid):
+    dispatcher, bot, recognition, full, _ = dispatch
+    await feed_full(dispatcher, bot, **invalid)
+    await finish_tasks(dispatcher)
+    full.send.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+    recognition.recognize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_expired_recognition_does_not_start_a_new_title_search(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    full.get_match.return_value = None
+    await feed_full(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    full.send.assert_not_awaited()
+    recognition.recognize.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+    answers = callback_answers(bot)
+    assert answers and answers[-1].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("music_enabled,full_enabled", [(True, False), (False, True)])
+async def test_disabled_full_audio_rejects_old_buttons_without_provider_calls(
+    dispatch, music_enabled, full_enabled,
+):
+    _, bot, recognition, full, _ = dispatch
+    disabled = bot_module.create_dispatcher(
+        Settings(MUSIC_ENABLED=music_enabled, MUSIC_FULL_ENABLED=full_enabled), MagicMock(),
+    )
+    await feed_full(disabled, bot)
+    await finish_tasks(disabled)
+    full.get_match.assert_not_called()
+    full.send.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_slow_full_download_is_acknowledged_and_duplicate_click_is_rejected(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def send(*args):
+        started.set()
+        await release.wait()
+
+    full.send.side_effect = send
+    await asyncio.wait_for(feed_full(dispatcher, bot), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    try:
+        await feed_full(dispatcher, bot, update_id=2)
+        assert full.send.await_count == 1
+        assert bot.send_message.await_count == 1
+        assert len(callback_answers(bot)) == 2
+    finally:
+        release.set()
+        await finish_tasks(dispatcher)
+
+
+@pytest.mark.asyncio
+async def test_full_download_global_capacity_rejects_second_user(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def send(*args):
+        started.set()
+        await release.wait()
+
+    full.send.side_effect = send
+    await feed_full(dispatcher, bot)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    try:
+        await feed_full(dispatcher, bot, user_id=888, message=recognition_card(chat_id=888), update_id=2)
+        assert full.send.await_count == 1
+        assert bot.send_message.await_count == 1
+        assert len(callback_answers(bot)) == 2
+    finally:
+        release.set()
+        await finish_tasks(dispatcher)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_feature", ["recognition", "full"])
+async def test_one_user_cannot_start_full_and_recognition_simultaneously(dispatch, first_feature):
+    dispatcher, bot, recognition, full, _ = dispatch
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(*args):
+        started.set()
+        await release.wait()
+        return None
+
+    first = recognition.recognize if first_feature == "recognition" else full.send
+    first.side_effect = slow
+    await (feed_find(dispatcher, bot) if first_feature == "recognition" else feed_full(dispatcher, bot))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    try:
+        await (feed_full(dispatcher, bot, update_id=2) if first_feature == "recognition"
+               else feed_find(dispatcher, bot, update_id=2))
+        assert first.await_count == 1
+        assert (full.send if first_feature == "recognition" else recognition.recognize).await_count == 0
+        assert bot.send_message.await_count == 1
+    finally:
+        release.set()
+        await finish_tasks(dispatcher)
+
+
+@pytest.mark.asyncio
+async def test_recognition_and_full_download_share_user_rate_limit(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    for update_id in [1, 2]:
+        await feed_find(dispatcher, bot, update_id=update_id)
+        await finish_tasks(dispatcher)
+    await feed_full(dispatcher, bot, update_id=3)
+    await finish_tasks(dispatcher)
+    await feed_full(dispatcher, bot, update_id=4)
+    await finish_tasks(dispatcher)
+    assert recognition.recognize.await_count == 2
+    assert full.send.await_count == 1
+    assert len(callback_answers(bot)) == 4
+
+
+@pytest.mark.asyncio
+async def test_full_provider_failure_never_exposes_urls_or_secrets(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    full.send.side_effect = RuntimeError("secret-token https://signed.example/private")
+    await feed_full(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    result = bot.edit_message_text.await_args.kwargs
+    assert "secret" not in result["text"] and "signed.example" not in result["text"]
+    assert not dispatcher["music_tasks"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_full_download_and_closes_it_before_recognition(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    started = asyncio.Event()
+    close_order = []
+
+    async def send(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    async def close_full():
+        close_order.append("full")
+
+    async def close_recognition():
+        close_order.append("recognition")
+
+    full.send.side_effect = send
+    full.close.side_effect = close_full
+    recognition.close.side_effect = close_recognition
+    await feed_full(dispatcher, bot)
+    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(dispatcher.emit_shutdown(bot=bot), timeout=1)
+    assert not dispatcher["music_tasks"]
+    assert close_order == ["full", "recognition"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_during_full_callback_ack_cannot_start_download(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    ack_started, release_ack = asyncio.Event(), asyncio.Event()
+
+    async def acknowledge(method, **kwargs):
+        if isinstance(method, AnswerCallbackQuery):
+            ack_started.set()
+            await release_ack.wait()
+        return True
+
+    bot.side_effect = acknowledge
+    feeding = asyncio.create_task(feed_full(dispatcher, bot))
+    try:
+        await asyncio.wait_for(ack_started.wait(), timeout=1)
+        await asyncio.wait_for(dispatcher.emit_shutdown(bot=bot), timeout=1)
+    finally:
+        release_ack.set()
+        await asyncio.wait_for(feeding, timeout=1)
+    await finish_tasks(dispatcher)
+    full.send.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+    assert not dispatcher["music_tasks"]

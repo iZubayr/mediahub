@@ -1,0 +1,441 @@
+"""Find, verify and deliver bounded full-song audio without paid API keys."""
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass
+from html import escape
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic
+import unicodedata
+
+import httpx
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import FSInputFile, ReplyParameters
+
+from .audio import audio_ffmpeg_binary
+from .audio_resources import audio_memory_available
+from .errors import MediaHubError
+
+
+KEY = re.compile(r"[1-9][0-9]{0,29}\Z")
+VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
+MAX_STDOUT = 65536
+MIN_FULL_DURATION = 60
+VARIANT_WORDS = {"cover", "remix", "live", "karaoke", "nightcore", "slowed", "sped", "instrumental", "reaction"}
+
+
+class FullMusicError(MediaHubError):
+    pass
+
+
+class FullMusicBusy(FullMusicError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _Candidate:
+    video_id: str
+    title: str
+    duration: float
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedAudio:
+    file_id: str
+    duration: float
+    video_id: str
+    expires_at: float
+
+
+def _track_key(match):
+    key = getattr(match, "shazam_key", "")
+    return key if isinstance(key, str) and KEY.fullmatch(key) else None
+
+
+def _duration(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _words(value):
+    return set(re.findall(r"[a-z]+", value.casefold()))
+
+
+def _identity_text(value):
+    if not isinstance(value, str):
+        return ""
+    return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
+
+
+def _full_duration_matches(actual, expected):
+    return abs(actual - expected) <= max(10, expected * 0.08)
+
+
+async def _kill_tree(process):
+    try:
+        if os.name == "nt":
+            killer = await asyncio.create_subprocess_exec(
+                "taskkill", "/PID", str(process.pid), "/T", "/F",
+                stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            try:
+                async with asyncio.timeout(5):
+                    await killer.wait()
+            finally:
+                if killer.returncode is None:
+                    killer.kill()
+                    await killer.wait()
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except (OSError, ProcessLookupError):
+        pass
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.wait()
+
+
+async def _run_process(*args, stdout_limit=MAX_STDOUT):
+    options = ({"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+               if os.name == "nt" else {"start_new_session": True})
+    process = await asyncio.create_subprocess_exec(
+        *map(str, args), stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, **options,
+    )
+    completed = False
+    try:
+        output = bytearray()
+        while True:
+            chunk = await process.stdout.read(4096)
+            if not chunk:
+                break
+            if len(output) + len(chunk) > stdout_limit:
+                raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
+            output.extend(chunk)
+        code = await process.wait()
+        completed = True
+        return code, bytes(output)
+    finally:
+        if not completed:
+            await _kill_tree(process)
+
+
+class FullMusicService:
+    def __init__(self, settings, recognizer):
+        self.settings = settings
+        self.recognizer = recognizer
+        self._metadata = OrderedDict()
+        self._files = OrderedDict()
+        self._durations = OrderedDict()
+        self._inflight = {}
+        self._closed = False
+        self._catalog_http = None
+        self._work_slots = getattr(recognizer, "_work_slots", None) or asyncio.Semaphore(1)
+
+    def remember(self, match) -> bool:
+        key = _track_key(match)
+        if (self._closed or not self.settings.music_full_enabled or key is None
+                or not isinstance(getattr(match, "title", None), str)
+                or not isinstance(getattr(match, "artist", None), str)):
+            return False
+        self._prune(self._metadata)
+        self._metadata[key] = (monotonic() + max(300, self.settings.music_full_cache_ttl_seconds), match)
+        self._metadata.move_to_end(key)
+        self._bound(self._metadata)
+        return True
+
+    def get_match(self, key):
+        if self._closed or not isinstance(key, str) or not KEY.fullmatch(key):
+            return None
+        self._prune(self._metadata)
+        record = self._metadata.get(key)
+        if record is None:
+            return None
+        self._metadata.move_to_end(key)
+        return record[1]
+
+    def _bound(self, cache):
+        while len(cache) > self.settings.music_max_cache_entries:
+            cache.popitem(last=False)
+
+    @staticmethod
+    def _prune(cache):
+        now = monotonic()
+        for key, value in list(cache.items()):
+            expires = value.expires_at if isinstance(value, _CachedAudio) else value[0]
+            if expires <= now:
+                cache.pop(key, None)
+
+    async def send(self, bot, match, chat_id, reply_to_message_id):
+        if not self.remember(match):
+            raise FullMusicError("Bu qo‘shiqni to‘liq yuklash hozir mavjud emas.")
+        key = _track_key(match)
+        # One Shazam recording may point at a different catalog edition.
+        # A previous edition's file must not bypass the new duration check.
+        scope = (bot.id, key, getattr(match, "apple_music_id", ""), getattr(match, "duration_seconds", None))
+        self._prune(self._files)
+        cached = self._files.get(scope)
+        if cached is not None:
+            self._files.move_to_end(scope)
+            if await self._send_cached(bot, match, chat_id, reply_to_message_id, cached):
+                return
+            self._files.pop(scope, None)
+        task = self._inflight.get(scope)
+        if task is not None:
+            cached = await asyncio.shield(task)
+            if cached is None or not await self._send_cached(bot, match, chat_id, reply_to_message_id, cached):
+                self._files.pop(scope, None)
+                raise FullMusicError("Tayyor audio nusxasini olib bo‘lmadi. Tugmani qayta bosing.")
+            return
+        if len(self._inflight) >= self.settings.music_full_concurrency:
+            raise FullMusicBusy("To‘liq qo‘shiq yuklash band. Birozdan keyin qayta urinib ko‘ring.")
+        task = asyncio.create_task(self._prepare_and_send(scope, bot, match, chat_id, reply_to_message_id))
+        self._inflight[scope] = task
+        task.add_done_callback(self._consume_exception)
+        # Identical requests share preparation. Only this task performs the
+        # first caller's upload; joiners send its confirmed file_id separately.
+        await asyncio.shield(task)
+
+    @staticmethod
+    def _consume_exception(task):
+        if not task.cancelled():
+            task.exception()
+
+    def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id):
+        result = {
+            "chat_id": chat_id, "title": match.title[:300], "performer": match.artist[:300],
+            "duration": round(duration),
+            "caption": f"🎵 {escape(match.title[:300])}\n👤 {escape(match.artist[:300])}\n"
+                       f'<a href="https://www.youtube.com/watch?v={video_id}">Manba</a>',
+            "parse_mode": "HTML",
+            "request_timeout": min(self.settings.upload_timeout_seconds, self.settings.music_full_timeout_seconds),
+        }
+        if isinstance(reply_to_message_id, int) and reply_to_message_id > 0:
+            result["reply_parameters"] = ReplyParameters(message_id=reply_to_message_id, allow_sending_without_reply=True)
+        return result
+
+    async def _send_cached(self, bot, match, chat_id, reply_id, cached):
+        try:
+            async with asyncio.timeout(self.settings.music_full_timeout_seconds):
+                await bot.send_audio(audio=cached.file_id,
+                    **self._send_options(match, chat_id, reply_id, cached.duration, cached.video_id))
+            return True
+        except TelegramBadRequest as error:
+            text = error.message.casefold()
+            if any(marker in text for marker in ("wrong file", "file_id", "file identifier", "file reference")):
+                return False
+            raise FullMusicError("Telegram audio xabarini qabul qilmadi. Keyinroq qayta urinib ko‘ring.") from None
+        except Exception:
+            # An upload timeout/network failure has an uncertain outcome.
+            # Never evict and re-upload automatically after such a failure.
+            raise FullMusicError("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring.") from None
+
+    async def _prepare_and_send(self, scope, bot, match, chat_id, reply_id):
+        upload_started = False
+        try:
+            if self._work_slots.locked() or not audio_memory_available(80):
+                raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
+            async with self._work_slots:
+                async with asyncio.timeout(self.settings.music_full_timeout_seconds):
+                    root = Path(self.settings.temp_dir)
+                    root.mkdir(parents=True, exist_ok=True)
+                    with TemporaryDirectory(prefix="full-music-", dir=root) as temporary:
+                        audio, duration, video_id = await self._prepare_audio(match, Path(temporary))
+                        upload_started = True
+                        filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", match.title).strip(" .")[:100] or "music"
+                        message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.mp3"),
+                            **self._send_options(match, chat_id, reply_id, duration, video_id))
+                        file_id = getattr(getattr(message, "audio", None), "file_id", None)
+                        if not isinstance(file_id, str) or not file_id:
+                            # The first send succeeded. Missing cache metadata is
+                            # not permission to replay an already-sent message.
+                            return None
+                        record = _CachedAudio(file_id, duration, video_id,
+                            monotonic() + self.settings.music_full_cache_ttl_seconds)
+                        if self.settings.music_full_cache_ttl_seconds > 0:
+                            self._prune(self._files)
+                            self._files[scope] = record
+                            self._bound(self._files)
+                        return record
+        except FullMusicError:
+            raise
+        except TimeoutError:
+            text = ("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring." if upload_started else
+                    "To‘liq qo‘shiq qidirish vaqti tugadi. Keyinroq qayta urinib ko‘ring.")
+            raise FullMusicError(text) from None
+        except Exception:
+            text = ("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring." if upload_started else
+                    "To‘liq qo‘shiqni olib bo‘lmadi. Keyinroq qayta urinib ko‘ring.")
+            raise FullMusicError(text) from None
+        finally:
+            self._inflight.pop(scope, None)
+
+    async def _source_command(self, *args):
+        code, output = await _run_process(sys.executable, "-m", "app.full_music_source", *args)
+        try:
+            result = json.loads(output)
+        except (ValueError, UnicodeError):
+            raise FullMusicError("Musiqa manbasidan javob olinmadi.") from None
+        if code != 0 or not isinstance(result, dict) or "error" in result:
+            raise FullMusicError("Musiqa manbasi vaqtincha mavjud emas.")
+        return result
+
+    async def _expected_duration(self, match):
+        supplied = getattr(match, "duration_seconds", None)
+        if _duration(supplied) and MIN_FULL_DURATION <= supplied <= self.settings.music_full_max_duration_seconds:
+            return float(supplied)
+        apple_id = getattr(match, "apple_music_id", "")
+        error_text = "Qo‘shiqning to‘liq davomiyligini tasdiqlab bo‘lmadi. Keyinroq qayta urinib ko‘ring."
+        if not isinstance(apple_id, str) or not KEY.fullmatch(apple_id):
+            raise FullMusicError(error_text)
+        cache_key = (_track_key(match), apple_id)
+        self._prune(self._durations)
+        cached = self._durations.get(cache_key)
+        if cached is not None:
+            self._durations.move_to_end(cache_key)
+            return cached[1]
+        try:
+            if self._catalog_http is None:
+                self._catalog_http = httpx.AsyncClient(timeout=10, follow_redirects=False,
+                    limits=httpx.Limits(max_connections=self.settings.music_full_concurrency, max_keepalive_connections=1))
+            response = await self._catalog_http.get("https://itunes.apple.com/lookup", params={"id": apple_id, "country": "GB"})
+            response.raise_for_status()
+            payload = response.json()
+            records = payload.get("results")
+            if not isinstance(records, list):
+                raise ValueError("Invalid catalog metadata")
+            record = next((item for item in records if isinstance(item, dict)
+                           and str(item.get("trackId")) == apple_id and item.get("kind") == "song"), None)
+            if (record is None or _identity_text(record.get("trackName")) != _identity_text(match.title)
+                    or _identity_text(record.get("artistName")) != _identity_text(match.artist)):
+                raise ValueError("Catalog identity mismatch")
+            milliseconds = record.get("trackTimeMillis")
+            if not _duration(milliseconds):
+                raise ValueError("Missing catalog duration")
+            duration = float(milliseconds) / 1000
+            if not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds:
+                raise ValueError("Unsupported full duration")
+        except Exception:
+            raise FullMusicError(error_text) from None
+        self._durations[cache_key] = (monotonic() + self.settings.music_full_cache_ttl_seconds, duration)
+        self._bound(self._durations)
+        return duration
+
+    async def _search_candidates(self, match, expected_duration=None):
+        variant = "full album version" if expected_duration is not None and expected_duration >= 240 else "full audio"
+        query = re.sub(r"[\x00-\x1f\x7f]+", " ", f"{match.artist} - {match.title} {variant}")[:700]
+        response = await self._source_command("search", query)
+        entries = response.get("entries")
+        if not isinstance(entries, list):
+            raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
+        expected_words = _words(match.title)
+        result, seen = [], set()
+        for entry in entries[:12]:
+            if not isinstance(entry, dict):
+                continue
+            video_id, title, duration = entry.get("id"), entry.get("title"), entry.get("duration")
+            if (not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id) or video_id in seen
+                    or not isinstance(title, str) or not _duration(duration)
+                    or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds):
+                continue
+            if expected_duration is not None and not _full_duration_matches(duration, expected_duration):
+                continue
+            if (_words(title) & VARIANT_WORDS) - expected_words:
+                continue
+            seen.add(video_id)
+            result.append(_Candidate(video_id, title[:500], float(duration)))
+            if len(result) == 3:
+                break
+        return result
+
+    async def _prepare_audio(self, match, directory):
+        expected_duration = await self._expected_duration(match)
+        candidates = await self._search_candidates(match, expected_duration)
+        for index, candidate in enumerate(candidates):
+            source, target = directory / f"source-{index}.media", directory / f"music-{index}.mp3"
+            accepted = False
+            try:
+                response = await self._source_command("download", candidate.video_id, source,
+                    self.settings.music_full_max_size_mb * 1024 * 1024, self.settings.music_full_max_duration_seconds)
+                duration, size = response.get("duration"), response.get("size")
+                if (response.get("id") != candidate.video_id or not _duration(duration)
+                        or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
+                        or not _full_duration_matches(duration, expected_duration)
+                        or not isinstance(size, int) or not source.is_file()
+                        or size != source.stat().st_size or not 0 < size <= self.settings.music_full_max_size_mb * 1024 * 1024):
+                    continue
+                decoded_duration = await self._convert_audio(source, target, float(duration))
+                if not _full_duration_matches(decoded_duration, expected_duration):
+                    continue
+                if await self._verify_identity(target, match, decoded_duration, directory, index):
+                    accepted = True
+                    return target, decoded_duration, candidate.video_id
+            except FullMusicError:
+                continue
+            finally:
+                source.unlink(missing_ok=True)
+                if not accepted:
+                    target.unlink(missing_ok=True)
+        raise FullMusicError("Aynan shu qo‘shiqning tekshirilgan to‘liq audiosi topilmadi.")
+
+    async def _convert_audio(self, source, target, declared_duration):
+        max_bytes = self.settings.music_full_max_size_mb * 1024 * 1024
+        code, output = await _run_process(
+            audio_ffmpeg_binary(self.settings), "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
+            "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", source, "-map", "0:a:0", "-vn", "-sn", "-dn",
+            "-map_metadata", "-1", "-threads", "1", "-c:a", "libmp3lame", "-b:a", "192k",
+            "-t", str(self.settings.music_full_max_duration_seconds + 1), "-fs", str(max_bytes),
+            "-progress", "pipe:1", "-stats_period", "1", target,
+        )
+        progress = output.decode("ascii", errors="ignore")
+        timings = re.findall(r"(?m)^out_time_us=([0-9]+)\r?$", progress)
+        duration = int(timings[-1]) / 1_000_000 if timings else 0
+        tolerance = max(2, declared_duration * 0.02)
+        if (code != 0 or "progress=end" not in progress or not target.is_file()
+                or not 0 < target.stat().st_size <= max_bytes
+                or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
+                or abs(duration - declared_duration) > tolerance):
+            raise FullMusicError("Manba audiosi to‘liq emas yoki hajm limitidan katta.")
+        return duration
+
+    async def _verify_identity(self, path, expected, duration, directory, index):
+        expected_key = _track_key(expected)
+        if expected_key is None:
+            return False
+        for offset in (20, min(60, max(0, duration - 12))):
+            segment = directory / f"check-{index}-{offset}.wav"
+            try:
+                if not await self.recognizer._extract_segment(path, segment, offset):
+                    return False
+                actual = await self.recognizer._recognize_file(segment)
+                if _track_key(actual) != expected_key:
+                    return False
+            finally:
+                segment.unlink(missing_ok=True)
+        return True
+
+    async def close(self):
+        self._closed = True
+        tasks = list(self._inflight.values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._inflight.clear()
+        self._files.clear()
+        self._metadata.clear()
+        self._durations.clear()
+        if self._catalog_http is not None:
+            await self._catalog_http.aclose()

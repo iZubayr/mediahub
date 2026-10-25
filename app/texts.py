@@ -45,8 +45,9 @@ TEXT_DEFS: list[TextDef] = [
             "Bir daqiqalik limit: {requests_per_minute} ta so‘rov.\n"
             "Bir xabardagi havolalar bitta so‘rov hisoblanadi.\n"
             "Kunlik limit: {daily_download_limit} ta yuklash.\n\n"
-            "/audio — havolalardan faqat ovozni yuklash. Stop tugmasi rejimni o‘chiradi.\n\n"
+            "🎧 Video audiosi — har bir video ostidagi tugma shu videoning ovozini MP3 qiladi.\n\n"
             "🎵 Find music — shaxsiy chatdagi video ostidagi tugma qo‘shiq nomi va ijrochisini topadi.\n\n"
+            "⬇️ To‘liq audio — topilgan qo‘shiqning tekshirilgan to‘liq versiyasini MP3 sifatida yuklash.\n\n"
             "Inline: boshqa chatda bot username’i va Instagram havolasini yozib, chiqqan mediani tanlang.\n\n"
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
         ),

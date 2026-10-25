@@ -315,8 +315,8 @@ async def send_item(
     caption_base: str,
 ) -> CachedTelegramMedia | None:
     caption = f"{caption_base} • {index}/{total}" if total > 1 else caption_base
-    markup = music_markup(job.source_url, index - 1) if (
-        settings.music_enabled and job.chat_id == job.user_id
+    markup = music_markup(job.source_url, index - 1, music_enabled=settings.music_enabled) if (
+        job.chat_id == job.user_id
         and item.media_type == "video" and item.has_audio is not False
     ) else None
     # No download-to-disk or conversion fallback, including on upload errors.
@@ -471,8 +471,8 @@ async def send_cached_item(
                         cached.file_id,
                         caption,
                         settings.upload_timeout_seconds,
-                        reply_markup=music_markup(job.source_url) if (
-                            settings.music_enabled and job.chat_id == job.user_id and cached.media_type == "video"
+                        reply_markup=music_markup(job.source_url, music_enabled=settings.music_enabled) if (
+                            job.chat_id == job.user_id and cached.media_type == "video"
                         ) else None,
                     )
                     logger.info(

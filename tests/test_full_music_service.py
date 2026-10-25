@@ -1,0 +1,389 @@
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import wave
+
+import httpx
+import pytest
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError
+from aiogram.methods import SendAudio
+from aiogram.types import FSInputFile
+
+from app import full_music
+from app.full_music import FullMusicBusy, FullMusicError, FullMusicService, _Candidate
+from app.full_music_source import download as source_download, search as source_search
+
+
+def settings(tmp_path, **updates):
+    values = dict(music_full_enabled=True, music_full_concurrency=1, music_full_timeout_seconds=180,
+        music_full_max_duration_seconds=600, music_full_max_size_mb=24, music_full_cache_ttl_seconds=86400,
+        music_max_cache_entries=4, upload_timeout_seconds=180, temp_dir=str(tmp_path),
+        ffmpeg_binary="bundled")
+    values.update(updates)
+    return SimpleNamespace(**values)
+
+
+def match(key="53982678", **updates):
+    values = dict(title="I Will Survive", artist="Gloria Gaynor", shazam_key=key,
+                  apple_music_id="1475006475", duration_seconds=205.0)
+    values.update(updates)
+    return SimpleNamespace(**values)
+
+
+def bot(bot_id=123):
+    return SimpleNamespace(id=bot_id, send_audio=AsyncMock(return_value=SimpleNamespace(
+        audio=SimpleNamespace(file_id=f"confirmed-{bot_id}"))))
+
+
+@pytest.mark.asyncio
+async def test_remember_validates_ids_and_bounds_metadata(tmp_path, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(full_music, "monotonic", lambda: now[0])
+    service = FullMusicService(settings(tmp_path, music_max_cache_entries=2), None)
+    assert not service.remember(SimpleNamespace(title="old", artist="old"))
+    assert not service.remember(match("1:../file"))
+    assert not service.remember(match("0"))
+    for key in ("1", "2", "3"):
+        assert service.remember(match(key))
+    assert service.get_match("1") is None
+    assert service.get_match("3").shazam_key == "3"
+    now[0] += 86401
+    assert service.get_match("3") is None
+    await service.close()
+    assert not service.remember(match())
+
+
+@pytest.mark.asyncio
+async def test_confirmed_upload_is_reused_and_cache_is_bot_scoped(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+
+    async def prepare(expected, directory):
+        path = directory / "verified.mp3"
+        path.write_bytes(b"verified full audio")
+        return path, 205.0, "sMcWOaJFuw0"
+
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    first, second = bot(123), bot(456)
+    await service.send(first, match(title="<Song> & Test"), 1, 10)
+    sent = first.send_audio.await_args.kwargs
+    assert isinstance(sent["audio"], FSInputFile)
+    assert "&lt;Song&gt; &amp; Test" in sent["caption"]
+    assert sent["reply_parameters"].message_id == 10
+    assert not Path(sent["audio"].path).exists()
+    await service.send(first, match(), 2, 11)
+    assert first.send_audio.await_args.kwargs["audio"] == "confirmed-123"
+    assert first.send_audio.await_args.kwargs["chat_id"] == 2
+    await service.send(second, match(), 3, 12)
+    assert isinstance(second.send_audio.await_args.kwargs["audio"], FSInputFile)
+    assert service._prepare_audio.await_count == 2
+    assert list(tmp_path.iterdir()) == []
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_identical_inflight_requests_prepare_once_and_send_each_chat_once(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def prepare(expected, directory):
+        path = directory / "verified.mp3"
+        path.write_bytes(b"audio")
+        entered.set()
+        await release.wait()
+        return path, 205, "sMcWOaJFuw0"
+
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    sender = bot()
+    owner = asyncio.create_task(service.send(sender, match(), 1, 10))
+    await entered.wait()
+    waiter = asyncio.create_task(service.send(sender, match(), 2, 20))
+    await asyncio.sleep(0)
+    with pytest.raises(FullMusicBusy):
+        await service.send(sender, match("222"), 3, 30)
+    release.set()
+    await asyncio.gather(owner, waiter)
+    service._prepare_audio.assert_awaited_once()
+    assert [c.kwargs["chat_id"] for c in sender.send_audio.await_args_list] == [1, 2]
+    assert isinstance(sender.send_audio.await_args_list[0].kwargs["audio"], FSInputFile)
+    assert sender.send_audio.await_args_list[1].kwargs["audio"] == "confirmed-123"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_rejected_cached_file_is_evicted_then_prepared_once(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+
+    async def prepare(expected, directory):
+        path = directory / "verified.mp3"; path.write_bytes(b"audio")
+        return path, 205, "sMcWOaJFuw0"
+
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    sender = bot()
+    await service.send(sender, match(), 1, 10)
+    sender.send_audio.side_effect = [
+        TelegramBadRequest(method=SendAudio(chat_id=2, audio="old"), message="wrong file identifier"),
+        SimpleNamespace(audio=SimpleNamespace(file_id="fresh")),
+    ]
+    await service.send(sender, match(), 2, 20)
+    assert service._prepare_audio.await_count == 2
+    assert next(iter(service._files.values())).file_id == "fresh"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_first_upload_never_replays_or_caches(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+
+    async def prepare(expected, directory):
+        path = directory / "verified.mp3"; path.write_bytes(b"audio")
+        return path, 205, "sMcWOaJFuw0"
+
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    sender = bot()
+    sender.send_audio.side_effect = TelegramNetworkError(method=SendAudio(chat_id=1, audio="file"), message="timeout")
+    with pytest.raises(FullMusicError, match="tasdiqlanmadi"):
+        await service.send(sender, match(), 1, 10)
+    sender.send_audio.assert_awaited_once()
+    assert service._files == {}
+    assert service._inflight == {}
+    assert list(tmp_path.iterdir()) == []
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_uncertain_cached_upload_does_not_evict_or_redownload(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    service._files[(123, "53982678", "1475006475", 205.0)] = full_music._CachedAudio("old", 205, "sMcWOaJFuw0", 1e20)
+    service._prepare_audio = AsyncMock()
+    sender = bot()
+    sender.send_audio.side_effect = TimeoutError()
+    with pytest.raises(FullMusicError, match="tasdiqlanmadi"):
+        await service.send(sender, match(), 1, 10)
+    service._prepare_audio.assert_not_awaited()
+    assert next(iter(service._files.values())).file_id == "old"
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_preparation_and_cleans_files(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    entered = asyncio.Event()
+
+    async def prepare(expected, directory):
+        (directory / "source").write_bytes(b"temporary")
+        entered.set()
+        await asyncio.Event().wait()
+
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    sender = bot()
+    task = asyncio.create_task(service.send(sender, match(), 1, 10))
+    await entered.wait()
+    await service.close()
+    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], asyncio.CancelledError)
+    assert list(tmp_path.iterdir()) == []
+    sender.send_audio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_catalog_lookup_validates_identity_duration_and_caches(tmp_path):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, json={"results": [{"trackId": 1475006475, "kind": "song",
+            "trackName": "I Will Survive", "artistName": "Gloria Gaynor", "trackTimeMillis": 296107}]})
+
+    service = FullMusicService(settings(tmp_path), None)
+    service._catalog_http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    expected = match(duration_seconds=None)
+    assert await service._expected_duration(expected) == pytest.approx(296.107)
+    assert await service._expected_duration(expected) == pytest.approx(296.107)
+    assert len(calls) == 1
+    assert str(calls[0].url).startswith("https://itunes.apple.com/lookup?")
+    assert calls[0].url.params["id"] == "1475006475"
+    await service.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"trackId": 999}, {"artistName": "Someone Else"}, {"trackName": "Different Song"},
+    {"trackTimeMillis": 30000}, {"trackTimeMillis": None}, {"kind": "music-video"},
+])
+async def test_catalog_mismatch_or_preview_fails_before_search(tmp_path, change):
+    record = {"trackId": 1475006475, "kind": "song", "trackName": "I Will Survive",
+              "artistName": "Gloria Gaynor", "trackTimeMillis": 296107, **change}
+    service = FullMusicService(settings(tmp_path), None)
+    service._catalog_http = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"results": [record]})))
+    service._source_command = AsyncMock()
+    with pytest.raises(FullMusicError, match="davomiyligini"):
+        await service._prepare_audio(match(duration_seconds=None), tmp_path)
+    service._source_command.assert_not_awaited()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_no_catalog_id_fails_closed(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    with pytest.raises(FullMusicError, match="davomiyligini"):
+        await service._expected_duration(match(duration_seconds=None, apple_music_id=""))
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_search_scans_twelve_metadata_rows_but_downloads_at_most_three_full_candidates(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    rows = [
+        {"id": "6dYWe1c3OyU", "title": "I Will Survive", "duration": 194},
+        {"id": "AAAAAAAAAAA", "title": "I Will Survive Album Mix", "duration": 2299},
+        {"id": "BBBBBBBBBBB", "title": "I Will Survive Live", "duration": 296},
+        {"id": "not-an-id", "title": "I Will Survive", "duration": 296},
+    ] + [{"id": c * 11, "title": "I Will Survive Full Version", "duration": 296} for c in "CDEFG"]
+    service._source_command = AsyncMock(return_value={"entries": rows})
+    candidates = await service._search_candidates(match(), 296.107)
+    assert [c.video_id for c in candidates] == [c * 11 for c in "CDE"]
+    assert "full album version" in service._source_command.await_args.args[1]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_two_distinct_fingerprints_require_exact_key_and_safe_short_song_offsets(tmp_path):
+    recognizer = SimpleNamespace(_extract_segment=AsyncMock(return_value=True),
+        _recognize_file=AsyncMock(side_effect=[match(), match()]))
+    service = FullMusicService(settings(tmp_path), recognizer)
+    assert await service._verify_identity(tmp_path / "audio", match(), 60, tmp_path, 0)
+    assert [call.args[2] for call in recognizer._extract_segment.await_args_list] == [20, 48]
+    recognizer._recognize_file.side_effect = [match(), match("999")]
+    assert not await service._verify_identity(tmp_path / "audio", match(), 205, tmp_path, 1)
+    recognizer._recognize_file.side_effect = [None]
+    assert not await service._verify_identity(tmp_path / "audio", match(), 205, tmp_path, 2)
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_rejected_candidate_is_deleted_before_trying_next_and_verified_file_retained(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    service._search_candidates = AsyncMock(return_value=[
+        _Candidate("AAAAAAAAAAA", "Song", 205), _Candidate("BBBBBBBBBBB", "Song", 205)])
+    seen = []
+
+    async def source(command, video_id, path, *args):
+        if seen:
+            assert not (tmp_path / "music-0.mp3").exists()
+            assert not (tmp_path / "source-0.media").exists()
+        seen.append(video_id)
+        path.write_bytes(b"source")
+        return {"id": video_id, "size": 6, "duration": 205}
+
+    async def convert(source, target, duration):
+        target.write_bytes(b"converted")
+        return 205
+
+    service._source_command = AsyncMock(side_effect=source)
+    service._convert_audio = AsyncMock(side_effect=convert)
+    service._verify_identity = AsyncMock(side_effect=[False, True])
+    target, duration, video_id = await service._prepare_audio(match(), tmp_path)
+    assert target == tmp_path / "music-1.mp3" and target.is_file()
+    assert duration == 205 and video_id == "BBBBBBBBBBB"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["music-1.mp3"]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_same_fingerprint_radio_edit_rejected_by_catalog_duration_before_download(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    service._search_candidates = AsyncMock(return_value=[_Candidate("6dYWe1c3OyU", "Song", 296)])
+
+    async def source(command, video_id, path, *args):
+        path.write_bytes(b"radio-edit")
+        return {"id": video_id, "size": 10, "duration": 194}
+
+    service._source_command = AsyncMock(side_effect=source)
+    service._convert_audio = AsyncMock()
+    service._verify_identity = AsyncMock(return_value=True)
+    with pytest.raises(FullMusicError, match="topilmadi"):
+        await service._prepare_audio(match(duration_seconds=296.107), tmp_path)
+    service._convert_audio.assert_not_awaited()
+    service._verify_identity.assert_not_awaited()
+    assert list(tmp_path.iterdir()) == []
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_real_ffmpeg_full_decode_rejects_truncated_declared_duration(tmp_path):
+    service = FullMusicService(settings(tmp_path), None)
+    source = tmp_path / "source.wav"
+    with wave.open(str(source), "wb") as audio:
+        audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000)
+        audio.writeframes(b"\x01\x00" * (8000 * 75))
+    assert await service._convert_audio(source, tmp_path / "full.mp3", 75) == pytest.approx(75, abs=0.1)
+    with pytest.raises(FullMusicError, match="to‘liq emas"):
+        await service._convert_audio(source, tmp_path / "truncated.mp3", 120)
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_subprocess_output_bound_kills_worker_and_cancellation_reaps_tree(monkeypatch):
+    process = SimpleNamespace(stdout=SimpleNamespace(read=AsyncMock(side_effect=[b"too much"])),
+                              returncode=None, wait=AsyncMock(return_value=0))
+    monkeypatch.setattr(full_music.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    kill = AsyncMock()
+    monkeypatch.setattr(full_music, "_kill_tree", kill)
+    with pytest.raises(FullMusicError, match="kutilmagan"):
+        await full_music._run_process("worker", stdout_limit=2)
+    kill.assert_awaited_once_with(process)
+    entered = asyncio.Event()
+
+    async def block(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    process.stdout.read = AsyncMock(side_effect=block)
+    kill.reset_mock()
+    task = asyncio.create_task(full_music._run_process("worker"))
+    await entered.wait(); task.cancel()
+    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], asyncio.CancelledError)
+    kill.assert_awaited_once_with(process)
+
+
+def test_source_worker_search_is_anonymous_bounded_and_returns_no_stream_urls(monkeypatch):
+    import yt_dlp
+    options = []
+
+    class Downloader:
+        def __init__(self, opts): options.append(opts)
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def extract_info(self, query, download):
+            assert query.startswith("ytsearch12:") and download is False
+            return {"entries": [{"id": "sMcWOaJFuw0", "title": "Carefree", "duration": 205,
+                                 "url": "https://signed-secret-url.test", "channel": "Kevin MacLeod"}]}
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", Downloader)
+    result = source_search("Kevin MacLeod Carefree")
+    assert result["entries"][0]["id"] == "sMcWOaJFuw0"
+    assert "url" not in result["entries"][0]
+    assert options[0]["cookiefile"] is None and options[0]["proxy"] == ""
+    assert options[0]["remote_components"] == set()
+    assert options[0]["retries"] == 0
+
+
+def test_source_worker_enforces_real_bytes_and_preview_duration(monkeypatch, tmp_path):
+    import yt_dlp
+
+    class Downloader:
+        def __init__(self, opts): self.options = opts
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+        def extract_info(self, url, download):
+            assert url == "https://www.youtube.com/watch?v=sMcWOaJFuw0"
+            assert self.options["match_filter"]({"duration": 30})
+            self.options["progress_hooks"][0]({"downloaded_bytes": 2049})
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", Downloader)
+    with pytest.raises(ValueError, match="byte limit"):
+        source_download("sMcWOaJFuw0", tmp_path / "source", 2048, 600)
+    with pytest.raises(ValueError, match="video ID"):
+        source_download("https://evil.test", tmp_path / "source", 2048, 600)

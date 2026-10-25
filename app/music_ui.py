@@ -10,11 +10,13 @@ from .validation import validate_instagram_url
 
 
 MUSIC_CALLBACK_PREFIX = "music:find:"
+FULL_MUSIC_CALLBACK_PREFIX = "music:audio:"
+POST_AUDIO_CALLBACK_PREFIX = "audio:post:"
 _SOURCE_PATH = re.compile(r"/(p|reel|reels|tv)/([A-Za-z0-9_-]+)/?")
 _CALLBACK = re.compile(r"music:find:(p|reel|tv):([A-Za-z0-9_-]{1,40}):([0-9]{1,3})")
 
 
-def music_markup(source_url: str, item_index: int = 0) -> InlineKeyboardMarkup | None:
+def music_markup(source_url: str, item_index: int = 0, *, music_enabled: bool = True) -> InlineKeyboardMarkup | None:
     """Keep only a validated post identifier, never CDN URLs or credentials."""
     try:
         validated = validate_instagram_url(source_url)
@@ -30,9 +32,16 @@ def music_markup(source_url: str, item_index: int = 0) -> InlineKeyboardMarkup |
     data = f"{MUSIC_CALLBACK_PREFIX}{kind}:{code}:{item_index}"
     if len(data.encode()) > 64:
         return None
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="🎵 Find music", callback_data=data),
-    ]])
+    buttons = [InlineKeyboardButton(text="🎵 Find music", callback_data=data)] if music_enabled else []
+    buttons.append(InlineKeyboardButton(text="🎧 Video audiosi",
+        callback_data=data.replace(MUSIC_CALLBACK_PREFIX, POST_AUDIO_CALLBACK_PREFIX, 1)))
+    return InlineKeyboardMarkup(inline_keyboard=[buttons])
+
+
+def post_audio_source(data: str) -> tuple[str, int] | None:
+    if not data.startswith(POST_AUDIO_CALLBACK_PREFIX):
+        return None
+    return music_source(data.replace(POST_AUDIO_CALLBACK_PREFIX, MUSIC_CALLBACK_PREFIX, 1))
 
 
 def music_source(data: str) -> tuple[str, int] | None:

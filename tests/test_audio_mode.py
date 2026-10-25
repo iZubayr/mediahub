@@ -36,7 +36,7 @@ def dispatch(monkeypatch):
     save = AsyncMock()
     stop = AsyncMock(return_value={"command_message_id": 1, "status_message_id": 20})
     monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)
-    monkeypatch.setattr(bot_module, "save_audio_session", save)
+    monkeypatch.setattr(audio_mode, "save_audio_session", save)
     monkeypatch.setattr(bot_module, "stop_audio_session", stop)
     settings = Settings(TELEGRAM_BOT_TOKEN="123456:ABCDEFabcdefGHIJKLmnopQRSTUVwxyz1234567")
     dispatcher = create_dispatcher(settings, MagicMock())
@@ -55,14 +55,13 @@ async def stop_update(dispatcher, bot, status_id=20, user_id=777):
 
 
 @pytest.mark.asyncio
-async def test_audio_command_registers_session_and_stop_button(dispatch):
+async def test_legacy_audio_command_points_to_post_button_without_enabling_a_mode(dispatch):
     dispatcher, bot, enqueue, save, _ = dispatch
     await dispatcher.feed_update(bot, Update(update_id=1, message=message("/audio")))
     sent = bot.call_args.args[0]
-    assert "Audio rejimi yoqildi" in sent.text
-    button = sent.reply_markup.inline_keyboard[0][0]
-    assert button.text == "⏹ Stop" and button.callback_data == "audio:stop"
-    assert save.await_args.args[1:] == (777, 777, 1, 20)
+    assert "Video audiosi" in sent.text
+    assert sent.reply_markup is None
+    save.assert_not_awaited()
     enqueue.assert_not_awaited()
 
 
@@ -93,26 +92,26 @@ async def test_stale_stop_does_not_delete_new_session(dispatch):
 
 
 @pytest.mark.asyncio
-async def test_repeated_audio_replaces_and_cleans_previous_controls(dispatch, monkeypatch):
+async def test_legacy_audio_command_does_not_create_or_change_session_state(dispatch, monkeypatch):
     dispatcher, bot, _, save, _ = dispatch
-    monkeypatch.setattr(bot_module, "get_audio_session", AsyncMock(return_value={
+    monkeypatch.setattr(audio_mode, "get_audio_session", AsyncMock(return_value={
         "command_message_id": 2, "status_message_id": 3,
     }))
     await dispatcher.feed_update(bot, Update(update_id=1, message=message("/audio", message_id=4)))
-    assert save.await_args.args[1:] == (777, 777, 4, 20)
-    assert [call.kwargs["message_id"] for call in bot.delete_message.await_args_list] == [2, 3]
+    save.assert_not_awaited()
+    bot.delete_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("audio_enabled", [True, False])
-async def test_all_links_capture_audio_mode_at_submission(dispatch, monkeypatch, audio_enabled):
+async def test_all_links_always_send_posts_even_with_an_old_audio_session(dispatch, monkeypatch, audio_enabled):
     dispatcher, bot, enqueue, _, _ = dispatch
-    monkeypatch.setattr(bot_module, "get_audio_session", AsyncMock(return_value={} if audio_enabled else None))
+    monkeypatch.setattr(audio_mode, "get_audio_session", AsyncMock(return_value={} if audio_enabled else None))
     await dispatcher.feed_update(bot, Update(update_id=1, message=message(
         "https://instagram.com/reel/AAA/ https://instagram.com/reel/BBB/",
     )))
     assert enqueue.await_count == 2
-    assert all(call.args[0].audio_only is audio_enabled for call in enqueue.await_args_list)
+    assert all(call.args[0].audio_only is False for call in enqueue.await_args_list)
 
 
 @pytest.mark.asyncio
@@ -129,20 +128,21 @@ async def test_stop_then_next_link_returns_to_normal_media(dispatch, monkeypatch
         current = None
         return old
 
-    monkeypatch.setattr(bot_module, "get_audio_session", get_session)
+    monkeypatch.setattr(audio_mode, "get_audio_session", get_session)
     stop.side_effect = stop_session
     await dispatcher.feed_update(bot, Update(update_id=1, message=message("https://instagram.com/reel/AAA/")))
     await stop_update(dispatcher, bot)
     await dispatcher.feed_update(bot, Update(update_id=2, message=message("https://instagram.com/reel/BBB/")))
-    assert [call.args[0].audio_only for call in enqueue.await_args_list] == [True, False]
+    assert [call.args[0].audio_only for call in enqueue.await_args_list] == [False, False]
 
 
 @pytest.mark.asyncio
-async def test_unreadable_mode_never_falls_back_to_sending_video(dispatch, monkeypatch):
+async def test_old_mode_database_is_not_needed_to_send_a_post(dispatch, monkeypatch):
     dispatcher, bot, enqueue, _, _ = dispatch
-    monkeypatch.setattr(bot_module, "get_audio_session", AsyncMock(side_effect=asyncpg.PostgresError()))
+    monkeypatch.setattr(audio_mode, "get_audio_session", AsyncMock(side_effect=asyncpg.PostgresError()))
     await dispatcher.feed_update(bot, Update(update_id=1, message=message("https://instagram.com/reel/AAA/")))
-    enqueue.assert_not_awaited()
+    enqueue.assert_awaited_once()
+    assert enqueue.await_args.args[0].audio_only is False
 
 
 @pytest.mark.asyncio

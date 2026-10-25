@@ -1,0 +1,157 @@
+import asyncio
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiogram.types import CallbackQuery, Chat, Message, Update, User, Video
+
+from app import bot as bot_module, post_audio
+from app.config import Settings
+from app.full_music import FullMusicBusy, FullMusicService
+from app.music import MusicBusy, MusicMatch, MusicService
+from app.music_ui import music_markup
+from app.post_audio import PostAudioService
+
+
+def video():
+    return Video(file_id="source", file_unique_id="source-unique", width=640, height=360, duration=90, file_size=100)
+
+
+@pytest.mark.asyncio
+async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeypatch):
+    slots = asyncio.Semaphore(1)
+    service = PostAudioService(Settings(TEMP_DIR=str(tmp_path)), SimpleNamespace(_work_slots=slots, downloader=None))
+
+    async def download(bot, url, index, metadata, target):
+        target.write_bytes(b"source")
+
+    async def extract(source, target, settings):
+        assert slots.locked()
+        target.write_bytes(b"prepared MP3")
+
+    service._reader._download_source = AsyncMock(side_effect=download)
+    prepare = AsyncMock(side_effect=extract)
+    monkeypatch.setattr(post_audio, "extract_audio", prepare)
+    sender = SimpleNamespace(id=999, send_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="confirmed"))))
+    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20)
+    first = sender.send_audio.await_args.kwargs
+    assert first["reply_parameters"].message_id == 20
+    assert not Path(first["audio"].path).exists()
+    assert not slots.locked()
+    assert not list(tmp_path.rglob("*.mp3"))
+    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 888, 21)
+    assert sender.send_audio.await_args.kwargs["audio"] == "confirmed"
+    prepare.assert_awaited_once()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_post_extraction_cleans_files_and_releases_slot(tmp_path):
+    slots, entered = asyncio.Semaphore(1), asyncio.Event()
+    service = PostAudioService(Settings(TEMP_DIR=str(tmp_path)), SimpleNamespace(_work_slots=slots, downloader=None))
+
+    async def download(bot, url, index, metadata, target):
+        target.write_bytes(b"partial")
+        entered.set()
+        await asyncio.Event().wait()
+
+    service._reader._download_source = download
+    task = asyncio.create_task(service.send(SimpleNamespace(id=999), "https://instagram.com/reel/AAA/", 0, video(), 777, 20))
+    await entered.wait()
+    task.cancel()
+    assert isinstance((await asyncio.gather(task, return_exceptions=True))[0], asyncio.CancelledError)
+    assert not slots.locked()
+    assert not list(tmp_path.iterdir())
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_recognition_and_full_download_reject_a_held_shared_work_slot(tmp_path):
+    settings = Settings(TEMP_DIR=str(tmp_path))
+    recognition = MusicService(settings)
+    full = FullMusicService(settings, recognition)
+    recognition._recognize_video = AsyncMock()
+    full._prepare_audio = AsyncMock()
+    async with recognition._work_slots:
+        with pytest.raises(MusicBusy):
+            await recognition.recognize(None, None, 0, video())
+        with pytest.raises(FullMusicBusy):
+            await full.send(SimpleNamespace(id=999), MusicMatch("Song", "Artist", shazam_key="123"), 777, 20)
+    recognition._recognize_video.assert_not_awaited()
+    full._prepare_audio.assert_not_awaited()
+    await full.close()
+    await recognition.close()
+
+
+def message(user_id=777, *, has_video=True, keyboard=True):
+    return Message(message_id=10, date=datetime.now(timezone.utc), chat=Chat(id=user_id, type="private"),
+        from_user=User(id=999, is_bot=True, first_name="Bot"), video=video() if has_video else None,
+        reply_markup=music_markup("https://instagram.com/reel/AAA/", music_enabled=False) if keyboard else None)
+
+
+@pytest.fixture
+def dispatcher(monkeypatch):
+    monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
+    service = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
+    monkeypatch.setattr(bot_module, "PostAudioService", lambda *args: service)
+    dispatch = bot_module.create_dispatcher(Settings(MUSIC_ENABLED=False), MagicMock())
+    sender = AsyncMock()
+    sender.id = 999
+    sender.send_message.return_value = message()
+    return dispatch, sender, service
+
+
+async def feed(dispatch, sender, *, user_id=777, card=None, data="audio:post:reel:AAA:0", update_id=1):
+    callback = CallbackQuery(id=f"cb-{update_id}", from_user=User(id=user_id, is_bot=False, first_name="User"),
+        chat_instance="chat", message=card or message(), data=data)
+    await dispatch.feed_update(sender, Update(update_id=update_id, callback_query=callback))
+
+
+async def finish(dispatch):
+    await asyncio.gather(*tuple(dispatch["music_tasks"]))
+    await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_post_button_extracts_clicked_video_even_when_recognition_disabled(dispatcher):
+    dispatch, sender, service = dispatcher
+    await feed(dispatch, sender)
+    await finish(dispatch)
+    args = service.send.await_args.args
+    assert args[0] is sender and args[1].endswith("/reel/AAA/")
+    assert args[2] == 0 and args[3].file_id == "source" and args[4:] == (777, 10)
+    assert "Video audiosi yuborildi" in sender.edit_message_text.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", [{"user_id":888}, {"card":message(has_video=False)},
+    {"card":message(keyboard=False)}, {"data":"audio:post:reel:OTHER:0"}, {"data":"audio:post:reel:AAA:1"}])
+async def test_invalid_post_callback_never_prepares_audio(dispatcher, invalid):
+    dispatch, sender, service = dispatcher
+    await feed(dispatch, sender, **invalid)
+    await finish(dispatch)
+    service.send.assert_not_awaited()
+    sender.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_post_audio_blocks_another_users_heavy_audio_job(dispatcher):
+    dispatch, sender, service = dispatcher
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def send(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    service.send.side_effect = send
+    await feed(dispatch, sender)
+    await started.wait()
+    try:
+        await feed(dispatch, sender, user_id=888, card=message(888), update_id=2)
+        assert service.send.await_count == 1
+        assert len(dispatch["music_tasks"]) == 1
+    finally:
+        release.set()
+        await finish(dispatch)

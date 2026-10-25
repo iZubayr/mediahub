@@ -13,7 +13,9 @@ class MediaTransport:
             timeout=httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15),
             limits=httpx.Limits(max_connections=24, max_keepalive_connections=20, keepalive_expiry=30),
         )
-        self.audio_slots = asyncio.Semaphore(settings.audio_concurrency)
+        # Recognition, extraction and full-song preparation share one heavy
+        # slot. Ordinary bounded video relays do not consume it.
+        self.audio_slots = asyncio.Semaphore(1)
 
     async def close(self):
         await self.client.aclose()

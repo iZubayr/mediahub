@@ -16,23 +16,48 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   Server videodan 12 soniyalik ovoz ajratadi, topilmasa keyingi 12 soniyani
   tekshiradi. Shazam’ga qisqa audioning raqamli izi (fingerprint) yuboriladi;
   Telegram bot tokeni va fayl manzili yuborilmaydi. Vaqtinchalik video va
-  audio fayllar qidirish tugaganda o‘chiriladi. To‘liq qo‘shiq MP3 berilmaydi.
-  Standart: bir vaqtda 2 qidirish, foydalanuvchiga daqiqasiga 3 urinish,
-  topilgan natija uchun 24 soatlik, ko‘pi bilan 512 elementli process keshi.
+  audio fayllar qidirish tugaganda o‘chiriladi.
+  Barcha og‘ir audio ishlari uchun bitta umumiy joy bor; band paytda yangi
+  so‘rov kutish navbatiga yig‘ilmaydi. Foydalanuvchiga daqiqasiga 3 urinish,
+  topilgan natija uchun 24 soatlik, ko‘pi bilan 128 elementli process keshi.
   `MUSIC_ENABLED=false` funksiyani o‘chiradi; qolgan `MUSIC_*` sozlamalari
   `.env.example`da. Kesh va daqiqalik limit bot restartida yangilanadi.
   20 MB’dan katta yoki Telegram’dan olinmagan video uchun faqat bitta
   videoli Reel/TV manbasidan qayta olishga uriniladi. Carousel yoki `/p/`
   postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
-- `/audio` — shaxsiy chatda keyingi havolalardan faqat MP3 audio yuboradi.
-  Audio tagida odatdagi manba havolasi va admin sozlagan caption qoladi.
-  `⏹ Stop` rejimni o‘chiradi, `/audio` va tugmali holat xabarlarini o‘chiradi;
-  keyingi havolalar odatiy media sifatida ishlanadi. Navbatga kirgan ish o‘z
-  rejimini saqlaydi. Ovozsiz video yoki rasmdan audio yuborilmaydi;
+- **`⬇️ To‘liq audio`** — Shazam natijasi ostidagi tugma public YouTube’dan
+  to‘liq qo‘shiqni qidiradi. Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
+  audioning ikki joyi yana Shazam bilan solishtiriladi. Dastlabki recording
+  ID mos kelmasa, boshqa cover/remix yoki noma’lum yozuv yuborilmaydi.
+  Shazam’dagi Apple Music ID orqali katalog davomiyligi olinadi; qo‘shiq
+  va ijrochi nomi ham tasdiqlanadi. Butun fayl dekodlanib MP3 qilinadi;
+  hajm va katalog davomiyligiga mosligi tekshiriladi. Davomiylikni tasdiqlab
+  bo‘lmasa, qisqartirilgan variant «to‘liq» deb yuborilmaydi.
+  Standart chegaralar: 60–600 soniya, manba uchun 24 MiB, bitta tayyorlash,
+  180 soniyalik umumiy muddat. Noto‘g‘ri, qisqa, yopiq yoki tekshirilmagan
+  natija uchun tushunarli xabar chiqadi. Tekshiruv qo‘shiqning ikki namunasiga
+  va davomiyligiga asoslanadi; barcha nashr/remikslarni qamrash kafolatlanmaydi.
+  API kaliti, cookie va pullik proxy ishlatilmaydi. 256 MiB hostingda
+  qo‘shimcha JS jarayoni ishga tushirilmaydi. JS talab qiladigan formatlar
+  mavjud bo‘lmasa, tushunarli xato qaytariladi. Audio fayllar RAM’da
+  yig‘ilmaydi, vaqtinchalik diskka oqim bilan yoziladi. FFmpeg va native
+  hisoblash bitta thread ishlatadi; jarayonlar muddat tugaganda bekor qilinadi.
+  Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa yoki bot RSS’i 248 MiB’dan
+  oshsa, yangi og‘ir ish boshlanmaydi. Platforma xotira metrikalarini yashirsa,
+  bitta slot, hajm/muddat va JS jarayonini o‘chirish chegaralari saqlanadi.
+  `MUSIC_FULL_ENABLED=false` to‘liq audio tugmasini o‘chiradi. YouTube server
+  IP’ni cheklashi yoki faylni hudud bo‘yicha yopishi mumkin; bunday holatda
+  bot tekshirilmagan manbaga o‘tmaydi. Hostingning trafik/CPU limitlari saqlanadi.
+  Natija metadatasi va tasdiqlangan Telegram audio `file_id` keshi restartgacha
+  saqlanadi. `file_id` bot va qo‘shiq ID’si bo‘yicha alohida keshlanadi;
+- **`🎧 Video audiosi`** — har bir ovozli post/Reel videosi ostidagi tugma
+  aynan shu video ovozini MP3 qiladi. Alohida audio rejimi va Stop kerak emas;
+  keyingi havolalar doim odatiy post bo‘lib keladi. Eski `/audio` buyrug‘i
+  endi video ostidagi tugmaga yo‘naltiradi. Oldingi navbatdagi ishlar tugaydi;
 - **inline rejim** — boshqa chatda `@hubm_bot <Instagram havolasi>` yozilganda
   public video va rasmlar tanlash uchun chiqadi. Natija bosilganda o‘sha
   chatga media yuboriladi; carousel elementlari alohida tanlanadi.
-  `/start`, `/audio`, story va admin panel odatdagidek ishlaydi;
+  `/start`, story va admin panel odatdagidek ishlaydi;
 - public Reel, video, rasm va carousel uchun downloader adapteri —
   `yt-dlp` orqali, `ignore_no_formats_error=True` bilan carousel’dagi har
   bir slaydni alohida qayta ishlaydi; format topilmagan (rasm) slaydlar
@@ -150,17 +175,14 @@ botning shaxsiy chati va inline bir public story metadata keshini ishlatadi.
 Tashqi pullik API kerak emas; server trafik va CPU limitlari saqlanadi.
 
 Oddiy media stream rejimida ishlaydi, tizim FFmpeg/ffprobe vositalari kerak emas.
-`/audio` uchun standartda `imageio-ffmpeg` wheel bilan keladigan kichikroq
+Video audiosi uchun standartda `imageio-ffmpeg` wheel bilan keladigan kichikroq
 FFmpeg ishlatiladi; serverdagi tizim FFmpeg’i tanlanmaydi. Serverda alohida
 `apt install` kerak emas. Boshqa FFmpeg’ni ataylab ishlatish kerak bo‘lsa,
 `FFMPEG_BINARY=/to‘liq/yo‘l/ffmpeg` beriladi. Audio tayyorlashda manba vaqtincha `TEMP_DIR`
 ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
-Audio muqovasiga botning Telegram profil rasmi qo‘yiladi. Uning 320 px’dan
-katta bo‘lmagan JPEG nusxasi 10 daqiqa RAM’da saqlanadi va audio tayyorlash
-bilan parallel olinadi. Rasm olinmasa, audio yuborish davom etadi.
-Audio tayyorlash `AUDIO_CONCURRENCY=2` bilan cheklangan; bu oddiy video
-oqimlarini to‘xtatmaydi. Yuborilgan bitta MP3 Telegram `file_id` orqali qayta
-ishlatiladi; bot rasmi o‘zgarsa, eski muqovali audio keshi ishlatilmaydi.
+Qo‘shiqni topish, to‘liq MP3 va videodan audio ajratish bitta umumiy slotdan
+foydalanadi; oddiy video oqimlari bu slotni kutmaydi. Yuborilgan MP3 Telegram
+`file_id` orqali qayta ishlatiladi; vaqtinchalik manba va MP3 o‘chiriladi.
 Task xatosi qolgan yuklashlarni to‘xtatmaydi. Xatolar yagona `ADMIN_IDS`
 hisobiga yoki `ERROR_NOTIFY_CHAT_ID` bilan belgilangan bitta oluvchiga
 yuboriladi. Takroriy ogohlantirishlar cheklanadi, token va manba URL yuborilmaydi.
@@ -182,7 +204,7 @@ albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
 STORY_ANONYMOUS_PROVIDER=storysaver
 WORKER_CONCURRENCY=10
-AUDIO_CONCURRENCY=2
+AUDIO_CONCURRENCY=1
 WEBHOOK_UPDATE_WORKERS=4
 DATABASE_POOL_MIN_SIZE=2
 # 0 = avtomatik hisoblash; ko‘pi bilan 20 ulanish.
