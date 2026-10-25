@@ -25,7 +25,7 @@ from .audio import audio_ffmpeg_binary
 from .audio_cache import AudioResultCache
 from .audio_timing import audio_slot, audio_stage
 from .audio_cover import audio_thumbnail, bot_audio_cover
-from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
+from .audio_resources import AudioSlots, audio_memory_available, audio_memory_pressure, audio_reserve_mb
 from .errors import InvalidInstagramUrl, MediaHubError
 from .music_candidates import rank_candidates, search_query
 from .validation import validate_instagram_url
@@ -135,6 +135,19 @@ async def _run_process(*args, stdout_limit=MAX_STDOUT):
     )
     logger.info("audio_child_started kind=%s", role)
     completed = False
+    memory_rejected = False
+
+    async def monitor_memory():
+        nonlocal memory_rejected
+        while process.returncode is None:
+            if audio_memory_pressure():
+                memory_rejected = True
+                logger.warning("audio_child_memory_rejected kind=%s", role)
+                await _kill_tree(process)
+                return
+            await asyncio.sleep(0.05)
+
+    watcher = asyncio.create_task(monitor_memory(), name=f"audio-memory-{role}")
     try:
         output = bytearray()
         while True:
@@ -146,8 +159,12 @@ async def _run_process(*args, stdout_limit=MAX_STDOUT):
             output.extend(chunk)
         code = await process.wait()
         completed = True
+        if memory_rejected:
+            raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
         return code, bytes(output)
     finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
         if not completed:
             await _kill_tree(process)
         logger.info("audio_child_finished kind=%s code=%s elapsed_ms=%.0f",

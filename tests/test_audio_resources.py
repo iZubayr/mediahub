@@ -1,16 +1,22 @@
 from app import audio_resources
+import pytest
 
 
-def test_idle_webhook_rss_does_not_double_count_shared_pages_when_pss_is_available(monkeypatch):
+@pytest.fixture(autouse=True)
+def no_real_children_in_unit_memory_readings(monkeypatch):
+    monkeypatch.setattr(audio_resources, "_children_memory", lambda **kwargs: (0, 0))
+
+
+def test_low_pss_cannot_override_a_nearly_full_rss_budget(monkeypatch):
     monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
     def read(path):
         if str(path).endswith("smaps_rollup"):
             return "Pss: 168000 kB\nSwapPss: 0 kB\n"
         return "VmRSS: 209818 kB\n"
     monkeypatch.setattr(audio_resources.Path, "read_text", read)
-    # Production was idle at 204.9 MiB RSS. Adding a 56 MiB child to that
-    # shared-page-inclusive figure rejected every full song before download.
-    assert audio_resources.audio_memory_available(56)
+    # This previously admitted another worker to the crashing 256 MiB bot.
+    # Reducing the framework footprint provides real space for that worker.
+    assert not audio_resources.audio_memory_available(56)
 
 
 def test_genuine_pss_pressure_still_rejects_the_source_worker(monkeypatch):
@@ -37,10 +43,11 @@ def test_memory_snapshot_reports_the_budget_used_for_admission(monkeypatch):
         return "Pss: 180224 kB\nSwapPss: 1024 kB\n" if str(path).endswith("smaps_rollup") else "VmRSS: 210000 kB\n"
     monkeypatch.setattr(audio_resources.Path,"read_text",read)
     snapshot=audio_resources.audio_memory_snapshot()
-    assert snapshot["basis"]=="pss"
-    assert snapshot["used_mb"]==177
+    assert snapshot["basis"]=="process_tree_rss"
+    assert snapshot["used_mb"]==205.1
     assert snapshot["budget_mb"]==256
-    assert snapshot["headroom_mb"]==79
+    assert snapshot["safe_budget_mb"]==240
+    assert snapshot["headroom_mb"]==34.9
 
 
 def test_invalid_pss_never_bypasses_the_rss_fallback(monkeypatch):
@@ -49,7 +56,7 @@ def test_invalid_pss_never_bypasses_the_rss_fallback(monkeypatch):
         return "Pss: 0 kB\n" if str(path).endswith("smaps_rollup") else "VmRSS: 320000 kB\n"
     monkeypatch.setattr(audio_resources.Path,"read_text",read)
     assert not audio_resources.audio_memory_available(56)
-    assert audio_resources.audio_memory_snapshot()["basis"]=="rss"
+    assert audio_resources.audio_memory_snapshot()["basis"]=="process_tree_rss"
 
 
 def test_visible_cgroup_pressure_rejects_audio_before_creating_a_child(monkeypatch):
@@ -69,7 +76,7 @@ def test_parent_rss_ceiling_applies_without_a_visible_cgroup(monkeypatch):
 
 def test_fallback_reserves_child_memory_inside_the_256_mib_budget(monkeypatch):
     monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
-    monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: "VmRSS: 211600 kB\n")
+    monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: "VmRSS: 190000 kB\n")
     assert audio_resources.audio_memory_available(48)
     assert not audio_resources.audio_memory_available(64)
     monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: "VmRSS: 230000 kB\n")
@@ -89,7 +96,7 @@ def test_pressure_reclaims_unused_pages_before_deciding_admission(monkeypatch):
     rss = [230000]
     monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: f"VmRSS: {rss[0]} kB\n")
     def reclaim():
-        rss[0] = 200000
+        rss[0] = 190000
     monkeypatch.setattr(audio_resources, "_release_unused_memory", reclaim)
     assert audio_resources.audio_memory_available(48)
 

@@ -494,6 +494,7 @@ async def test_high_rss_rejects_full_music_before_starting_source_child(tmp_path
     from app import audio_resources
     monkeypatch.setattr(full_music, "audio_memory_available", audio_resources.audio_memory_available)
     monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
+    monkeypatch.setattr(audio_resources, "_children_memory", lambda **kwargs: (0, 0))
     rss = [211968]
     monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: f"VmRSS: {rss[0]} kB\n")
     monkeypatch.setattr(audio_resources, "_release_unused_memory", lambda: None)
@@ -505,7 +506,7 @@ async def test_high_rss_rejects_full_music_before_starting_source_child(tmp_path
     service._prepare_audio.assert_not_awaited()
     sender.send_audio.assert_not_awaited()
     assert not service._inflight and not service._work_slots.locked()
-    rss[0] = 185 * 1024
+    rss[0] = 175 * 1024
     async def prepare(expected, directory, **metadata):
         path = directory / "verified.m4a"
         path.write_bytes(b"verified")

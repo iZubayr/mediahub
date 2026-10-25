@@ -1,6 +1,9 @@
 # Ordinary media streams directly; /audio uses this wheel's bundled FFmpeg.
 imageio-ffmpeg==0.6.0
-aiogram>=3.7,<4
+# Keep the Telegram models/transport verified on the 256 MiB audio host.
+# 3.30's model import leaves too little space for recognition/YouTube children.
+aiogram==3.28.0
+aiohttp==3.13.5
 # ShazamIO 0.8.1 shares this aiofiles range; the relay uses its stable API.
 aiofiles>=23.2.1,<24
 shazamio==0.8.1

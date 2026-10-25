@@ -104,6 +104,10 @@ def main():
         print(payload)
         return 0
     except Exception as error:
+        # TaskGroup wraps the provider's status in an ExceptionGroup. Keep
+        # only its safe type/status so failures remain diagnosable without URLs.
+        while isinstance(error, BaseExceptionGroup) and error.exceptions:
+            error = error.exceptions[0]
         status = getattr(getattr(error, "response", None), "status_code", None)
         print(json.dumps({"error":"recognition_unavailable", "kind":type(error).__name__,
                           "status":status if isinstance(status,int) else None}))

@@ -404,8 +404,11 @@ class MusicService:
     async def _recognize_payload(self, *arguments):
         # Import the generic bounded process runner lazily to keep module
         # initialization acyclic. NumPy/Rust never load in the bot process.
-        from .full_music import _run_process
-        code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", *arguments)
+        from .full_music import FullMusicBusy, _run_process
+        try:
+            code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", *arguments)
+        except FullMusicBusy as error:
+            raise MusicBusy(str(error)) from None
         if code != 0:
             try:
                 detail = json.loads(output)

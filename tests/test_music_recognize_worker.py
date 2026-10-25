@@ -155,6 +155,30 @@ def test_worker_entrypoint_never_prints_exception_diagnostics(monkeypatch, capsy
     assert "PRIVATE" not in output and "token.test" not in output
 
 
+def test_batch_provider_status_survives_grouping_without_exposing_a_url(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["worker", "--batch", "one.wav", "two.wav"])
+    request = httpx.Request("POST", "https://private.test/credential")
+    error = httpx.HTTPStatusError("PRIVATE", request=request, response=httpx.Response(429, request=request))
+    monkeypatch.setattr(worker, "recognize_batch", AsyncMock(side_effect=ExceptionGroup("PRIVATE", [error])))
+    assert worker.main() == 2
+    output = capsys.readouterr().out
+    assert json.loads(output) == {"error": "recognition_unavailable", "kind": "HTTPStatusError", "status": 429}
+    assert "PRIVATE" not in output and "private.test" not in output
+
+
+@pytest.mark.asyncio
+async def test_worker_memory_pressure_returns_a_safe_busy_response(monkeypatch):
+    from app.full_music import FullMusicBusy
+    from app.music import MusicBusy
+    monkeypatch.setattr("app.full_music._run_process", AsyncMock(side_effect=FullMusicBusy("Server xotirasi hozir band.")))
+    service = MusicService(Settings(_env_file=None))
+    try:
+        with pytest.raises(MusicBusy, match="xotirasi"):
+            await service._recognize_payload("sample.wav")
+    finally:
+        await service.close()
+
+
 def test_worker_entrypoint_bounds_output(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["worker", "sample.wav"])
     monkeypatch.setattr(worker, "recognize", AsyncMock(return_value={"oversize": "X" * worker.MAX_OUTPUT_BYTES}))

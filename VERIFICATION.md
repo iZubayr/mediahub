@@ -892,3 +892,28 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   30 s test muddatiga sig‘madi; bot kodi ishga tushishidan oldin sinov to‘xtadi.
   Chegara fixture’i CPU sarfi kamroq bo‘lgan silent AAC’ga o‘tkazildi va faqat
   shu test generatoriga 90 s ruxsat berildi. Botning runtime muddatlari o‘zgarmadi.
+
+## Find music bosilganda jarayonning to‘xtashi (2026-10-26)
+
+- Autentifikatsiyalangan AlwaysData API: Free hisobda 256 MB RAM / 0.25 CPU.
+  Haqiqiy sayt logida audio/YouTube worker ishga tushgandan keyin takroriy
+  `exited spontaneously with return code N/A` bor. Kernel loglari yopiq;
+  bu yozuvning o‘zi OOM-killni qat’iy isbotlamaydi.
+- Bir xil native Python/Pydantic bilan callback modelini ham validatsiya qilib
+  o‘lchandi: Aiogram 3.30 app-import PSS 180611 KiB, 3.29 154440 KiB,
+  3.28 124912 KiB. Aiogram 3.28.0 va unga mos aiohttp 3.13.5 mahkamlandi.
+  Python assertion’larini o‘chiradigan optimizatsiya yoqilmadi.
+- PSS past bo‘lsa ham 180 MiB parent + 80 MiB child’ga yana ish berish xatosi
+  testda qaytarildi. Yashirin cgroup’da fallback barcha bolalarning RSS’ini
+  hisoblaydi, 16 MiB zaxira qoldiradi. Cgroup ko‘rinsa u asosiy manba qoladi.
+- Ishlayotgan source/fingerprint/remux worker’i 50 ms RSS kuzatuviga ega;
+  chegaraga yaqinlashganda o‘z process group’i to‘xtaydi va band javobi qaytadi.
+  Kuzatuvchi sahifa jadvallarini o‘qimaydi va ish tugaganda bekor qilinadi.
+- TaskGroup ichidagi provider xatosining faqat turi/statusi saqlanadi;
+  URL, fingerprint va xato matni chiqarilmaydi. Memory busy recognition’da
+  ham xavfsiz band javobiga o‘giriladi.
+- Mahalliy to‘liq suite: **1173 passed, 41 skipped, 10 warnings**, 109.83 s.
+  Bitta yangi skip Linux `/proc` child hisobi; u serverda tekshiriladi.
+  `compileall`, `pip check`, `git diff --check` o‘tdi. Native testlar, bot
+  importlari bilan haqiqiy provider ishlovi va HTTP/revision tekshiruvi
+  deploy oldi/keyingi jarayonda alohida qayd etiladi.

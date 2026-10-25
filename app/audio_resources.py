@@ -9,6 +9,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 FALLBACK_BUDGET = 256 * 1024 * 1024
+FALLBACK_HEADROOM = 16 * 1024 * 1024
 
 
 class AudioSlots:
@@ -113,8 +114,41 @@ def _process_memory():
     return rss, pss
 
 
-def _memory_budget():
-    rss, pss = _process_memory()
+def _children_memory(*, include_pss=True):
+    """Count live descendants, including children launched from worker threads."""
+    pending, seen = ["self"], set()
+    rss = pss = 0
+    while pending and len(seen) < 128:
+        parent = pending.pop()
+        try:
+            tasks = list(Path(f"/proc/{parent}/task").glob("*/children"))
+        except OSError:
+            continue
+        for task in tasks:
+            try:
+                children = task.read_text().split()
+            except OSError:
+                continue
+            for child in children:
+                if not child.isdecimal() or child in seen:
+                    continue
+                seen.add(child)
+                pending.append(child)
+                try:
+                    status = Path(f"/proc/{child}/status").read_text()
+                    match = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", status)
+                    rss += int(match[1]) * 1024 if match else 0
+                    if include_pss:
+                        data = Path(f"/proc/{child}/smaps_rollup").read_text()
+                        match = re.search(r"(?m)^Pss:\s+(\d+)\s+kB", data)
+                        pss += int(match[1]) * 1024 if match else 0
+                except OSError:
+                    # An exiting child can disappear between these reads.
+                    pass
+    return rss, pss
+
+
+def _cgroup_budget():
     cgroups = []
     for limit_path, usage_path in (
         ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
@@ -124,34 +158,68 @@ def _memory_budget():
         if limit is not None and usage is not None and 0 < limit < 2**60:
             cgroups.append((limit, usage))
     if cgroups:
-        limit, usage = min(cgroups, key=lambda item: item[0] - item[1])
+        return min(cgroups, key=lambda item: item[0] - item[1])
+    return None
+
+
+def _memory_budget():
+    rss, pss = _process_memory()
+    cgroup = _cgroup_budget()
+    if cgroup is not None:
+        limit, usage = cgroup
         return limit, usage, "cgroup", rss, pss
-    # RSS counts every shared-library page in full. Adding another worker's
-    # entire RSS to it rejected the idle 204.9 MiB webhook despite a much
-    # smaller physical footprint. Prefer proportional resident memory when
-    # the hosting platform hides the account cgroup; retain RSS as fallback.
-    return FALLBACK_BUDGET, pss if pss is not None else rss, "pss" if pss is not None else "rss", rss, pss
+    # Self PSS shrinks while a forked child shares its pages, and excludes
+    # the worker's new allocations entirely. It cannot guard a whole account.
+    # With no cgroup, conservatively count RSS for the complete process tree.
+    children_rss, children_pss = _children_memory()
+    usage = rss + children_rss if rss is not None else (
+        pss + children_pss if pss is not None else None)
+    return FALLBACK_BUDGET, usage, "process_tree_rss" if rss is not None else "pss", rss, pss
+
+
+def _safe_limit(limit, basis):
+    return limit if basis == "cgroup" else max(0, limit - FALLBACK_HEADROOM)
+
+
+def audio_memory_pressure():
+    """Cheap running-child check; never perform a GC from the monitor."""
+    cgroup = _cgroup_budget()
+    if cgroup is not None:
+        limit, usage = cgroup
+        return usage >= limit - FALLBACK_HEADROOM
+    # status is cheap to read; avoid walking page tables via smaps_rollup
+    # every 50 ms while a child is running.
+    try:
+        status = Path("/proc/self/status").read_text()
+        match = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", status)
+        if match:
+            rss = int(match[1]) * 1024 + _children_memory(include_pss=False)[0]
+            return rss >= FALLBACK_BUDGET - FALLBACK_HEADROOM
+    except OSError:
+        pass
+    return False
 
 
 def audio_memory_snapshot():
     limit, usage, basis, rss, pss = _memory_budget()
     def mb(value):
         return round(value / (1024 * 1024), 1) if value is not None else None
-    return {"basis":basis, "used_mb":mb(usage), "budget_mb":mb(limit),
-            "headroom_mb":mb(limit - usage) if usage is not None else None,
+    safe_limit = _safe_limit(limit, basis)
+    return {"basis":basis, "used_mb":mb(usage), "budget_mb":mb(limit), "safe_budget_mb":mb(safe_limit),
+            "headroom_mb":mb(safe_limit - usage) if usage is not None else None,
             "rss_mb":mb(rss), "pss_mb":mb(pss)}
 
 
 def audio_memory_available(reserve_mb=48):
-    """Use account usage when visible, otherwise PSS with a bounded reserve."""
+    """Use account usage when visible, otherwise the whole process tree."""
     reserve = reserve_mb * 1024 * 1024
     limit, usage, basis, _, _ = _memory_budget()
     if usage is None:
         return True
-    if basis != "cgroup" and usage + reserve > 240 * 1024 * 1024:
+    if basis != "cgroup" and usage + reserve > _safe_limit(limit, basis) - 8 * 1024 * 1024:
         _release_unused_memory()
         limit, usage, basis, _, _ = _memory_budget()
-    allowed = usage is None or usage + reserve <= limit
+    allowed = usage is None or usage + reserve <= _safe_limit(limit, basis)
     if not allowed:
         logger.warning("audio_memory_rejected basis=%s used_mb=%.1f reserve_mb=%s budget_mb=%.1f",
                        basis, usage / (1024 * 1024), reserve_mb, limit / (1024 * 1024))

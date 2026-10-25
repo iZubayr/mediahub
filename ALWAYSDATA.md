@@ -53,7 +53,12 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   audio ishlov berish» (1–4) va «Audio navbati hajmi» (0–100) ham shu panelda.
   Standart navbat 10 ta foydalanuvchini avtomatik kutadi; kutish chegaralangan.
   Qidirish va bevosita audio tugmalarining daqiqalik hisobi alohida.
-  256 MiB hosting uchun og‘ir audio slotini 1 qoldiring; Telegram’ga yuklash
+  256 MiB hosting uchun og‘ir audio slotini 1 qoldiring. `requirements.txt`dagi
+  Aiogram/aiohttp pinlarini saqlang: server solishtiruvida 3.30 model importlari
+  3.28 ga qaraganda taxminan 54 MiB ko‘proq PSS ishlatgan. Cgroup yashirilganda
+  admission butun jarayon daraxtining RSS’ini va 16 MiB xavfsizlik zaxirasini
+  hisoblaydi. Ishlayotgan source/fingerprint worker xotira bosimida cheklanadi.
+  Telegram’ga yuklash
   bu slotni band qilmaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
   Qidirish vazifasi process ichida, tasdiqlangan natija va audio `file_id` keshi
