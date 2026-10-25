@@ -917,3 +917,29 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   `compileall`, `pip check`, `git diff --check` o‘tdi. Native testlar, bot
   importlari bilan haqiqiy provider ishlovi va HTTP/revision tekshiruvi
   deploy oldi/keyingi jarayonda alohida qayd etiladi.
+
+## Har tomonlama qayta tekshirish va resurs optimizatsiyasi (2026-10-26)
+
+- Boshlang‘ich AlwaysData `/health`: revision `4fb18eb`, database 2 ms,
+  PSS 136.8 MiB / RSS 151.6 MiB; deploydan keyingi stop va memory-stop 0.
+- Native offline client o‘lchovi: oddiy Instagram client 1744 extractor,
+  1.002 s, taxminan 6.7 MiB qo‘shimcha RSS ishlatgan. Faqat Instagram
+  client’i 1 extractor, 0.220 s, taxminan 0.1 MiB qo‘shimcha RSS ishlatgan.
+  Bu faqat client yaratish bosqichi, umumiy yuklash tezligi emas.
+- Oddiy Instagram, audio retry va explicit story extraction kerakli yagona
+  extractor bilan ishlaydi. Metadata/session/cookie va fallback tartibi saqlanadi.
+- Batch fingerprint ikkita HTTP client o‘rniga bitta, ikkita ulanishli pool
+  ishlatadi. Javoblar alohida tekshiriladi; timeout, 256 KiB javob limiti,
+  redirect/proxy taqiqlari va sibling cancellation saqlangan. Noto‘g‘ri
+  batch namunasi TLS client yaratilishidan oldin rad etiladi.
+- Xotira kuzatuvi umumiy context manager’ga olindi: to‘liq audio worker’i,
+  video audiosi va recognition sample FFmpeg’i ham shu siyosatga kiradi.
+  Bosimda MP3 fallback yo‘q, cancellation asl semantikasini saqlaydi.
+- 7 ta yangi holat/regression: cheklangan oddiy/story extractor’lari,
+  bitta client’ning success/error cleanup’i, invalid sample oldi nazorati,
+  FFmpeg memory stop va ortiqcha MP3 fallback yo‘qligi. 5 ta yangi nuqson
+  avval muvaffaqiyatsiz test bilan qaytarildi.
+- Mahalliy suite: **1180 passed, 41 skipped, 12 warnings**, 104.80 s.
+  `compileall`, `pip check`, `git diff --check` o‘tdi. To‘liq native testlar,
+  alohida loopback PostgreSQL concurrency sinovlari va provider/HTTP/API
+  deploy natijalari `artifacts/comprehensive-audit-20261026`da qayd etiladi.

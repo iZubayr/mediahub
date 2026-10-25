@@ -5,6 +5,9 @@ import re
 import asyncio
 from collections import deque
 import logging
+from contextlib import asynccontextmanager, suppress
+
+from .errors import AudioProcessingBusy
 
 
 logger = logging.getLogger(__name__)
@@ -224,3 +227,37 @@ def audio_memory_available(reserve_mb=48):
         logger.warning("audio_memory_rejected basis=%s used_mb=%.1f reserve_mb=%s budget_mb=%.1f",
                        basis, usage / (1024 * 1024), reserve_mb, limit / (1024 * 1024))
     return allowed
+
+
+async def _stop_child(process):
+    if process.returncode is None:
+        with suppress(ProcessLookupError):
+            process.kill()
+    await process.wait()
+
+
+@asynccontextmanager
+async def guard_audio_process(process, role, *, stop=None, pressure=None):
+    """Watch only a running job; cancellation keeps its original meaning."""
+    rejected = False
+    stop = stop or _stop_child
+    pressure = pressure or audio_memory_pressure
+
+    async def monitor():
+        nonlocal rejected
+        while process.returncode is None:
+            if pressure():
+                rejected = True
+                logger.warning("audio_child_memory_rejected kind=%s", role)
+                await stop(process)
+                return
+            await asyncio.sleep(0.05)
+
+    watcher = asyncio.create_task(monitor(), name=f"audio-memory-{role}")
+    try:
+        yield
+    finally:
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+    if rejected:
+        raise AudioProcessingBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")

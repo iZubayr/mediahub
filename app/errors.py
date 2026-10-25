@@ -2,6 +2,10 @@ class MediaHubError(Exception):
     """Base class for expected, user-facing errors."""
 
 
+class AudioProcessingBusy(MediaHubError):
+    """A bounded audio child was stopped to preserve server headroom."""
+
+
 class InvalidInstagramUrl(MediaHubError):
     pass
 

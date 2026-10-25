@@ -24,8 +24,8 @@ import httpx
 from .audio import audio_ffmpeg_binary
 from .audio_cache import AudioResultCache
 from .audio_timing import audio_slot, audio_stage
-from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb
-from .errors import MediaHubError
+from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb, guard_audio_process
+from .errors import AudioProcessingBusy, MediaHubError
 from .media_transport import media_client, transport_for
 from .streaming import StreamingInputFile
 from .validation import validate_instagram_url
@@ -387,8 +387,11 @@ class MusicService:
             **({"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {}),
         )
         try:
-            async with asyncio.timeout(min(self.settings.video_processing_timeout_seconds, self.settings.music_timeout_seconds)):
+            async with guard_audio_process(process, "recognition_sample"), asyncio.timeout(
+                    min(self.settings.video_processing_timeout_seconds, self.settings.music_timeout_seconds)):
                 code = await process.wait()
+        except AudioProcessingBusy as error:
+            raise MusicBusy(str(error)) from None
         finally:
             if process.returncode is None:
                 process.kill()

@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from uuid import uuid4
 import wave
+from contextlib import AsyncExitStack
 
 
 MAX_SEGMENT_BYTES = 512 * 1024
@@ -32,19 +33,28 @@ REQUEST_HEADERS = {
 }
 
 
-async def recognize(path):
+def _validate_segment(path):
     if path.stat().st_size > MAX_SEGMENT_BYTES:
         raise ValueError("Segment exceeds the limit")
     with wave.open(str(path), "rb") as audio:
         if (audio.getnchannels() != 1 or audio.getsampwidth() != 2 or audio.getframerate() != 16000
                 or not 0 < audio.getnframes() <= 12 * 16000):
             raise ValueError("Invalid bounded PCM segment")
+
+
+def _client(connections):
+    import httpx
+    return httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
+        trust_env=False, limits=httpx.Limits(max_connections=connections, max_keepalive_connections=connections))
+
+
+async def recognize(path, *, client=None):
+    _validate_segment(path)
     for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "TOKIO_WORKER_THREADS"):
         os.environ[variable] = "1"
-    import httpx
     from shazamio_core import Recognizer
 
-    async with asyncio.timeout(30):
+    async with AsyncExitStack() as stack, asyncio.timeout(30):
         signature = await Recognizer(segment_duration_seconds=12).recognize_path(value=str(path), options=None)
         payload = {
             "timezone": "Europe/Moscow",
@@ -54,20 +64,19 @@ async def recognize(path):
             "geolocation": {},
         }
         url = REQUEST_URL.format(uuid_1=str(uuid4()).upper(), uuid_2=str(uuid4()).upper())
-        async with httpx.AsyncClient(timeout=httpx.Timeout(20, connect=10), follow_redirects=False,
-                                     trust_env=False,
-                                     limits=httpx.Limits(max_connections=1, max_keepalive_connections=1)) as client:
-            async with client.stream("POST", url, headers=REQUEST_HEADERS, json=payload) as response:
-                response.raise_for_status()
-                declared = response.headers.get("content-length")
-                if declared is not None and (not declared.isascii() or not declared.isdecimal()
-                                              or int(declared) > MAX_RESPONSE_BYTES):
-                    raise ValueError("Invalid recognition response length")
-                body = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=16384):
-                    if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
-                        raise ValueError("Recognition response exceeds the limit")
-                    body.extend(chunk)
+        if client is None:
+            client = await stack.enter_async_context(_client(1))
+        async with client.stream("POST", url, headers=REQUEST_HEADERS, json=payload) as response:
+            response.raise_for_status()
+            declared = response.headers.get("content-length")
+            if declared is not None and (not declared.isascii() or not declared.isdecimal()
+                                          or int(declared) > MAX_RESPONSE_BYTES):
+                raise ValueError("Invalid recognition response length")
+            body = bytearray()
+            async for chunk in response.aiter_bytes(chunk_size=16384):
+                if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                    raise ValueError("Recognition response exceeds the limit")
+                body.extend(chunk)
         result = json.loads(body)
     if not isinstance(result, dict) or not isinstance(result.get("matches"), list):
         raise ValueError("Invalid recognition response")
@@ -83,10 +92,12 @@ async def recognize(path):
 async def recognize_batch(paths):
     if len(paths) != 2 or paths[0] == paths[1]:
         raise ValueError("Expected two distinct local samples")
+    for path in paths:
+        _validate_segment(path)
     # One small process, two bounded HTTP requests. TaskGroup cancels the
     # sibling immediately when either validation/provider request fails.
-    async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(recognize(path)) for path in paths]
+    async with _client(2) as client, asyncio.TaskGroup() as group:
+        tasks = [group.create_task(recognize(path, client=client)) for path in paths]
     return [task.result() for task in tasks]
 
 

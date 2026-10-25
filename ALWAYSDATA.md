@@ -57,7 +57,9 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   Aiogram/aiohttp pinlarini saqlang: server solishtiruvida 3.30 model importlari
   3.28 ga qaraganda taxminan 54 MiB ko‘proq PSS ishlatgan. Cgroup yashirilganda
   admission butun jarayon daraxtining RSS’ini va 16 MiB xavfsizlik zaxirasini
-  hisoblaydi. Ishlayotgan source/fingerprint worker xotira bosimida cheklanadi.
+  hisoblaydi. Ishlayotgan source/fingerprint va FFmpeg worker’lari umumiy
+  xotira kuzatuvida cheklanadi. Ikki fingerprint bitta HTTP client’ni
+  bo‘lishadi, ikki mustaqil recording-ID tekshiruvi saqlanadi.
   Telegram’ga yuklash
   bu slotni band qilmaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.

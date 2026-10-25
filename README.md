@@ -88,12 +88,18 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   ShazamIO SDK yuklanmaydi. YouTube workerida `-I -S` orqali faqat o‘rnatilgan
   yt-dlp paketi va faqat YouTube extractor’lari yuklanadi; keraksiz
   requests/curl kutubxonalari takrorlanmaydi.
+  Ikki identity namunasi bitta HTTP client/pool’dan parallel foydalanadi;
+  ular alohida tekshiriladi, har bir javob hajmi va muddati chegaralangan.
+  Oddiy post, audio retry va story uchun ham faqat kerakli Instagram
+  extractor’i ro‘yxatga olinadi; boshqa saytlar bot xotirasiga yuklanmaydi.
   Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa, yangi og‘ir ish boshlanmaydi.
   Cgroup yashirilganda bot va barcha bolalarining RSS yig‘indisi hisoblanadi;
   256 MiB budjetdan 16 MiB xavfsizlik zaxirasi qoldiriladi. Faqat botning PSS
   ko‘rsatkichi yangi worker uchun yetarli dalil emas. Ishlayotgan og‘ir worker
   50 ms oralig‘ida arzon RSS o‘qishlari bilan tekshiriladi; bosimda uning o‘zi
-  to‘xtatiladi. Bo‘sh glibc sahifalari admission oldidan qaytarilishi mumkin.
+  to‘xtatiladi. Shu umumiy himoya video audiosi va tanish namunasi uchun
+  FFmpeg jarayonlariga ham qo‘llanadi; bosim MP3 fallback’ini boshlamaydi.
+  Bo‘sh glibc sahifalari admission oldidan qaytarilishi mumkin.
   Telegram kutubxonasi va transportining tekshirilgan versiyalari requirements’da
   mahkamlangan: importlarning o‘zi barcha xotirani band qilib qo‘ymaydi.
   `/health`dagi `audio_memory` hisoblash usuli, ishlatilgan xotira va zaxirani ko‘rsatadi.

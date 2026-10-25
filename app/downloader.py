@@ -457,7 +457,7 @@ class InstagramDownloader:
             "extractor_retries": 0, "retries": 0, "source_address": "0.0.0.0",
         }
         try:
-            with YoutubeDL(options) as ydl:
+            with self._metadata_client(options, source_url) as ydl:
                 info = ydl.extract_info(source_url, download=False)
             if not isinstance(info, dict):
                 return []
@@ -675,9 +675,9 @@ class InstagramDownloader:
         return True
 
     def _metadata_client(self, options, source_url):
-        if self.metadata_only and InstagramIE.suitable(source_url):
-            # Inline accepts Instagram media URLs only. Enumerating every
-            # supported website on each lookup adds avoidable startup work.
+        if InstagramIE.suitable(source_url):
+            # Ordinary and inline requests both accept Instagram media only.
+            # Avoid loading 1700+ unrelated extractors into the resident bot.
             client = YoutubeDL(options, auto_init=False)
             client.add_info_extractor(InstagramIE())
             return client
@@ -771,7 +771,7 @@ class InstagramDownloader:
             "quiet": True, "no_warnings": True, "skip_download": True, "cachedir": False,
             "noplaylist": True, "getcomments": False, "socket_timeout": 15,
         }
-        with YoutubeDL(options) as ydl:
+        with YoutubeDL(options, auto_init=False) as ydl:
             for cookie in require_story_session(self._cookie_file):
                 ydl.cookiejar.set_cookie(cookie)
             ydl.add_info_extractor(InstagramStoryMediaIE())

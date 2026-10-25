@@ -8,6 +8,8 @@ def _isolate_audio_resource_admission(monkeypatch):
     # RSS. Resource policy itself and low-memory rejection have explicit tests.
     for module in ("app.music", "app.full_music", "app.post_audio"):
         monkeypatch.setattr(module + ".audio_memory_available", lambda *args: True)
+    monkeypatch.setattr("app.audio_resources.audio_memory_pressure", lambda: False)
+    monkeypatch.setattr("app.full_music.audio_memory_pressure", lambda: False)
 
 
 @pytest.fixture(autouse=True)

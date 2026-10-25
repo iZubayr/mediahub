@@ -12,6 +12,7 @@ from aiogram import Bot
 
 from .config import Settings
 from .audio_timing import audio_stage
+from .audio_resources import guard_audio_process
 from .downloader import MediaItem
 from .errors import MediaTooLarge, UnsupportedMedia
 from .streaming import StreamingInputFile
@@ -68,7 +69,7 @@ async def _extract(source: Path, target: Path, settings: Settings, *, copy: bool
         **({"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {}),
     )
     try:
-        async with asyncio.timeout(settings.video_processing_timeout_seconds):
+        async with guard_audio_process(process, "post_audio"), asyncio.timeout(settings.video_processing_timeout_seconds):
             returncode = await process.wait()
     finally:
         if process.returncode is None:

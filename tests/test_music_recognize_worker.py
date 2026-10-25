@@ -229,7 +229,7 @@ async def test_batch_worker_issues_both_bounded_requests_concurrently(monkeypatc
     first, second = pcm_segment(tmp_path / "one.wav"), pcm_segment(tmp_path / "two.wav")
     both_entered = asyncio.Event()
     entered = []
-    async def recognize(path):
+    async def recognize(path, *, client=None):
         entered.append(path)
         if len(entered) == 2:
             both_entered.set()
@@ -255,7 +255,7 @@ async def test_batch_child_rejects_incomplete_or_malformed_results(monkeypatch, 
 @pytest.mark.asyncio
 async def test_batch_worker_cancels_sibling_on_provider_error(monkeypatch, tmp_path):
     entered, cancelled = asyncio.Event(), asyncio.Event()
-    async def recognize(path):
+    async def recognize(path, *, client=None):
         if path.name == "one.wav":
             await entered.wait()
             raise ValueError("provider error")
@@ -266,7 +266,7 @@ async def test_batch_worker_cancels_sibling_on_provider_error(monkeypatch, tmp_p
             cancelled.set()
     monkeypatch.setattr(worker, "recognize", recognize)
     with pytest.raises(ExceptionGroup):
-        await worker.recognize_batch([tmp_path/"one.wav", tmp_path/"two.wav"])
+        await worker.recognize_batch([pcm_segment(tmp_path/"one.wav"), pcm_segment(tmp_path/"two.wav")])
     assert cancelled.is_set()
 
 
