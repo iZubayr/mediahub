@@ -29,7 +29,7 @@ def _number(value):
 
 
 def _options():
-    # Only this isolated worker and its JS child inherit these bounds.
+    # Keep native libraries bounded inside this short-lived worker.
     os.environ["NODE_OPTIONS"] = "--max-old-space-size=64"
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["OMP_NUM_THREADS"] = "1"
@@ -105,7 +105,7 @@ def download(video_id, output_path, max_bytes, max_duration):
                 raise ValueError("Source exceeds the byte limit")
 
     options = {
-        **_options(), "format": "bestaudio[ext=m4a]/bestaudio/best",
+        **_options(), "format": "bestaudio[ext=m4a]/bestaudio",
         "outtmpl": str(output), "overwrites": True, "continuedl": False,
         "max_filesize": max_bytes, "match_filter": check,
         "progress_hooks": [progress], "postprocessors": [],

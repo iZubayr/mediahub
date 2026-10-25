@@ -78,6 +78,11 @@ def dispatch(monkeypatch):
         close=AsyncMock(),
     )
     monkeypatch.setattr(bot_module, "MusicService", MagicMock(return_value=service))
+    full_service = SimpleNamespace(
+        send=AsyncMock(return_value=None), close=AsyncMock(),
+        remember=MagicMock(return_value=None), get_match=MagicMock(return_value=None),
+    )
+    monkeypatch.setattr(bot_module, "FullMusicService", MagicMock(return_value=full_service))
     settings = Settings(
         TELEGRAM_BOT_TOKEN="123456:ABCDEFabcdefGHIJKLmnopQRSTUVwxyz1234567",
         MUSIC_ENABLED=True,
@@ -112,7 +117,7 @@ def callback_answers(bot):
 
 
 @pytest.mark.asyncio
-async def test_success_uses_clicked_video_and_escapes_provider_text(dispatch):
+async def test_success_uses_clicked_video_and_sends_audio_without_a_result_card(dispatch):
     dispatcher, bot, service = dispatch
     original = video_message(item_index=2)
     await feed_music(dispatcher, bot, message=original, data=button_data(index=2))
@@ -127,11 +132,14 @@ async def test_success_uses_clicked_video_and_escapes_provider_text(dispatch):
     progress = bot.send_message.await_args.kwargs
     assert "qidirilyapti" in progress["text"]
     assert progress["reply_parameters"].message_id == original.message_id
-    result = bot.edit_message_text.await_args.kwargs
-    assert "Song &lt;title&gt;" in result["text"]
-    assert "Artist &amp; friend" in result["text"]
-    assert "Song <title>" not in result["text"]
-    assert result["chat_id"] == 777 and result["message_id"] == 20
+    dispatcher["full_music_service"].send.assert_awaited_once_with(
+        bot, service.recognize.return_value, 777, original.message_id,
+    )
+    assert bot.delete_message.await_args.kwargs["chat_id"] == 777
+    assert bot.delete_message.await_args.kwargs["message_id"] == 20
+    bot.edit_message_text.assert_not_awaited()
+    assert bot.send_message.await_count == 1
+    assert progress.get("reply_markup") is None
     assert not dispatcher["music_tasks"]
 
 
@@ -167,6 +175,8 @@ async def test_no_match_has_a_clear_user_message(dispatch):
     result = bot.edit_message_text.await_args.kwargs
     assert "topilmadi" in result["text"].lower()
     assert "http" not in result["text"]
+    dispatcher["full_music_service"].send.assert_not_awaited()
+    bot.delete_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -177,6 +187,7 @@ async def test_provider_failure_never_exposes_sensitive_diagnostics(dispatch):
     await finish_music(dispatcher)
     result = bot.edit_message_text.await_args.kwargs
     assert "secret" not in result["text"]
+    dispatcher["full_music_service"].send.assert_not_awaited()
     assert not dispatcher["music_tasks"]
 
 

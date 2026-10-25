@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiogram.methods import AnswerCallbackQuery
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import AnswerCallbackQuery, DeleteMessage
 from aiogram.types import (
     CallbackQuery, Chat, InlineKeyboardButton, InlineKeyboardMarkup,
     Message, Update, User, Video,
@@ -12,7 +13,7 @@ from aiogram.types import (
 
 from app import bot as bot_module
 from app.config import Settings
-from app.full_music import FullMusicService
+from app.full_music import FullMusicError, FullMusicService
 from app.music_ui import music_markup
 
 
@@ -61,6 +62,8 @@ def dispatch(monkeypatch):
     )
     monkeypatch.setattr(bot_module, "MusicService", MagicMock(return_value=recognition))
     monkeypatch.setattr(bot_module, "FullMusicService", MagicMock(return_value=full))
+    post = SimpleNamespace(send=AsyncMock(return_value=None), close=AsyncMock())
+    monkeypatch.setattr(bot_module, "PostAudioService", MagicMock(return_value=post))
     settings = Settings(
         TELEGRAM_BOT_TOKEN="123456:ABCDEFabcdefGHIJKLmnopQRSTUVwxyz1234567",
         MUSIC_ENABLED=True, MUSIC_FULL_ENABLED=True,
@@ -104,31 +107,164 @@ def callback_answers(bot):
 
 
 @pytest.mark.asyncio
-async def test_recognition_result_offers_full_audio_and_keeps_shazam_link(dispatch):
+async def test_find_music_delivers_full_audio_directly_and_deletes_progress(dispatch):
     dispatcher, bot, recognition, full, match = dispatch
     await feed_find(dispatcher, bot)
     await finish_tasks(dispatcher)
-    full.remember.assert_called_once_with(match)
-    result = bot.edit_message_text.await_args.kwargs
-    buttons = [button for row in result["reply_markup"].inline_keyboard for button in row]
-    full_button = next(button for button in buttons if button.callback_data == FULL_DATA)
-    assert full_button.text == "⬇️ To‘liq audio"
-    assert len(full_button.callback_data.encode()) <= 64
-    assert any(button.url == match.url for button in buttons)
-    assert "Song &lt;name&gt;" in result["text"]
-    assert "Artist &amp; friend" in result["text"]
+    full.send.assert_awaited_once_with(bot, match, 777, 10)
+    full.remember.assert_not_called()
+    bot.edit_message_text.assert_not_awaited()
+    assert bot.send_message.await_count == 1
+    assert bot.send_message.await_args.kwargs.get("reply_markup") is None
+    assert bot.delete_message.await_args.kwargs["chat_id"] == 777
+    assert bot.delete_message.await_args.kwargs["message_id"] == 30
+    assert not dispatcher["music_tasks"]
 
 
 @pytest.mark.asyncio
-async def test_unavailable_full_audio_is_not_advertised(dispatch):
+async def test_failed_direct_full_download_keeps_safe_error_without_result_buttons(dispatch):
     dispatcher, bot, recognition, full, match = dispatch
-    full.remember.return_value = None
+    full.send.side_effect = FullMusicError("Audio <topilmadi> & qayta urining")
     await feed_find(dispatcher, bot)
     await finish_tasks(dispatcher)
     result = bot.edit_message_text.await_args.kwargs
-    buttons = [button for row in result["reply_markup"].inline_keyboard for button in row]
-    assert all(button.callback_data != FULL_DATA for button in buttons)
-    assert any(button.url == match.url for button in buttons)
+    assert result["text"] == "Audio &lt;topilmadi&gt; &amp; qayta urining"
+    assert result.get("reply_markup") is None
+    bot.delete_message.assert_not_awaited()
+    assert bot.send_message.await_count == 1
+    full.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_direct_audio_keeps_progress_and_global_admission_until_delivery_finishes(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def send(*args):
+        entered.set()
+        await release.wait()
+
+    full.send.side_effect = send
+    await asyncio.wait_for(feed_find(dispatcher, bot), timeout=1)
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    try:
+        bot.delete_message.assert_not_awaited()
+        bot.edit_message_text.assert_not_awaited()
+        await feed_find(dispatcher, bot, user_id=888, update_id=2)
+        assert recognition.recognize.await_count == 1
+        assert full.send.await_count == 1
+        assert bot.send_message.await_count == 1
+        assert len(callback_answers(bot)) == 2
+    finally:
+        release.set()
+        await finish_tasks(dispatcher)
+    bot.delete_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_find_music_deadline_allows_recognition_followed_by_full_delivery(dispatch, monkeypatch):
+    dispatcher, bot, recognition, full, match = dispatch
+    original_timeout = asyncio.timeout
+
+    def accelerated_timeout(seconds):
+        # Preserve the relative budgets while exercising real cancellation.
+        # The old recognition-only deadline expires during the audio phase.
+        return original_timeout(seconds * 0.01)
+
+    async def recognize(*args):
+        await asyncio.sleep(0.3)
+        return match
+
+    async def send(*args):
+        await asyncio.sleep(0.8)
+
+    recognition.recognize.side_effect = recognize
+    full.send.side_effect = send
+    monkeypatch.setattr(bot_module.asyncio, "timeout", accelerated_timeout)
+    await feed_find(dispatcher, bot)
+    await asyncio.wait_for(asyncio.gather(*tuple(dispatcher["music_tasks"])), timeout=3)
+    full.send.assert_awaited_once()
+    bot.delete_message.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_find_music_leaves_work_slot_admission_to_each_processing_service(dispatch):
+    dispatcher, bot, recognition, full, match = dispatch
+    slot = asyncio.Semaphore(1)
+    recognition._work_slots = slot
+
+    async def recognize(*args):
+        assert not slot.locked()
+        return match
+
+    async def send(*args):
+        assert not slot.locked()
+
+    recognition.recognize.side_effect = recognize
+    full.send.side_effect = send
+    await feed_find(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    full.send.assert_awaited_once()
+    bot.delete_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_audio_is_not_reported_failed_when_progress_deletion_is_rejected(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    bot.delete_message.side_effect = TelegramBadRequest(
+        method=DeleteMessage(chat_id=777, message_id=30), message="message can't be deleted",
+    )
+    await feed_find(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    full.send.assert_awaited_once()
+    bot.delete_message.assert_awaited_once()
+    bot.edit_message_text.assert_not_awaited()
+    assert bot.send_message.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_full_audio_disabled_prevents_find_music_from_starting_recognition(dispatch):
+    _, bot, recognition, full, _ = dispatch
+    disabled = bot_module.create_dispatcher(
+        Settings(MUSIC_ENABLED=True, MUSIC_FULL_ENABLED=False), MagicMock(),
+    )
+    await feed_find(disabled, bot)
+    await finish_tasks(disabled)
+    recognition.recognize.assert_not_awaited()
+    full.send.assert_not_awaited()
+    bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_post_audio_success_deletes_progress_without_a_success_message(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    original = source_video()
+    post_button = next(button for row in original.reply_markup.inline_keyboard for button in row
+                       if button.callback_data.startswith("audio:post:"))
+    await feed_full(dispatcher, bot, data=post_button.callback_data, message=original)
+    await finish_tasks(dispatcher)
+    post = dispatcher["post_audio_service"]
+    post.send.assert_awaited_once()
+    assert post.send.await_args.args[4:] == (777, original.message_id)
+    bot.edit_message_text.assert_not_awaited()
+    assert bot.delete_message.await_args.kwargs["message_id"] == 30
+    assert bot.send_message.await_count == 1
+    full.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_post_audio_failure_keeps_a_safe_error_message(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    original = source_video()
+    post_button = next(button for row in original.reply_markup.inline_keyboard for button in row
+                       if button.callback_data.startswith("audio:post:"))
+    post = dispatcher["post_audio_service"]
+    post.send.side_effect = bot_module.PostAudioError("Audio <ajratilmadi>")
+    await feed_full(dispatcher, bot, data=post_button.callback_data, message=original)
+    await finish_tasks(dispatcher)
+    assert bot.edit_message_text.await_args.kwargs["text"] == "Audio &lt;ajratilmadi&gt;"
+    bot.delete_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -143,9 +279,9 @@ async def test_full_download_uses_bound_match_and_replies_to_recognition_card(di
     assert callback_answers(bot)
     progress = bot.send_message.await_args.kwargs
     assert progress["reply_parameters"].message_id == card.message_id
-    result = bot.edit_message_text.await_args.kwargs
-    assert "yuborildi" in result["text"].lower()
-    assert result["chat_id"] == 777 and result["message_id"] == 30
+    bot.edit_message_text.assert_not_awaited()
+    assert bot.delete_message.await_args.kwargs["chat_id"] == 777
+    assert bot.delete_message.await_args.kwargs["message_id"] == 30
     assert not dispatcher["music_tasks"]
 
 
@@ -195,33 +331,19 @@ async def test_old_recognition_card_keeps_its_edition_after_same_key_is_recogniz
     first_match.apple_music_id = "111"
     first_match.duration_seconds = 240
     metadata = FullMusicService(Settings(_env_file=None, MUSIC_FULL_ENABLED=True), recognition)
-    full.remember.side_effect = metadata.remember
     full.get_match.side_effect = metadata.get_match
-
-    await feed_find(dispatcher, bot, update_id=1)
-    await finish_tasks(dispatcher)
-    first_result = bot.edit_message_text.await_args.kwargs
-    original_card = recognition_card(message_id=30).model_copy(update={
-        "text": first_result["text"], "reply_markup": first_result["reply_markup"],
-    })
-    original_data = next(button.callback_data
-        for row in original_card.reply_markup.inline_keyboard for button in row
-        if button.callback_data and button.callback_data.startswith("music:audio:"))
+    original_token = metadata.remember(first_match)
+    original_data = f"music:audio:{original_token}"
+    original_card = recognition_card(message_id=30, callback_data=original_data)
 
     later_match = SimpleNamespace(
         title="Song (Radio Edit)", artist=first_match.artist, shazam_key=TRACK_KEY,
         apple_music_id="222", duration_seconds=180, url=first_match.url,
     )
-    recognition.recognize.return_value = later_match
-    await feed_find(dispatcher, bot, update_id=2)
-    await finish_tasks(dispatcher)
-    later_result = bot.edit_message_text.await_args.kwargs
-    later_data = next(button.callback_data
-        for row in later_result["reply_markup"].inline_keyboard for button in row
-        if button.callback_data and button.callback_data.startswith("music:audio:"))
+    later_token = metadata.remember(later_match)
 
-    assert original_data != later_data
-    await feed_full(dispatcher, bot, data=original_data, message=original_card, update_id=3)
+    assert original_token != later_token
+    await feed_full(dispatcher, bot, data=original_data, message=original_card, update_id=1)
     await finish_tasks(dispatcher)
     full.send.assert_awaited_once_with(bot, first_match, 777, original_card.message_id)
     await metadata.close()
@@ -324,15 +446,16 @@ async def test_recognition_and_full_download_share_user_rate_limit(dispatch):
     await feed_full(dispatcher, bot, update_id=4)
     await finish_tasks(dispatcher)
     assert recognition.recognize.await_count == 2
-    assert full.send.await_count == 1
+    assert full.send.await_count == 3
     assert len(callback_answers(bot)) == 4
 
 
 @pytest.mark.asyncio
-async def test_full_provider_failure_never_exposes_urls_or_secrets(dispatch):
+@pytest.mark.parametrize("flow", ["find", "legacy_full"])
+async def test_full_provider_failure_never_exposes_urls_or_secrets(dispatch, flow):
     dispatcher, bot, recognition, full, _ = dispatch
     full.send.side_effect = RuntimeError("secret-token https://signed.example/private")
-    await feed_full(dispatcher, bot)
+    await (feed_find(dispatcher, bot) if flow == "find" else feed_full(dispatcher, bot))
     await finish_tasks(dispatcher)
     result = bot.edit_message_text.await_args.kwargs
     assert "secret" not in result["text"] and "signed.example" not in result["text"]
@@ -340,7 +463,8 @@ async def test_full_provider_failure_never_exposes_urls_or_secrets(dispatch):
 
 
 @pytest.mark.asyncio
-async def test_shutdown_cancels_full_download_and_closes_it_before_recognition(dispatch):
+@pytest.mark.parametrize("flow", ["find", "legacy_full"])
+async def test_shutdown_cancels_full_download_and_closes_it_before_recognition(dispatch, flow):
     dispatcher, bot, recognition, full, _ = dispatch
     started = asyncio.Event()
     close_order = []
@@ -358,7 +482,7 @@ async def test_shutdown_cancels_full_download_and_closes_it_before_recognition(d
     full.send.side_effect = send
     full.close.side_effect = close_full
     recognition.close.side_effect = close_recognition
-    await feed_full(dispatcher, bot)
+    await (feed_find(dispatcher, bot) if flow == "find" else feed_full(dispatcher, bot))
     await asyncio.wait_for(started.wait(), timeout=1)
     await asyncio.wait_for(dispatcher.emit_shutdown(bot=bot), timeout=1)
     assert not dispatcher["music_tasks"]

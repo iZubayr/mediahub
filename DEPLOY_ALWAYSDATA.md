@@ -9,7 +9,8 @@ kiruvchi update navbatini ishlaydi va Instagram mediasini Telegram’ga
 stream orqali yuboradi. Polling, alohida worker va Redis kerak emas.
 Video ostidagi `🎧 Video audiosi` tugmasi bundled FFmpeg bilan MP3 tayyorlaydi;
 alohida tizim paketi talab qilinmaydi. `🎵 Find music` ham shu vosita bilan
-qisqa audio tayyorlab, bepul norasmiy ShazamIO orqali qo‘shiqni aniqlaydi;
+qisqa audio tayyorlab, bepul norasmiy ShazamIO orqali qo‘shiqni aniqlaydi va
+YouTube’dan faqat audio oqimini olib, `Qo‘shiq - Ijrochi` nomida MP3 yuboradi;
 API kaliti yoki pullik fallback yo‘q. Og‘ir audio ishlarining bitta umumiy
 sloti bor; alohida audio rejimi yo‘q. Manba va audio
 `TEMP_DIR` ichida vaqtincha saqlanib, ish yakunida o‘chiriladi. `TEMP_DIR`

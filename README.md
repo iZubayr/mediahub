@@ -7,8 +7,9 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - Instagram URL validatsiyasi; **bitta xabarda bir nechta havola** yuborilsa,
   har biri mustaqil, alohida rate-limit/navbat orqali qayta ishlanadi;
 - **`🎵 Find music`** — shaxsiy chatda yuborilgan Instagram post/Reel
-  videolari ostidagi tugma qo‘shiq nomi, ijrochi va mavjud bo‘lsa Shazam
-  havolasini topadi. Qidirish faqat tugma bosilganda boshlanadi; rasm,
+  videolari ostidagi tugma qo‘shiqni aniqlab, darhol audiosini yuboradi.
+  Audio nomi `Qo‘shiq - Ijrochi` bo‘ladi; qo‘shimcha yuklash yoki Shazam
+  tugmasi chiqmaydi. Qidirish faqat tugma bosilganda boshlanadi; rasm,
   ovozsiz video, story va guruhdagi media uchun tugma ko‘rsatilmaydi.
   ShazamIO norasmiy bepul interfeysidan foydalanadi: API kaliti, pullik
   tarif yoki pullik fallback yo‘q. Xizmat cheklashi yoki o‘zgarishi mumkin;
@@ -25,14 +26,15 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   20 MB’dan katta yoki Telegram’dan olinmagan video uchun faqat bitta
   videoli Reel/TV manbasidan qayta olishga uriniladi. Carousel yoki `/p/`
   postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
-- **`⬇️ To‘liq audio`** — Shazam natijasi ostidagi tugma public YouTube’dan
-  to‘liq qo‘shiqni qidiradi. Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
+- **Qo‘shiq audiosi** — `Find music` public YouTube’dan faqat audio oqimini
+  oladi. Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
   audioning ikki joyi yana Shazam bilan solishtiriladi. Dastlabki recording
   ID mos kelmasa, boshqa cover/remix yoki noma’lum yozuv yuborilmaydi.
-  Shazam’dagi Apple Music ID orqali katalog davomiyligi olinadi; qo‘shiq
-  va ijrochi nomi ham tasdiqlanadi. Butun fayl dekodlanib MP3 qilinadi;
-  hajm va katalog davomiyligiga mosligi tekshiriladi. Davomiylikni tasdiqlab
-  bo‘lmasa, qisqartirilgan variant «to‘liq» deb yuborilmaydi.
+  Apple Music ID yoki alohida katalog so‘rovi talab qilinmaydi. Butun fayl
+  dekodlanib MP3 qilinadi; haqiqiy hajm va YouTube bildirgan davomiylikka
+  mosligi tekshiriladi. Tanish natijasida davomiylik mavjud bo‘lsa, u ham
+  tekshiriladi. Qo‘shiq nashrining aniq davomiyligi noma’lum bo‘lsa,
+  ikki fingerprint shu yozuv ekanini tekshiradi; nashr farqi qolishi mumkin.
   Standart chegaralar: 60–600 soniya, manba uchun 24 MiB, bitta tayyorlash,
   180 soniyalik umumiy muddat. Noto‘g‘ri, qisqa, yopiq yoki tekshirilmagan
   natija uchun tushunarli xabar chiqadi. Tekshiruv qo‘shiqning ikki namunasiga
@@ -47,13 +49,15 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa yoki bot RSS’i 248 MiB’dan
   oshsa, yangi og‘ir ish boshlanmaydi. Platforma xotira metrikalarini yashirsa,
   bitta slot, hajm/muddat va JS jarayonini o‘chirish chegaralari saqlanadi.
-  `MUSIC_FULL_ENABLED=false` to‘liq audio tugmasini o‘chiradi. YouTube server
+  `MUSIC_FULL_ENABLED=false` bevosita qo‘shiq yuklashni o‘chiradi. YouTube server
   IP’ni cheklashi yoki faylni hudud bo‘yicha yopishi mumkin; bunday holatda
   bot tekshirilmagan manbaga o‘tmaydi. Hostingning trafik/CPU limitlari saqlanadi.
   Natija metadatasi va tasdiqlangan Telegram audio `file_id` keshi restartgacha
   saqlanadi. `file_id` bot va qo‘shiq ID’si bo‘yicha alohida keshlanadi;
 - **`🎧 Video audiosi`** — har bir ovozli post/Reel videosi ostidagi tugma
   aynan shu video ovozini MP3 qiladi. Alohida audio rejimi va Stop kerak emas;
+  audio rasmi bot avatarining kichik JPEG nusxasi, nomi va ijrochisi haqiqiy
+  `@bot_username` bo‘ladi. Muvaffaqiyatda holat xabari o‘chiriladi;
   keyingi havolalar doim odatiy post bo‘lib keladi. Eski `/audio` buyrug‘i
   endi video ostidagi tugmaga yo‘naltiradi. Oldingi navbatdagi ishlar tugaydi;
 - **inline rejim** — boshqa chatda `@hubm_bot <Instagram havolasi>` yozilganda

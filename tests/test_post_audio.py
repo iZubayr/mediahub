@@ -34,16 +34,54 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
     service._reader._download_source = AsyncMock(side_effect=download)
     prepare = AsyncMock(side_effect=extract)
     monkeypatch.setattr(post_audio, "extract_audio", prepare)
-    sender = SimpleNamespace(id=999, send_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="confirmed"))))
-    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20)
+    cover = AsyncMock(return_value=b"\xff\xd8small-bot-avatar")
+    monkeypatch.setattr(post_audio, "bot_audio_cover", cover)
+    sender = SimpleNamespace(id=999, me=AsyncMock(return_value=SimpleNamespace(username="current_media_bot")),
+        send_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="confirmed"))))
+    caption = '<a href="https://instagram.com/reel/AAA/">Manba</a>\nAdmin caption'
+    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20, caption=caption)
     first = sender.send_audio.await_args.kwargs
     assert first["reply_parameters"].message_id == 20
+    assert first["title"] == first["performer"] == "@current_media_bot"
+    assert first["audio"].filename == "@current_media_bot.mp3"
+    assert first["caption"] == caption
+    assert first["thumbnail"].data == b"\xff\xd8small-bot-avatar"
+    assert first["thumbnail"].filename == "bot-avatar.jpg"
     assert not Path(first["audio"].path).exists()
     assert not slots.locked()
     assert not list(tmp_path.rglob("*.mp3"))
-    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 888, 21)
+    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 888, 21, caption=caption)
     assert sender.send_audio.await_args.kwargs["audio"] == "confirmed"
+    assert "thumbnail" not in sender.send_audio.await_args.kwargs
+    assert sender.send_audio.await_args.kwargs["performer"] == "@current_media_bot"
+    assert sender.send_audio.await_args.kwargs["caption"] == caption
+    cover.assert_awaited_once_with(sender)
     prepare.assert_awaited_once()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_optional_bot_identity_or_avatar_failure_does_not_block_audio(tmp_path, monkeypatch):
+    service = PostAudioService(Settings(TEMP_DIR=str(tmp_path)), SimpleNamespace(downloader=None))
+
+    async def download(bot, url, index, metadata, target):
+        target.write_bytes(b"source")
+
+    async def extract(source, target, settings):
+        target.write_bytes(b"prepared MP3")
+
+    service._reader._download_source = AsyncMock(side_effect=download)
+    monkeypatch.setattr(post_audio, "extract_audio", extract)
+    monkeypatch.setattr(post_audio, "bot_audio_cover", AsyncMock(side_effect=RuntimeError("avatar unavailable")))
+    sender = SimpleNamespace(id=999, me=AsyncMock(side_effect=RuntimeError("Telegram unavailable")),
+        send_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="confirmed"))))
+    await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20)
+    sent = sender.send_audio.await_args.kwargs
+    assert sent["thumbnail"] is None
+    assert sent["performer"] is None
+    assert sent["title"] == "Video audiosi"
+    assert sent["audio"].filename == "video-audio.mp3"
+    assert not list(tmp_path.iterdir())
     await service.close()
 
 
@@ -147,7 +185,9 @@ async def test_post_button_extracts_clicked_video_even_when_recognition_disabled
     args = service.send.await_args.args
     assert args[0] is sender and args[1].endswith("/reel/AAA/")
     assert args[2] == 0 and args[3].file_id == "source" and args[4:] == (777, 10)
-    assert "Video audiosi yuborildi" in sender.edit_message_text.await_args.kwargs["text"]
+    sender.delete_message.assert_awaited_once()
+    assert sender.delete_message.await_args.kwargs["chat_id"] == 777
+    assert sender.delete_message.await_args.kwargs["message_id"] == 10
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,6 @@ from collections import OrderedDict, deque
 from time import perf_counter
 from time import monotonic
 from html import escape
-from urllib.parse import urlparse
 
 import asyncpg
 from aiogram import Bot, Dispatcher, F, Router
@@ -17,15 +16,12 @@ from aiogram.types import (
     BotCommandScopeChat,
     BotCommandScopeDefault,
     CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     KeyboardButton,
     Message,
     MenuButtonCommands,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
     ReplyParameters,
-    LinkPreviewOptions,
 )
 
 from .admin import create_admin_router, is_admin
@@ -153,49 +149,51 @@ def create_dispatcher(
 
     router = Router()
 
+    async def delete_audio_progress(bot: Bot, message: Message) -> None:
+        try:
+            await bot.delete_message(chat_id=message.chat.id, message_id=message.message_id, request_timeout=5)
+        except (TelegramAPIError, TimeoutError) as error:
+            # Delivery is already confirmed; cleanup failure must not turn it
+            # into a failed upload or cause another audio to be sent.
+            logger.warning("audio_progress_delete_failed error=%s", type(error).__name__)
+
     async def find_music(bot: Bot, message: Message, source_url: str, index: int, user_id: int) -> None:
         progress = None
+        audio_sent = False
         try:
-            async with asyncio.timeout(settings.music_timeout_seconds + 15):
+            async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds + 30):
                 progress = await bot.send_message(
                     chat_id=message.chat.id, text="🎧 Qo‘shiq qidirilyapti…",
                     reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10,
                 )
                 try:
                     match = await music_service.recognize(bot, source_url, index, message.video)
-                except MusicBusy:
-                    text, markup = "Qo‘shiq qidirish band. Birozdan keyin qayta urinib ko‘ring.", None
-                except MusicRecognitionError as error:
-                    text, markup = escape(str(error)[:500]), None
-                else:
-                    markup = None
                     if match is None:
                         text = "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin."
                     else:
-                        text = f"🎵 <b>{escape(match.title[:240])}</b>\n👤 {escape(match.artist[:200])}"
-                        rows = []
-                        token = full_music_service.remember(match) if settings.music_full_enabled else None
-                        if token:
-                            rows.append([InlineKeyboardButton(text="⬇️ To‘liq audio",
-                                callback_data=f"{FULL_MUSIC_CALLBACK_PREFIX}{token}")])
-                        parsed = urlparse(match.url or "")
-                        if parsed.scheme == "https" and parsed.hostname in {"shazam.com", "www.shazam.com"} and not parsed.username and not parsed.password and parsed.port in {None, 443}:
-                            rows.append([InlineKeyboardButton(text="🎧 Shazam’da ochish", url=match.url)])
-                        markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+                        await full_music_service.send(bot, match, message.chat.id, message.message_id)
+                        audio_sent = True
+                        await delete_audio_progress(bot, progress)
+                        return
+                except MusicBusy:
+                    text = "Qo‘shiq qidirish band. Birozdan keyin qayta urinib ko‘ring."
+                except FullMusicBusy:
+                    text = "Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring."
+                except (MusicRecognitionError, FullMusicError) as error:
+                    text = escape(str(error)[:500])
                 await bot.edit_message_text(
                     chat_id=message.chat.id, message_id=progress.message_id, text=text,
-                    parse_mode="HTML", reply_markup=markup,
-                    link_preview_options=LinkPreviewOptions(is_disabled=True), request_timeout=10,
+                    parse_mode="HTML", reply_markup=None, request_timeout=10,
                 )
         except asyncio.CancelledError:
-            if progress is not None:
+            if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                         text="Qidirish to‘xtatildi. Tugmani qayta bosib urinib ko‘ring.", request_timeout=3)
             raise
         except Exception as error:
             logger.warning("music_search_failed error=%s", type(error).__name__)
-            if progress is not None:
+            if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                         text="Qo‘shiqni qidirib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)
@@ -206,7 +204,7 @@ def create_dispatcher(
     async def music_handler(callback: CallbackQuery, bot: Bot) -> None:
         message = callback.message
         source = music_source(callback.data or "")
-        if not settings.music_enabled or music_closing:
+        if not settings.music_enabled or not settings.music_full_enabled or music_closing:
             await callback.answer("Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
             return
         if (source is None or not isinstance(message, Message) or message.video is None
@@ -247,6 +245,7 @@ def create_dispatcher(
 
     async def send_full_music(bot: Bot, message: Message, match, user_id: int, post_source=None) -> None:
         progress = None
+        audio_sent = False
         try:
             async with asyncio.timeout(settings.music_full_timeout_seconds + 20):
                 progress = await bot.send_message(chat_id=message.chat.id,
@@ -258,7 +257,9 @@ def create_dispatcher(
                             message.message_id, caption=message.html_text)
                     else:
                         await full_music_service.send(bot, match, message.chat.id, message.message_id)
-                    text = "✅ Video audiosi yuborildi." if post_source else "✅ To‘liq audio yuborildi."
+                    audio_sent = True
+                    await delete_audio_progress(bot, progress)
+                    return
                 except (FullMusicBusy, PostAudioBusy):
                     text = "Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring."
                 except (FullMusicError, PostAudioError) as error:
@@ -266,14 +267,14 @@ def create_dispatcher(
                 await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                     text=text, parse_mode="HTML", request_timeout=10)
         except asyncio.CancelledError:
-            if progress is not None:
+            if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                         text="Audio tayyorlash to‘xtatildi. Keyinroq qayta urinib ko‘ring.", request_timeout=3)
             raise
         except Exception as error:
             logger.warning("full_music_failed error=%s", type(error).__name__)
-            if progress is not None:
+            if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                         text="To‘liq audioni yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)

@@ -51,7 +51,9 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
   Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik
   o‘rnatiladi; serverdagi Python versiyasini almashtirish talab qilinmaydi.
-- `MUSIC_FULL_ENABLED=true`: topilgan qo‘shiq natijasidan to‘liq MP3 olinadi.
+- `MUSIC_FULL_ENABLED=true`: `Find music` aniqlangan qo‘shiq MP3’sini darhol
+  yuboradi; qo‘shimcha natija kartasi yoki Shazam tugmasi yo‘q. Apple katalogi
+  talab qilinmaydi. `Video audiosi` bot avatari va avtomatik `@username` oladi.
   Public YouTube, ikkita Shazam recording ID tekshiruvi, 60–600 soniya /
   24 MiB limit, bitta parallel tayyorlash. Qo‘shimcha JS runtime o‘chiq;
   256 MiB tarifda katta JS jarayoni ishga tushmaydi. Cookie, pullik API va

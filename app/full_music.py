@@ -15,9 +15,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
-import unicodedata
-
-import httpx
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, ReplyParameters
 
@@ -68,12 +65,6 @@ def _duration(value):
 
 def _words(value):
     return set(re.findall(r"[a-z]+", value.casefold()))
-
-
-def _identity_text(value):
-    if not isinstance(value, str):
-        return ""
-    return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
 
 
 def _full_duration_matches(actual, expected):
@@ -140,10 +131,8 @@ class FullMusicService:
         self.recognizer = recognizer
         self._metadata = OrderedDict()
         self._files = OrderedDict()
-        self._durations = OrderedDict()
         self._inflight = {}
         self._closed = False
-        self._catalog_http = None
         self._work_slots = getattr(recognizer, "_work_slots", None) or asyncio.Semaphore(1)
 
     def remember(self, match) -> str | None:
@@ -225,10 +214,11 @@ class FullMusicService:
             task.exception()
 
     def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id):
+        label = f"{match.title[:240]} - {match.artist[:200]}"
         result = {
-            "chat_id": chat_id, "title": match.title[:300], "performer": match.artist[:300],
+            "chat_id": chat_id, "title": label[:300], "performer": match.artist[:300],
             "duration": round(duration),
-            "caption": f"🎵 {escape(match.title[:300])}\n👤 {escape(match.artist[:300])}\n"
+            "caption": f"🎵 {escape(label)}\n"
                        f'<a href="https://www.youtube.com/watch?v={video_id}">Manba</a>',
             "parse_mode": "HTML",
             "request_timeout": min(self.settings.upload_timeout_seconds, self.settings.music_full_timeout_seconds),
@@ -265,7 +255,8 @@ class FullMusicService:
                     with TemporaryDirectory(prefix="full-music-", dir=root) as temporary:
                         audio, duration, video_id = await self._prepare_audio(match, Path(temporary))
                         upload_started = True
-                        filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", match.title).strip(" .")[:100] or "music"
+                        label = f"{match.title[:240]} - {match.artist[:200]}"
+                        filename = re.sub(r'[\x00-\x1f<>:"/\\|?*]+', "_", label).strip(" .")[:180] or "music"
                         message = await bot.send_audio(audio=FSInputFile(audio, filename=f"{filename}.mp3"),
                             **self._send_options(match, chat_id, reply_id, duration, video_id))
                         file_id = getattr(getattr(message, "audio", None), "file_id", None)
@@ -304,45 +295,14 @@ class FullMusicService:
         return result
 
     async def _expected_duration(self, match):
+        # A regional Apple catalog is optional metadata, not a prerequisite
+        # for searching YouTube. Most recognition results contain no length.
         supplied = getattr(match, "duration_seconds", None)
-        if _duration(supplied) and MIN_FULL_DURATION <= supplied <= self.settings.music_full_max_duration_seconds:
-            return float(supplied)
-        apple_id = getattr(match, "apple_music_id", "")
-        error_text = "Qo‘shiqning to‘liq davomiyligini tasdiqlab bo‘lmadi. Keyinroq qayta urinib ko‘ring."
-        if not isinstance(apple_id, str) or not KEY.fullmatch(apple_id):
-            raise FullMusicError(error_text)
-        cache_key = (_track_key(match), apple_id)
-        self._prune(self._durations)
-        cached = self._durations.get(cache_key)
-        if cached is not None:
-            self._durations.move_to_end(cache_key)
-            return cached[1]
-        try:
-            if self._catalog_http is None:
-                self._catalog_http = httpx.AsyncClient(timeout=10, follow_redirects=False,
-                    limits=httpx.Limits(max_connections=self.settings.music_full_concurrency, max_keepalive_connections=1))
-            response = await self._catalog_http.get("https://itunes.apple.com/lookup", params={"id": apple_id, "country": "GB"})
-            response.raise_for_status()
-            payload = response.json()
-            records = payload.get("results")
-            if not isinstance(records, list):
-                raise ValueError("Invalid catalog metadata")
-            record = next((item for item in records if isinstance(item, dict)
-                           and str(item.get("trackId")) == apple_id and item.get("kind") == "song"), None)
-            if (record is None or _identity_text(record.get("trackName")) != _identity_text(match.title)
-                    or _identity_text(record.get("artistName")) != _identity_text(match.artist)):
-                raise ValueError("Catalog identity mismatch")
-            milliseconds = record.get("trackTimeMillis")
-            if not _duration(milliseconds):
-                raise ValueError("Missing catalog duration")
-            duration = float(milliseconds) / 1000
-            if not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds:
-                raise ValueError("Unsupported full duration")
-        except Exception:
-            raise FullMusicError(error_text) from None
-        self._durations[cache_key] = (monotonic() + self.settings.music_full_cache_ttl_seconds, duration)
-        self._bound(self._durations)
-        return duration
+        if supplied is None:
+            return None
+        if not _duration(supplied) or not MIN_FULL_DURATION <= supplied <= self.settings.music_full_max_duration_seconds:
+            raise FullMusicError("Qo‘shiq davomiyligi audio yuklash limitiga mos emas.")
+        return float(supplied)
 
     async def _search_candidates(self, match, expected_duration=None):
         variant = "full album version" if expected_duration is not None and expected_duration >= 240 else "full audio"
@@ -383,12 +343,12 @@ class FullMusicService:
                 duration, size = response.get("duration"), response.get("size")
                 if (response.get("id") != candidate.video_id or not _duration(duration)
                         or not MIN_FULL_DURATION <= duration <= self.settings.music_full_max_duration_seconds
-                        or not _full_duration_matches(duration, expected_duration)
+                        or (expected_duration is not None and not _full_duration_matches(duration, expected_duration))
                         or not isinstance(size, int) or not source.is_file()
                         or size != source.stat().st_size or not 0 < size <= self.settings.music_full_max_size_mb * 1024 * 1024):
                     continue
                 decoded_duration = await self._convert_audio(source, target, float(duration))
-                if not _full_duration_matches(decoded_duration, expected_duration):
+                if expected_duration is not None and not _full_duration_matches(decoded_duration, expected_duration):
                     continue
                 if await self._verify_identity(target, match, decoded_duration, directory, index):
                     accepted = True
@@ -447,6 +407,3 @@ class FullMusicService:
         self._inflight.clear()
         self._files.clear()
         self._metadata.clear()
-        self._durations.clear()
-        if self._catalog_http is not None:
-            await self._catalog_http.aclose()
