@@ -17,8 +17,8 @@ from app.full_music import FullMusicError, FullMusicService
 from app.music import MusicMatch, MusicService
 
 
-def run(binary, *args):
-    options = {"capture_output": True, "check": True, "timeout": 30}
+def run(binary, *args, timeout=30):
+    options = {"capture_output": True, "check": True, "timeout": timeout}
     if hasattr(subprocess, "CREATE_NO_WINDOW"):
         options["creationflags"] = subprocess.CREATE_NO_WINDOW
     return subprocess.run([binary, "-nostdin", "-v", "error", *map(str, args)], **options).stdout
@@ -32,8 +32,11 @@ async def test_one_validation_decode_produces_both_complete_samples_without_extr
     service = FullMusicService(settings, recognizer)
     binary = full_music.audio_ffmpeg_binary(settings)
     source, target = tmp_path / "source.m4a", tmp_path / "prepared.m4a"
-    run(binary, "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate={rate}", "-t", duration,
-        "-c:a", "aac", "-threads", 1, source)
+    # The 600s case checks the duration boundary. A silent fixture avoids
+    # spending a shared host's CPU budget encoding ten minutes of sine wave.
+    generator = f"anullsrc=r={rate}:cl=mono" if duration == 600 else f"sine=frequency=440:sample_rate={rate}"
+    run(binary, "-f", "lavfi", "-i", generator, "-t", duration,
+        "-c:a", "aac", "-threads", 1, source, timeout=90 if duration == 600 else 30)
     samples = [tmp_path / "first.wav", tmp_path / "second.wav"]
     actual = await service._convert_audio(source, target, duration, samples=samples)
     assert actual == pytest.approx(duration, abs=.1)

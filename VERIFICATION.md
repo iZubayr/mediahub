@@ -888,3 +888,7 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   tengligi. Mahalliy test faqat tayyorlash bosqichini o‘lchaydi; tarmoq va
   Telegram vaqtlari unga kirmaydi. Server/native PostgreSQL va jonli manba
   tekshiruvi API deploy jarayonida alohida bajariladi.
+- Birinchi Linux sinovida 600 s chegarasi uchun sine-wave AAC fixture yaratish
+  30 s test muddatiga sig‘madi; bot kodi ishga tushishidan oldin sinov to‘xtadi.
+  Chegara fixture’i CPU sarfi kamroq bo‘lgan silent AAC’ga o‘tkazildi va faqat
+  shu test generatoriga 90 s ruxsat berildi. Botning runtime muddatlari o‘zgarmadi.
