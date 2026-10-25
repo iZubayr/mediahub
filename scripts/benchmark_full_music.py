@@ -109,13 +109,14 @@ def main():
     if args.worker:
         print(json.dumps(asyncio.run(worker(args))))
         return
-    from app.audio import audio_ffmpeg_binary
-    from app.config import Settings
+    # Keep the coordinator light: app.audio also imports the Telegram and
+    # downloader stacks, which the active worker already loads separately.
+    import imageio_ffmpeg
     with TemporaryDirectory(prefix="full-audio-fixture-") as temporary:
         source = args.input
         if source is None:
             source = Path(temporary) / "source.m4a"
-            binary = audio_ffmpeg_binary(Settings(_env_file=None))
+            binary = imageio_ffmpeg.get_ffmpeg_exe()
             run(binary, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100",
                 "-t", args.duration, "-ac", "2", "-c:a", "aac", "-b:a", "128k", "-threads", "1", source)
         results = {}
