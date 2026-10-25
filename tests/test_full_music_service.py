@@ -242,6 +242,19 @@ async def test_known_duration_is_used_without_requiring_a_catalog_id(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_recognition_service_error_stays_actionable_without_uploading(tmp_path):
+    from app.music import MusicRecognitionError
+    service = FullMusicService(settings(tmp_path), None)
+    service._prepare_audio = AsyncMock(side_effect=MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti."))
+    sender = bot()
+    with pytest.raises(FullMusicError, match="aniqlash xizmati"):
+        await service.send(sender, match(), 1, 10)
+    sender.send_audio.assert_not_awaited()
+    assert not service._inflight and not list(tmp_path.iterdir())
+    await service.close()
+
+
+@pytest.mark.asyncio
 async def test_song_title_and_filename_preserve_artist_but_metadata_uses_bot_username(tmp_path):
     service = FullMusicService(settings(tmp_path), None)
     async def prepare(expected, directory, *, username):

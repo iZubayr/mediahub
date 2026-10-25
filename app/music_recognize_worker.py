@@ -90,8 +90,10 @@ def main():
             raise ValueError("Recognition result exceeds the limit")
         print(payload)
         return 0
-    except Exception:
-        print('{"error":"recognition_unavailable"}')
+    except Exception as error:
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        print(json.dumps({"error":"recognition_unavailable", "kind":type(error).__name__,
+                          "status":status if isinstance(status,int) else None}))
         return 2
 
 

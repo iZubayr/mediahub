@@ -295,11 +295,15 @@ class FullMusicService:
                         return record
         except FullMusicError:
             raise
+        except MediaHubError as error:
+            logger.warning("full_music_preparation_failed error=%s",type(error).__name__)
+            raise FullMusicError(str(error)) from None
         except TimeoutError:
             text = ("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring." if upload_started else
                     "To‘liq qo‘shiq qidirish vaqti tugadi. Keyinroq qayta urinib ko‘ring.")
             raise FullMusicError(text) from None
-        except Exception:
+        except Exception as error:
+            logger.warning("full_music_failed error=%s upload_started=%s",type(error).__name__,upload_started)
             text = ("Audioni yuborish tasdiqlanmadi. Chatda audio borligini tekshiring." if upload_started else
                     "To‘liq qo‘shiqni olib bo‘lmadi. Keyinroq qayta urinib ko‘ring.")
             raise FullMusicError(text) from None

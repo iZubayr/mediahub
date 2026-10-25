@@ -6,6 +6,7 @@ credentials stay inside aiogram; downloads and extracted clips are temporary.
 
 import asyncio
 import json
+import logging
 import sys
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ SEGMENT_SECONDS = 12
 SAMPLE_RATE = 16000
 MAX_SEGMENT_BYTES = SEGMENT_SECONDS * SAMPLE_RATE * 2 + 4096
 NO_MATCH_CACHE_SECONDS = 60
+logger = logging.getLogger(__name__)
 
 
 class MusicRecognitionError(MediaHubError):
@@ -293,6 +295,15 @@ class MusicService:
         from .full_music import _run_process
         code, output = await _run_process(sys.executable, "-m", "app.music_recognize_worker", segment)
         if code != 0:
+            try:
+                detail = json.loads(output)
+                kind = detail.get("kind", "unknown")
+                kind = kind if isinstance(kind,str) and kind.isascii() and kind.isalnum() and len(kind)<=40 else "unknown"
+                status = detail.get("status")
+                status = status if isinstance(status,int) and 100<=status<=599 else None
+            except (ValueError,TypeError,AttributeError):
+                kind,status="unknown",None
+            logger.warning("music_recognition_child_failed code=%s kind=%s status=%s",code,kind,status)
             raise MusicRecognitionError("Qo‘shiq aniqlash xizmati vaqtincha ishlamayapti.")
         try:
             return _parse_match(json.loads(output))

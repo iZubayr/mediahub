@@ -149,14 +149,16 @@ def test_worker_entrypoint_never_prints_exception_diagnostics(monkeypatch, capsy
     monkeypatch.setattr(sys, "argv", ["worker", "sample.wav"])
     monkeypatch.setattr(worker, "recognize", AsyncMock(side_effect=ValueError("PRIVATE https://token.test/secret")))
     assert worker.main() == 2
-    assert capsys.readouterr().out == '{"error":"recognition_unavailable"}\n'
+    output = capsys.readouterr().out
+    assert json.loads(output) == {"error":"recognition_unavailable","kind":"ValueError","status":None}
+    assert "PRIVATE" not in output and "token.test" not in output
 
 
 def test_worker_entrypoint_bounds_output(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["worker", "sample.wav"])
     monkeypatch.setattr(worker, "recognize", AsyncMock(return_value={"oversize": "X" * worker.MAX_OUTPUT_BYTES}))
     assert worker.main() == 2
-    assert capsys.readouterr().out == '{"error":"recognition_unavailable"}\n'
+    assert json.loads(capsys.readouterr().out) == {"error":"recognition_unavailable","kind":"ValueError","status":None}
 
 
 @pytest.mark.asyncio
