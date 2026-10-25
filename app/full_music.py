@@ -29,6 +29,9 @@ KEY = re.compile(r"[1-9][0-9]{0,29}\Z")
 METADATA_TOKEN = re.compile(r"[a-f0-9]{24}\Z")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MAX_STDOUT = 65536
+# The YouTube-only isolated worker peaked at 50.6 MiB in server profiling.
+# Reserve its measured footprint plus headroom inside the 256 MiB budget.
+SOURCE_RESERVE_MB = 56
 MIN_FULL_DURATION = 60
 VARIANT_WORDS = {"cover", "remix", "live", "karaoke", "nightcore", "slowed", "sped", "instrumental", "reaction"}
 logger = logging.getLogger(__name__)
@@ -267,7 +270,7 @@ class FullMusicService:
     async def _prepare_and_send(self, scope, bot, match, chat_id, reply_id):
         upload_started = False
         try:
-            if self._work_slots.locked() or not audio_memory_available(64):
+            if self._work_slots.locked() or not audio_memory_available(SOURCE_RESERVE_MB):
                 raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
             async with self._work_slots:
                 async with asyncio.timeout(self.settings.music_full_timeout_seconds):
@@ -311,7 +314,7 @@ class FullMusicService:
             self._inflight.pop(scope, None)
 
     async def _source_command(self, *args):
-        if not audio_memory_available(64):
+        if not audio_memory_available(SOURCE_RESERVE_MB):
             raise FullMusicBusy("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.")
         package = Path(importlib.util.find_spec("yt_dlp").origin).resolve().parent
         code, output = await _run_process(
