@@ -50,7 +50,8 @@ def test_inline_metadata_handles_media_aliases_without_loading_other_sites(host)
     assert observed==[('https://www.instagram.com/reel/Example/',{'Instagram'})]
 
 
-def test_exhausted_extractor_fallbacks_attach_actual_exception_class(caplog):
+def test_exhausted_extractor_fallbacks_are_an_expected_unavailable_result(caplog):
+    caplog.set_level("INFO", logger="app.downloader")
     downloader=InstagramDownloader(Settings())
     with (
         patch('app.downloader.YoutubeDL.extract_info',side_effect=DownloadError('There is no video in this post')),
@@ -60,7 +61,8 @@ def test_exhausted_extractor_fallbacks_attach_actual_exception_class(caplog):
     ):
         downloader._extract_info('https://instagram.com/reel/Example/')
     records=[record for record in caplog.records if record.msg.startswith('all_fallbacks_exhausted')]
-    assert len(records)==1 and records[0].fault_type is DownloadError
+    assert len(records)==1 and records[0].levelname == "INFO"
+    assert not hasattr(records[0], "fault_type")
 
 
 def test_video_thumbnail_is_preserved_when_selecting_a_different_format():

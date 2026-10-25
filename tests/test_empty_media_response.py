@@ -1,12 +1,13 @@
-from http.cookiejar import CookieJar
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 from yt_dlp.utils import DownloadError
 
+from app.config import Settings
 from app.downloader import EMPTY_RESPONSE_RETRY_DELAY_SECONDS, InstagramDownloader
-from app.errors import AuthenticationRequired, UnsupportedMedia
+from app.errors import AuthenticationRequired, MediaHubError, MediaNotFound, UnsupportedMedia
 
 
 def _downloader() -> InstagramDownloader:
@@ -78,228 +79,169 @@ def test_empty_media_response_falls_through_to_instaloader_when_retry_fails(capl
     assert all("elapsed_ms=" in message for message in messages if "instagram_extract_stage" in message)
 
 
-def test_empty_media_response_maps_to_actionable_error_when_all_fallbacks_fail() -> None:
+def test_empty_media_response_maps_to_unavailable_media_when_all_fallbacks_fail() -> None:
     downloader = _downloader()
     error = DownloadError("ERROR: [Instagram] ABC123: Instagram sent an empty media response.")
     mapped = downloader._map_download_error(error)
     message = str(mapped)
-    assert "vaqtincha" in message or "qayta urinib" in message
+    assert isinstance(mapped, MediaNotFound)
+    assert "topilmadi" in message
+    assert "o‘chirilgan" in message
+    assert "Bir necha daqiqadan" not in message
 
 
-def test_cookie_file_is_loaded_in_memory_without_writing_original(tmp_path: Path) -> None:
-    cookie_file = tmp_path / "instagram-cookies.txt"
-    cookie_file.write_text("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\ttest-session\n", encoding="utf-8")
-    original = cookie_file.read_bytes()
-    settings = MagicMock()
-    settings.max_media_size_bytes = 100 * 1024 * 1024
-    settings.instagram_cookies_file = str(cookie_file)
-    downloader = InstagramDownloader(settings)
-    captured_options = {}
-
-    class FakeYoutubeDL:
-        def __init__(self, options):
-            captured_options.update(options)
-            from http.cookiejar import CookieJar
-            self.cookiejar = CookieJar()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def extract_info(self, url, download=False):
-            assert any(c.name == "sessionid" for c in self.cookiejar)
-            return {"id": "x", "url": "https://x/video.mp4", "ext": "mp4"}
-
-    with patch("app.downloader.YoutubeDL", FakeYoutubeDL):
-        downloader._extract_info("https://www.instagram.com/reel/ABC123/")
-
-    assert "cookiefile" not in captured_options
-    assert cookie_file.read_bytes() == original
-
-
-def _authenticated_downloader(tmp_path: Path) -> InstagramDownloader:
+def _story_cookie_settings(tmp_path: Path, *, enabled: bool = True) -> Settings:
     cookie_file = tmp_path / "instagram-cookies.txt"
     cookie_file.write_text(
         "# Netscape HTTP Cookie File\n"
-        ".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\ttest-session\n",
+        ".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\towner-story-session\n",
         encoding="utf-8",
     )
-    settings = MagicMock()
-    settings.max_media_size_bytes = 100 * 1024 * 1024
-    settings.instagram_cookies_file = str(cookie_file)
-    return InstagramDownloader(settings)
+    return Settings(
+        INSTAGRAM_COOKIES_FILE=str(cookie_file),
+        INSTAGRAM_STORY_COOKIES_ENABLED=enabled,
+    )
 
 
-def test_authenticated_api_400_retries_once_without_cookies(tmp_path: Path) -> None:
-    """The exact production failure must escape the rejected cookie path."""
-    downloader = _authenticated_downloader(tmp_path)
-    authenticated_calls: list[bool] = []
-    clean_option_calls: list[bool] = []
-
-    class FakeYoutubeDL:
-        def __init__(self, options):
-            clean_option_calls.append("fake_instance_mutation" not in options)
-            options["fake_instance_mutation"] = True
-            self.cookiejar = CookieJar()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def extract_info(self, url, download=False):
-            authenticated = any(cookie.name == "sessionid" for cookie in self.cookiejar)
-            authenticated_calls.append(authenticated)
-            if authenticated:
-                raise DownloadError(
-                    "ERROR: [Instagram] DZp7Z0qxvsu: Video info extraction failed: "
-                    "HTTP Error 400: authenticated API rejected the request"
-                )
-            return {
-                "id": "DZp7Z0qxvsu",
-                "url": "https://x/recovered.mp4",
-                "ext": "mp4",
-                "vcodec": "h264",
-            }
-
-    with patch("app.downloader.YoutubeDL", FakeYoutubeDL):
-        info, partial = downloader._extract_info(
-            "https://www.instagram.com/reel/DZp7Z0qxvsu/"
-        )
-
-    assert authenticated_calls == [True, False]
-    assert clean_option_calls == [True, True]
-    assert info["url"] == "https://x/recovered.mp4"
-    assert partial is False
-
-
-def test_authenticated_api_400_uses_independent_fallback_after_anonymous_failure(
-    tmp_path: Path,
-) -> None:
-    downloader = _authenticated_downloader(tmp_path)
-    authenticated_calls: list[bool] = []
-
-    class FakeYoutubeDL:
-        def __init__(self, options):
-            self.cookiejar = CookieJar()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def extract_info(self, url, download=False):
-            authenticated = any(cookie.name == "sessionid" for cookie in self.cookiejar)
-            authenticated_calls.append(authenticated)
-            if authenticated:
-                raise DownloadError(
-                    "ERROR: [Instagram] DbX3_KVAlqo: Video info extraction failed: "
-                    "HTTP Error 400: Bad Request"
-                )
-            raise DownloadError(
-                "ERROR: [Instagram] DbX3_KVAlqo: This content isn't available to everyone"
-            )
-
-    recovered = {
-        "id": "DbX3_KVAlqo",
-        "url": "https://x/fallback.mp4",
-        "ext": "mp4",
-        "vcodec": "h264",
-    }
-    with (
-        patch("app.downloader.YoutubeDL", FakeYoutubeDL),
-        patch.object(
-            downloader, "_extract_via_instaloader", return_value=recovered
-        ) as instaloader_fallback,
-    ):
-        info, partial = downloader._extract_info(
-            "https://www.instagram.com/reel/DbX3_KVAlqo/"
-        )
-
-    assert authenticated_calls == [True, False]
-    instaloader_fallback.assert_called_once()
-    assert info == recovered
-    assert partial is False
-
-
-def test_unrelated_http_400_remains_terminal_with_cookies(tmp_path: Path) -> None:
-    downloader = _authenticated_downloader(tmp_path)
-    authenticated_calls: list[bool] = []
-
-    class FakeYoutubeDL:
-        def __init__(self, options):
-            self.cookiejar = CookieJar()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def extract_info(self, url, download=False):
-            authenticated_calls.append(
-                any(cookie.name == "sessionid" for cookie in self.cookiejar)
-            )
-            raise DownloadError(
-                "ERROR: [Instagram] ABC123: Unable to download webpage: "
-                "HTTP Error 400: Bad Request"
-            )
-
-    with (
-        patch("app.downloader.YoutubeDL", FakeYoutubeDL),
-        patch.object(downloader, "_extract_via_instaloader") as instaloader_fallback,
-        patch.object(downloader, "_extract_open_graph") as open_graph_fallback,
-        pytest.raises(DownloadError),
-    ):
-        downloader._extract_info("https://www.instagram.com/reel/ABC123/")
-
-    assert authenticated_calls == [True]
-    instaloader_fallback.assert_not_called()
-    open_graph_fallback.assert_not_called()
-
-
+@pytest.mark.parametrize("path", ["reel", "p"])
+@pytest.mark.parametrize("metadata_only", [False, True])
+@pytest.mark.parametrize("story_cookies_enabled", [False, True])
 @pytest.mark.asyncio
-async def test_authenticated_api_400_maps_cookie_error_when_all_fallbacks_fail(
-    tmp_path: Path,
+async def test_public_media_first_request_never_uses_configured_story_cookie(
+    tmp_path: Path, path: str, metadata_only: bool, story_cookies_enabled: bool,
 ) -> None:
-    downloader = _authenticated_downloader(tmp_path)
-    authenticated_calls: list[bool] = []
+    settings = _story_cookie_settings(tmp_path, enabled=story_cookies_enabled)
+    cookie_file = Path(settings.instagram_cookies_file)
+    original = cookie_file.read_bytes()
+    downloader = InstagramDownloader(settings, metadata_only=metadata_only)
+    assert downloader._cookie_file == (str(cookie_file) if story_cookies_enabled else "")
+    observed = []
 
-    class FakeYoutubeDL:
-        def __init__(self, options):
-            self.cookiejar = CookieJar()
+    def extract(client, url, download=False):
+        assert not any(cookie.name == "sessionid" for cookie in client.cookiejar)
+        assert not client.params.get("cookiefile")
+        assert not client.params.get("cookiesfrombrowser")
+        assert "cookie" not in {key.lower() for key in client.params.get("http_headers", {})}
+        observed.append(url)
+        return {"id": "ABC123", "url": "https://cdn.test/video.mp4", "ext": "mp4"}
 
-        def __enter__(self):
-            return self
+    try:
+        with patch("app.downloader.YoutubeDL.extract_info", autospec=True, side_effect=extract):
+            info, partial = downloader._extract_info(f"https://www.instagram.com/{path}/ABC123/")
+        assert observed == [f"https://www.instagram.com/{path}/ABC123/"]
+        assert info["url"] == "https://cdn.test/video.mp4"
+        assert partial is False
+        assert cookie_file.read_bytes() == original
+    finally:
+        await downloader.close()
 
-        def __exit__(self, *args):
-            return False
 
-        def extract_info(self, url, download=False):
-            authenticated = any(cookie.name == "sessionid" for cookie in self.cookiejar)
-            authenticated_calls.append(authenticated)
-            if authenticated:
-                raise DownloadError(
-                    "ERROR: [Instagram] ABC123: Video info extraction failed: "
-                    "HTTP Error 400: Bad Request"
-                )
-            raise DownloadError(
-                "ERROR: [Instagram] ABC123: This content isn't available to everyone"
-            )
+@pytest.mark.parametrize("path", ["reel", "p"])
+@pytest.mark.parametrize("cookie_state", ["missing", "malformed", "expired"])
+def test_unusable_story_cookie_does_not_block_public_media(
+    tmp_path: Path, path: str, cookie_state: str,
+) -> None:
+    settings = _story_cookie_settings(tmp_path)
+    cookie_file = Path(settings.instagram_cookies_file)
+    if cookie_state == "missing":
+        cookie_file.unlink()
+    elif cookie_state == "malformed":
+        cookie_file.write_text("not a Netscape cookie file", encoding="utf-8")
+    else:
+        cookie_file.write_text(cookie_file.read_text().replace("2147483647", "1"), encoding="utf-8")
+    original = cookie_file.read_bytes() if cookie_file.exists() else None
+    downloader = InstagramDownloader(settings)
+
+    def extract(client, url, download=False):
+        assert not any(cookie.name == "sessionid" for cookie in client.cookiejar)
+        return {"id": "ABC123", "url": "https://cdn.test/video.mp4", "ext": "mp4"}
+
+    with (
+        patch("app.downloader.require_story_session", side_effect=AssertionError("public media requested story session")),
+        patch("app.downloader.YoutubeDL.extract_info", autospec=True, side_effect=extract),
+    ):
+        info, partial = downloader._extract_info(f"https://www.instagram.com/{path}/ABC123/")
+    assert info["url"] == "https://cdn.test/video.mp4"
+    assert partial is False
+    assert (cookie_file.read_bytes() if cookie_file.exists() else None) == original
+
+
+@pytest.mark.parametrize("path", ["reel", "p"])
+@pytest.mark.parametrize("recovery_stage", ["retry", "instaloader", "open_graph"])
+def test_public_media_retry_and_fallbacks_never_receive_story_session(
+    tmp_path: Path, path: str, recovery_stage: str,
+) -> None:
+    settings = _story_cookie_settings(tmp_path)
+    cookie_file = Path(settings.instagram_cookies_file)
+    original = cookie_file.read_bytes()
+    downloader = InstagramDownloader(settings)
+    stages = []
+
+    def extract(client, url, download=False):
+        assert not any(cookie.name == "sessionid" for cookie in client.cookiejar)
+        assert not client.params.get("cookiefile")
+        assert "cookie" not in {key.lower() for key in client.params.get("http_headers", {})}
+        stages.append("ytdlp")
+        if recovery_stage == "retry" and len(stages) == 2:
+            return {"id": "ABC123", "url": "https://cdn.test/recovered.jpg", "ext": "jpg"}
+        raise DownloadError("ERROR: [Instagram] ABC123: Instagram sent an empty media response.")
+
+    def post_from_shortcode(context, shortcode):
+        assert not context.is_logged_in
+        assert not context._session.cookies.get("sessionid")
+        stages.append("instaloader")
+        if recovery_stage == "open_graph":
+            raise RuntimeError("anonymous fallback unavailable")
+        return MagicMock(typename="GraphImage", is_video=False, url="https://cdn.test/recovered.jpg")
+
+    def open_graph_response(request):
+        assert "cookie" not in request.headers
+        stages.append("open_graph")
+        return httpx.Response(200, text='<meta property="og:image" content="https://cdn.test/recovered.jpg">')
+
+    httpx_client = httpx.Client
+
+    def anonymous_http_client(**options):
+        assert not options.get("cookies")
+        assert "cookie" not in {key.lower() for key in options.get("headers", {})}
+        return httpx_client(transport=httpx.MockTransport(open_graph_response), **options)
+
+    with (
+        patch("app.downloader.YoutubeDL.extract_info", autospec=True, side_effect=extract),
+        patch("app.downloader.time.sleep"),
+        patch("app.downloader.instaloader.Post.from_shortcode", side_effect=post_from_shortcode),
+        patch("app.downloader.httpx.Client", side_effect=anonymous_http_client),
+    ):
+        info, partial = downloader._extract_info(f"https://www.instagram.com/{path}/ABC123/")
+    expected_stages = ["ytdlp", "ytdlp"]
+    if recovery_stage != "retry":
+        expected_stages.append("instaloader")
+    if recovery_stage == "open_graph":
+        expected_stages.append("open_graph")
+    assert stages == expected_stages
+    assert info["url"] == "https://cdn.test/recovered.jpg"
+    assert partial is (recovery_stage == "open_graph")
+    assert cookie_file.read_bytes() == original
+
+
+@pytest.mark.parametrize("path", ["reel", "p"])
+@pytest.mark.parametrize("reason", ["Video info extraction failed", "Unable to download webpage"])
+@pytest.mark.asyncio
+async def test_public_http_400_never_asks_to_renew_story_cookie(
+    tmp_path: Path, path: str, reason: str,
+) -> None:
+    downloader = InstagramDownloader(_story_cookie_settings(tmp_path))
+
+    def extract(client, url, download=False):
+        raise DownloadError(f"ERROR: [Instagram] ABC123: {reason}: HTTP Error 400: Bad Request")
 
     fallback_error = UnsupportedMedia("independent fallback failed")
     with (
-        patch("app.downloader.YoutubeDL", FakeYoutubeDL),
-        patch.object(
-            downloader, "_extract_via_instaloader", side_effect=fallback_error
-        ),
+        patch("app.downloader.YoutubeDL.extract_info", autospec=True, side_effect=extract),
+        patch.object(downloader, "_extract_via_instaloader", side_effect=fallback_error),
         patch.object(downloader, "_extract_open_graph", side_effect=fallback_error),
-        pytest.raises(AuthenticationRequired, match="cookie"),
+        pytest.raises(MediaHubError) as caught,
     ):
-        await downloader.resolve("https://www.instagram.com/reel/ABC123/")
-
-    assert authenticated_calls == [True, False]
+        await downloader.resolve(f"https://www.instagram.com/{path}/ABC123/")
+    assert not isinstance(caught.value, AuthenticationRequired)
+    assert "cookie" not in str(caught.value).lower()

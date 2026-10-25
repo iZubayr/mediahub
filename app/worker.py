@@ -17,7 +17,7 @@ from .config import Settings
 from .audio import prepare_audio
 from .audio_cover import audio_thumbnail, bot_audio_cover
 from .downloader import InstagramDownloader, MediaItem
-from .errors import MediaHubError, UnsupportedMedia
+from .errors import MediaHubError, MediaNotFound, UnsupportedMedia
 from .limits import RateLimiter
 from .media_cache import (
     CachedTelegramMedia,
@@ -531,6 +531,8 @@ async def process_job(
         validate_instagram_url(job.source_url,
             allow_stories=job.user_id in settings.admin_id_set or settings.public_stories_enabled)
         story = is_story_url(job.source_url)
+        if story and not settings.public_stories_enabled and not settings.instagram_story_cookies_enabled:
+            raise UnsupportedMedia("Public story olish xizmati yoqilmagan.")
         cache_ttl = settings.telegram_file_cache_ttl_seconds
         if story:
             cache_options.update(_story_cache_options(settings))
@@ -629,10 +631,14 @@ async def process_job(
         raise
     except Exception as error:
         status = "failed"
-        logger.exception("job_failed job_id=%s", job.job_id)
+        if isinstance(error, MediaHubError):
+            logger.info("job_unavailable job_id=%s reason=%s", job.job_id, type(error).__name__)
+        else:
+            logger.exception("job_failed job_id=%s", job.job_id)
         message = await user_error_message(pool, error)
         await _stop_status_updates(job)
-        await update_status(bot, job, f"❌ {message}")
+        icon = "ℹ️" if isinstance(error, MediaNotFound) else "❌"
+        await update_status(bot, job, f"{icon} {message}")
     finally:
         if cover_task is not None:
             cover_task.cancel()

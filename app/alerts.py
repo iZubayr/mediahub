@@ -7,6 +7,8 @@ import logging
 import re
 from time import monotonic
 
+from .errors import MediaHubError
+
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,10 @@ class _ErrorHandler(logging.Handler):
             return
         # Never copy exception messages, URLs, SQL arguments or tracebacks.
         error_type = record.exc_info[0] if record.exc_info and record.exc_info[0] else getattr(record, "fault_type", None)
+        # Missing/private/unsupported media is an expected request outcome,
+        # even if a caller accidentally logs it at ERROR level.
+        if isinstance(error_type, type) and issubclass(error_type, MediaHubError):
+            return
         kind = (error_type.__name__ if isinstance(error_type, type) and issubclass(error_type, BaseException)
                 else "LoggedError")
         stage = record.name.removeprefix("app.")

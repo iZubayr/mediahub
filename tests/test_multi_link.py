@@ -144,7 +144,7 @@ async def test_single_link_still_works_as_before(monkeypatch) -> None:
 async def test_story_link_is_enqueued_for_an_admin_only(monkeypatch, tmp_path) -> None:
     cookie_file = tmp_path / "cookies.txt"
     cookie_file.write_text("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\ttest\n")
-    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_COOKIES_FILE=str(cookie_file))
+    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_COOKIES_FILE=str(cookie_file), INSTAGRAM_STORY_COOKIES_ENABLED="true")
 
     class FakePool:
         pass
@@ -160,6 +160,21 @@ async def test_story_link_is_enqueued_for_an_admin_only(monkeypatch, tmp_path) -
 
     enqueue_mock.assert_awaited_once()
     assert enqueue_mock.call_args.args[0].source_url == story_url
+
+
+@pytest.mark.asyncio
+async def test_admin_story_does_not_read_cookie_without_explicit_opt_in(monkeypatch) -> None:
+    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_COOKIES_FILE="unused-owner-session")
+    enqueue = AsyncMock()
+    read_session = MagicMock(side_effect=AssertionError("Disabled story cookies must not be read"))
+    monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)
+    monkeypatch.setattr("app.bot.require_story_session", read_session)
+    dispatcher = create_dispatcher(settings, MagicMock())
+    bot = _make_bot()
+    await dispatcher.feed_update(bot, Update(update_id=400,
+        message=_make_message("https://instagram.com/stories/person/123/", user_id=555)))
+    read_session.assert_not_called()
+    enqueue.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -185,8 +200,8 @@ async def test_story_link_remains_rejected_for_a_regular_user(monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_admin_without_cookie_is_rejected_before_limits_and_queue(monkeypatch):
-    settings = _settings(monkeypatch, ADMIN_IDS="555")
+async def test_opted_in_admin_without_cookie_is_rejected_before_limits_and_queue(monkeypatch):
+    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_STORY_COOKIES_ENABLED="true")
     enqueue = AsyncMock(return_value=True)
     allow_download = AsyncMock()
     monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)

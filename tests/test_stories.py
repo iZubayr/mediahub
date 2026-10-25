@@ -26,7 +26,7 @@ def cookies(tmp_path):
 @pytest.mark.parametrize("is_video", [False, True])
 @pytest.mark.asyncio
 async def test_specific_story_returns_only_requested_photo_or_video(cookies, is_video):
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies)))
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True))
     wanted = MagicMock(mediaid=123, is_video=is_video, url="https://cdn.test/story.jpg", video_url="https://cdn.test/story.mp4")
     other = MagicMock(mediaid=456, is_video=True, video_url="https://cdn.test/other.mp4")
     story = MagicMock()
@@ -48,7 +48,7 @@ async def test_specific_story_returns_only_requested_photo_or_video(cookies, is_
 
 
 def test_missing_story_does_not_download_other_stories(cookies):
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies)))
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True))
     story = MagicMock()
     story.get_items.return_value = [MagicMock(mediaid=456)]
     loader = MagicMock()
@@ -60,7 +60,7 @@ def test_missing_story_does_not_download_other_stories(cookies):
 
 
 def test_username_story_link_returns_all_active_media(cookies):
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies)))
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True))
     story = MagicMock()
     story.get_items.return_value = [
         MagicMock(mediaid=1, is_video=False, url="https://cdn.test/1.jpg"),
@@ -96,11 +96,41 @@ def test_session_cookie_with_zero_expiry_is_supported(cookies):
 def test_real_instaloader_loads_minimal_cookie_session(cookies):
     import instaloader
 
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies)))
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True))
     with patch("app.downloader.instaloader.Profile.from_username", return_value=MagicMock(userid=42)), patch.object(
         instaloader.Instaloader, "get_stories", return_value=[]
     ), pytest.raises(MediaNotFound):
         downloader._extract_story("https://instagram.com/stories/person/123/")
+
+
+@pytest.mark.asyncio
+async def test_cookie_story_path_is_disabled_by_default(cookies):
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies)))
+    with patch.object(downloader, "_extract_info") as extraction, pytest.raises(
+        AuthenticationRequired, match="Public story",
+    ):
+        await downloader.resolve("https://instagram.com/stories/person/123/")
+    assert downloader._cookie_file == ""
+    extraction.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disabled_admin_story_cannot_reuse_cached_session_media(monkeypatch):
+    from app import worker
+
+    cached = AsyncMock()
+    monkeypatch.setattr(worker, "load_cached_media", cached)
+    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
+    downloader = MagicMock(resolve=AsyncMock(), cleanup=AsyncMock())
+    queue = MagicMock(acknowledge=AsyncMock(), touch=AsyncMock())
+    job = DownloadJob.create(user_id=5, chat_id=5, status_message_id=1,
+        source_url="https://instagram.com/stories/person/123/")
+    with patch("app.worker.update_status", AsyncMock()) as status:
+        await worker.process_job(MagicMock(), MagicMock(), queue,
+            MagicMock(release_job_slot=AsyncMock()), downloader, Settings(ADMIN_IDS="5"), job)
+    cached.assert_not_awaited()
+    downloader.resolve.assert_not_awaited()
+    assert "Public story" in status.call_args.args[-1]
 
 
 @pytest.mark.parametrize("url", [

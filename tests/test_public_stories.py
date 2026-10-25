@@ -160,11 +160,13 @@ async def test_metadata_and_cache_have_total_memory_bounds(provider, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_public_resolution_cannot_borrow_an_owner_cookie_session(provider, tmp_path, monkeypatch):
+@pytest.mark.parametrize("story_cookies_enabled", [False, True])
+async def test_public_resolution_cannot_borrow_an_owner_cookie_session(provider, tmp_path, monkeypatch, story_cookies_enabled):
     resolver, requests = provider
     cookies = tmp_path / "cookies.txt"
     cookies.write_text("# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tOWNER_SECRET\n")
-    downloader = InstagramDownloader(Settings(STORY_ANONYMOUS_PROVIDER="storysaver", INSTAGRAM_COOKIES_FILE=str(cookies)))
+    downloader = InstagramDownloader(Settings(STORY_ANONYMOUS_PROVIDER="storysaver", INSTAGRAM_COOKIES_FILE=str(cookies),
+        INSTAGRAM_STORY_COOKIES_ENABLED=story_cookies_enabled))
     downloader.public_stories = resolver
     legacy = MagicMock(side_effect=AssertionError("Owner session must not be used"))
     monkeypatch.setattr(downloader, "_extract_info", legacy)

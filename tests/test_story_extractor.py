@@ -19,7 +19,7 @@ async def test_web_story_extractor_keeps_photos_and_selects_exact_story(tmp_path
     ]}}}
     for item in payload["reels"]["42"]["items"]:
         item["taken_at"] = int(time())
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies)))
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True))
     with patch.object(InstagramStoryMediaIE, "_download_webpage", return_value='{"user":{"pk":"42"}}'), patch.object(
         InstagramStoryMediaIE, "_download_json", return_value=payload
     ):

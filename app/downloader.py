@@ -29,7 +29,7 @@ from .errors import (
     PrivateMedia,
     UnsupportedMedia,
 )
-from .instagram_session import load_instagram_cookies, require_story_session
+from .instagram_session import require_story_session
 from .mp4_audio import probe_mp4_audio
 from .story_extractor import InstagramStoryMediaIE
 from .public_stories import PublicStories
@@ -72,13 +72,9 @@ EMPTY_RESPONSE_ERROR_MARKERS = (
     "instagram sent an empty media response",
 )
 
-# yt-dlp uses the authenticated ``/media/{id}/info/`` API whenever a
-# ``sessionid`` cookie is present. A stale/rejected session, or an older
-# yt-dlp using Instagram's former API host, can make that endpoint return a
-# direct 400 instead of redirecting to the login page. yt-dlp only clears
-# cookies for the redirect case, so retry public media once in a fresh,
-# cookie-less client before using the independent fallbacks.
-AUTHENTICATED_API_ERROR_MARKERS = (
+# A media API refusal does not establish that an owner session is invalid.
+# Public posts never receive that session; try independent anonymous paths.
+MEDIA_API_ERROR_MARKERS = (
     "video info extraction failed: http error 400",
 )
 
@@ -152,18 +148,15 @@ class InstagramDownloader:
         configured_cookie_file = getattr(settings, "instagram_cookies_file", "")
         self._cookie_file = (
             configured_cookie_file.strip()
-            if isinstance(configured_cookie_file, str)
+            if (getattr(settings, "instagram_story_cookies_enabled", False) is True
+                and isinstance(configured_cookie_file, str))
             else ""
         )
         if self._cookie_file:
-            cookie_path = Path(self._cookie_file).expanduser()
-            if not cookie_path.is_file():
-                raise RuntimeError(
-                    "INSTAGRAM_COOKIES_FILE points to a file that does not exist: "
-                    f"{cookie_path}"
-                )
-            self._cookie_file = str(cookie_path)
-            logger.warning("instagram_cookie_auth_enabled")
+            # Validate only when an explicitly enabled admin story uses it.
+            # Missing or expired story credentials must not block public media.
+            self._cookie_file = str(Path(self._cookie_file).expanduser())
+            logger.warning("instagram_story_cookie_auth_enabled")
 
         # Instagram CDN URLs are signed and eventually expire, so this is a
         # deliberately short, process-local cache rather than durable state.
@@ -191,6 +184,8 @@ class InstagramDownloader:
         story = is_story_url(source_url)
         if story and self.public_stories is None and not allow_story_session:
             raise AuthenticationRequired("Public story uchun akkauntsiz olish xizmati yoqilmagan.")
+        if story and self.public_stories is None and not self._cookie_file:
+            raise AuthenticationRequired("Public story olish xizmati yoqilmagan.")
         ttl = min(self._resolve_cache_ttl, self.settings.story_cache_ttl_seconds) if story else self._resolve_cache_ttl
         cache_key = self._resolve_cache_key(source_url)
         if cache_key is None or ttl <= 0:
@@ -508,15 +503,9 @@ class InstagramDownloader:
             source_url = urlparse(source_url)._replace(scheme='https', netloc='www.instagram.com').geturl()
         chain_started = perf_counter()
         options = self._metadata_options()
-        # YoutubeDL keeps and mutates the params mapping it receives. Always
-        # pass a copy so a later cookie-less client starts with clean options.
+        # Public Reel/post extraction always starts anonymously. Owner cookies
+        # belong exclusively to the separately enabled admin story transport.
         with self._extraction_client(options.copy(), source_url) as ydl:
-            if self._cookie_file:
-                # cookiefile makes yt-dlp write the jar on close. Separate
-                # in-memory jars avoid concurrent writes and support a
-                # read-only secret mount without altering the original.
-                for cookie in load_instagram_cookies(self._cookie_file):
-                    ydl.cookiejar.set_cookie(cookie)
             try:
                 stage_started = perf_counter()
                 info = ydl.extract_info(source_url, download=False)
@@ -543,43 +532,10 @@ class InstagramDownloader:
                 # with something that would just fail again confusingly.
                 is_no_video = any(marker in message for marker in NO_VIDEO_ERROR_MARKERS)
                 is_empty_response = any(marker in message for marker in EMPTY_RESPONSE_ERROR_MARKERS)
-                is_authenticated_api_error = bool(self._cookie_file) and any(
-                    marker in message for marker in AUTHENTICATED_API_ERROR_MARKERS
+                is_media_api_error = any(
+                    marker in message for marker in MEDIA_API_ERROR_MARKERS
                 )
-
-                if is_authenticated_api_error:
-                    # Do not reuse ``ydl`` here: its in-memory jar contains the
-                    # same rejected session and would repeat the failing API
-                    # request. Public posts can still be resolved anonymously;
-                    # stories use the separate authenticated path above.
-                    anonymous_started = perf_counter()
-                    try:
-                        with YoutubeDL(options.copy()) as anonymous_ydl:
-                            info = anonymous_ydl.extract_info(source_url, download=False)
-                        logger.info(
-                            "instagram_extract_stage stage=ytdlp_anonymous outcome=success "
-                            "elapsed_ms=%.0f total_ms=%.0f",
-                            (perf_counter() - anonymous_started) * 1000,
-                            (perf_counter() - chain_started) * 1000,
-                        )
-                        return info, False
-                    except DownloadError as anonymous_exc:
-                        logger.warning(
-                            "instagram_extract_stage stage=ytdlp_anonymous outcome=failed "
-                            "elapsed_ms=%.0f total_ms=%.0f error=%s",
-                            (perf_counter() - anonymous_started) * 1000,
-                            (perf_counter() - chain_started) * 1000,
-                            type(anonymous_exc).__name__,
-                        )
-                        anonymous_message = str(anonymous_exc).lower()
-                        is_no_video = is_no_video or any(
-                            marker in anonymous_message for marker in NO_VIDEO_ERROR_MARKERS
-                        )
-                        is_empty_response = is_empty_response or any(
-                            marker in anonymous_message for marker in EMPTY_RESPONSE_ERROR_MARKERS
-                        )
-
-                if is_empty_response and not is_authenticated_api_error:
+                if is_empty_response:
                     # This specific error has been observed to be
                     # intermittent — Instagram's anti-bot check on the
                     # anonymous request sometimes passes on a retry a few
@@ -607,7 +563,7 @@ class InstagramDownloader:
                             type(retry_exc).__name__,
                         )
 
-                if is_no_video or is_empty_response or is_authenticated_api_error:
+                if is_no_video or is_empty_response or is_media_api_error:
                     logger.info("trying_instaloader_fallback url=%s", source_url)
                     fallback_started = perf_counter()
                     try:
@@ -648,11 +604,10 @@ class InstagramDownloader:
                             (perf_counter() - chain_started) * 1000,
                             type(fallback_error).__name__,
                         )
-                    logger.error(
+                    logger.info(
                         "all_fallbacks_exhausted url=%s total_ms=%.0f",
                         source_url,
                         (perf_counter() - chain_started) * 1000,
-                        extra={"fault_type": type(exc)},
                     )
                 raise
         if not isinstance(info, dict):
@@ -1146,10 +1101,10 @@ class InstagramDownloader:
     @staticmethod
     def _map_download_error(exc: DownloadError) -> Exception:
         message = str(exc).lower()
-        if any(marker in message for marker in AUTHENTICATED_API_ERROR_MARKERS):
-            return AuthenticationRequired(
-                "Instagram cookie sessiyasini qabul qilmadi. "
-                "Admin cookie faylini yangilashi kerak."
+        if any(marker in message for marker in MEDIA_API_ERROR_MARKERS):
+            return UnsupportedMedia(
+                "Instagram bu postni hozircha ochib bermayapti. "
+                "Havola ochiqligini tekshiring yoki keyinroq qayta urinib ko‘ring."
             )
         if any(word in message for word in ("you need to log in", "login required", "sign in")):
             return PrivateMedia("Bu kontentga kirish uchun Instagram login talab qilinmoqda.")
@@ -1165,9 +1120,11 @@ class InstagramDownloader:
                 "Bu postdagi media rasm yoki qo‘llab-quvvatlanmaydigan turda."
             )
         if any(marker in message for marker in EMPTY_RESPONSE_ERROR_MARKERS):
-            return UnsupportedMedia(
-                "Instagram bu postni hozircha ochib bermayapti (vaqtincha cheklov "
-                "bo‘lishi mumkin). Bir necha daqiqadan so‘ng qayta urinib ko‘ring."
+            # Instagram also returns an empty response for deleted or hidden
+            # posts. It does not establish a temporary restriction.
+            return MediaNotFound(
+                "Media topilmadi yoki ochiq ko‘rinmayapti. "
+                "Post o‘chirilgan yoki yopiq bo‘lishi mumkin."
             )
         if any(word in message for word in ("rate-limit", "rate limit", "429", "too many requests")):
             return UnsupportedMedia(

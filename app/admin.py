@@ -513,7 +513,7 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool) -> Router:
             raw = message.text.strip()
             if re.fullmatch(r"-?[0-9]{1,19}", raw) is None:
                 _pending[admin_id] = (action, extra)
-                await message.answer("Faqat butun son yuboring, masalan: 20")
+                await message.answer(f"Faqat butun son yuboring, masalan: {min(20, limit_def.max_value)}")
                 return
             value = int(raw)
             if not (limit_def.min_value <= value <= limit_def.max_value):

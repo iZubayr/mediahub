@@ -77,7 +77,8 @@ async def test_concurrent_identical_resolves_share_one_inflight_request() -> Non
 @pytest.mark.asyncio
 async def test_story_cache_can_be_disabled_independently_of_post_cache() -> None:
     story_downloader = InstagramDownloader(
-        Settings(INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS=30, STORY_CACHE_TTL_SECONDS=0)
+        Settings(INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS=30, STORY_CACHE_TTL_SECONDS=0,
+            INSTAGRAM_STORY_COOKIES_ENABLED=True, INSTAGRAM_COOKIES_FILE="test-owner-session")
     )
     story_downloader._resolve_uncached = AsyncMock(return_value=_result())
     story_url = "https://www.instagram.com/stories/person/123/"

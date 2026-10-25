@@ -17,7 +17,8 @@ def check_runtime(settings: Settings) -> bool:
           f"{settings.music_full_concurrency} slots; {settings.music_full_max_duration_seconds}s / "
           f"{settings.music_full_max_size_mb} MiB; two Shazam identity checks")
     print(f"Owner error notifications: {'enabled' if settings.error_notification_recipient is not None else 'disabled'}")
-    print(f"Public story provider: {settings.anonymous_story_provider}; Instagram cookie session stays admin-only")
+    story_auth = "admin-only" if settings.instagram_story_cookies_enabled else "disabled"
+    print(f"Public story provider: {settings.anonymous_story_provider}; Instagram story cookie session: {story_auth}; Reel/post: anonymous")
     print(f"Webhook update workers: {settings.webhook_update_workers}")
     print(
         "Database pool: "

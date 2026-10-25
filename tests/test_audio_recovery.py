@@ -245,7 +245,7 @@ def test_audio_retry_uses_anonymous_ipv4_and_never_loads_cookie_file():
     ydl.extract_info.return_value = video("audible")
     with (
         patch("app.downloader.YoutubeDL", return_value=ydl) as factory,
-        patch("app.downloader.load_instagram_cookies") as cookies,
+        patch("app.downloader.require_story_session") as cookies,
     ):
         assert len(downloader._extract_audio_retry("https://instagram.com/reel/example/")) == 1
     options = factory.call_args.args[0]

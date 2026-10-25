@@ -55,7 +55,7 @@ async def test_story_without_valid_live_expiry_is_never_stored(expiry):
 
 @pytest.mark.asyncio
 async def test_resolve_cache_shares_story_lookup_and_returns_independent_items():
-    downloader = InstagramDownloader(Settings())
+    downloader = InstagramDownloader(Settings(INSTAGRAM_STORY_COOKIES_ENABLED=True, INSTAGRAM_COOKIES_FILE="test-owner-session"))
     downloader._resolve_uncached = AsyncMock(return_value=ResolveResult([photo()]))
     results = await asyncio.gather(*(downloader.resolve(URL) for _ in range(10)))
     downloader._resolve_uncached.assert_awaited_once()
@@ -69,7 +69,7 @@ async def test_resolve_cache_shares_story_lookup_and_returns_independent_items()
 
 @pytest.mark.asyncio
 async def test_expired_story_and_partial_results_are_resolved_again():
-    downloader = InstagramDownloader(Settings())
+    downloader = InstagramDownloader(Settings(INSTAGRAM_STORY_COOKIES_ENABLED=True, INSTAGRAM_COOKIES_FILE="test-owner-session"))
     expired = replace(photo(), expires_at=time() - 1)
     downloader._resolve_uncached = AsyncMock(side_effect=[
         ResolveResult([expired]), ResolveResult([photo()], partial=True), ResolveResult([photo()]),
@@ -93,7 +93,7 @@ async def test_public_story_cache_also_skips_repeated_media_audio_probes():
 
 @pytest.mark.asyncio
 async def test_downloader_close_cancels_shared_story_lookup():
-    downloader = InstagramDownloader(Settings())
+    downloader = InstagramDownloader(Settings(INSTAGRAM_STORY_COOKIES_ENABLED=True, INSTAGRAM_COOKIES_FILE="test-owner-session"))
     started = asyncio.Event()
 
     async def blocked(_url):

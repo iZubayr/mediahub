@@ -46,7 +46,10 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   `🎵 Find music` va `🎧 Video audiosi` tugmalari chiqadi. Alohida `/audio`
   rejimi yo‘q. ShazamIO bepul norasmiy xizmatdan
   foydalanadi, API kaliti va pullik fallback yo‘q. `MUSIC_CONCURRENCY=1`
-  va `MUSIC_REQUESTS_PER_MINUTE=3` yuklamani cheklaydi. Qisqa audioning
+  va standart `MUSIC_REQUESTS_PER_MINUTE=3` yuklamani cheklaydi. Daqiqalik
+  limit admin paneldagi «Qo‘shiq qidirish limiti» orqali 1–10 oralig‘ida
+  restartsiz o‘zgartiriladi. Qo‘shiq va audio tugmalari shu umumiy limitdan
+  foydalanadi; parallel ishlar soni alohida qoladi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
   Qidirish holati va kesh process ichida; restart bo‘lsa tugmani qayta bosing.
   Python 3.13 uchun `audioop-lts` moslik paketi requirements orqali avtomatik
@@ -64,8 +67,11 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   ishlashi kafolatlanmaydi. 15 soniyalik so‘rov chegarasi, ikki parallel metadata
   so‘rovi, bitta profilga single-flight va 30 soniya/2 MiB umumiy kesh mavjud.
   Rate-limit bo‘lsa qayta urinish to‘foni o‘rniga vaqtinchalik xabar qaytariladi.
-  Cookie yo‘li hamon adminlarga tegishli; oddiy foydalanuvchi uni ishlata olmaydi.
-- Xatolar yagona `ADMIN_IDS` hisobiga yuboriladi. Bir nechta admin bo‘lsa,
+  Cookie ishlatish hozir o‘chiq: `INSTAGRAM_COOKIES_FILE=` va
+  `INSTAGRAM_STORY_COOKIES_ENABLED=false`. Eski story cookie yo‘li faqat
+  alohida yoqilganda adminlarga tegishli; Reel va postlar doim cookiesiz ishlaydi.
+- Kutilmagan texnik xatolar yagona `ADMIN_IDS` hisobiga yuboriladi. O‘chirilgan
+  yoki olinmaydigan media uchun faqat foydalanuvchiga javob beriladi. Bir nechta admin bo‘lsa,
   `ERROR_NOTIFY_CHAT_ID` bilan bitta oluvchini belgilang. Xabarlar maxfiy
   URL yoki tokenlarni o‘z ichiga olmaydi; takroriy xabarlar cheklangan.
 - `.runtime/`dagi process lock bir botning ikkinchi nusxasini to‘xtatadi.

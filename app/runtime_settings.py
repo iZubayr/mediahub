@@ -28,6 +28,13 @@ RATE_LIMIT_DEFS: list[RateLimitDef] = [
         max_value=1000,
     ),
     RateLimitDef(
+        key="music_requests_per_minute",
+        label="Qo‘shiq qidirish limiti",
+        help="Bir foydalanuvchi bir daqiqada qo‘shiq qidirish va audio tugmalarini jami necha marta ishlatishi mumkin. Oddiy media yuklash limitidan alohida.",
+        min_value=1,
+        max_value=10,
+    ),
+    RateLimitDef(
         key="daily_download_limit",
         label="Kunlik yuklash limiti",
         help="Bir foydalanuvchi bir kunda nechta media yuklay oladi.",

@@ -22,7 +22,11 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   so‘rov kutish navbatiga yig‘ilmaydi. Foydalanuvchiga daqiqasiga 3 urinish,
   topilgan natija uchun 24 soatlik, ko‘pi bilan 128 elementli process keshi.
   `MUSIC_ENABLED=false` funksiyani o‘chiradi; qolgan `MUSIC_*` sozlamalari
-  `.env.example`da. Kesh va daqiqalik limit bot restartida yangilanadi.
+  `.env.example`da. Daqiqalik qidirish limiti `/admin` → «Rate limit sozlamalari»
+  → «Qo‘shiq qidirish limiti» orqali 1–10 oralig‘ida, restartsiz o‘zgartiriladi.
+  Admin belgilagan qiymat bazada saqlanadi; sozlanmagan bo‘lsa
+  `MUSIC_REQUESTS_PER_MINUTE` ishlatiladi. Natija keshi va urinishlar hisobi
+  bot restartida yangilanadi.
   20 MB’dan katta yoki Telegram’dan olinmagan video uchun faqat bitta
   videoli Reel/TV manbasidan qayta olishga uriniladi. Carousel yoki `/p/`
   postida boshqa slaydning musiqasini qaytarmaslik uchun bu fallback yo‘q;
@@ -75,8 +79,9 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   yt-dlp’ning o‘z `thumbnails` ma’lumotidan tiklanadi — carousel’ning
   **barcha** elementlari (Instagram’ning tashqi GraphQL’iga
   murojaat qilmasdan) qaytariladi. Yagona-rasmli post rad etilganda yoki
-  cookie bilan authenticated API `400` qaytarganda, avval fresh cookie’siz
-  `yt-dlp`, keyin `instaloader` va Open Graph scrape fallback sifatida ishlatiladi;
+  Instagram bo‘sh media javobi yoki API `400` qaytarganda, cookiesiz
+  `yt-dlp`, keyin `instaloader` va Open Graph scrape fallback sifatida ishlatiladi.
+  Reel va post so‘rovlariga admin cookie sessiyasi hech qachon qo‘shilmaydi;
 - har bir yuborilgan media’ning tagyozuvi (caption) ikki qismli: original
   postga yashiringan havola (matni tahrirlanadi, admin panel orqali
   butunlay yoqib/o‘chirib qo‘yish ham mumkin) + pastda oddiy caption matni;
@@ -86,7 +91,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
 - video manbadagi baytlar bilan yuboriladi: bot sifatni pasaytirmaydi,
   sun’iy ravishda oshirmaydi va mos kelmaydigan kodekni tuzatmaydi;
 - **story yuklash** — akkauntsiz public storylar uchun ixtiyoriy StorySaver
-  provayderi; cookie bilan olinadigan storylar faqat adminlar uchun;
+  provayderi; eski admin cookie yo‘li standart holatda o‘chiq;
 - `/help`ning to‘liq matni, shu jumladan story izohi, admin paneldagi
   «Yordam (/help)» orqali tahrirlanadi. Tahrirlash oynasida joriy shablon
   ko‘rinadi; saqlangandan keyin yashirin qo‘shimcha matn qo‘shilmaydi.
@@ -154,8 +159,10 @@ StorySaver’ga yuboriladi; metadata va media manzillarini tashqi servis beradi.
 Bu bepul web interfeysi, barqarorligi yoki cheksiz ishlashi kafolatlanmaydi.
 Chrome/Selenium yoki qo‘shimcha paket o‘rnatilmaydi. Yopiq, o‘chirilgan yoki
 muddati tugagan story qaytarilmaydi; so‘ralgan ID o‘rniga boshqa story yuborilmaydi.
-Standart `disabled` rejimida oldingi cookie bilan story olish faqat `ADMIN_IDS`
-uchun qoladi. Cookie faylini hech kimga yubormang va Git’ga qo‘shmang.
+Provayder o‘chirilsa, story uchun cookie avtomatik ishlatilmaydi.
+Eski admin yo‘lini alohida `INSTAGRAM_STORY_COOKIES_ENABLED=true` bilan
+yoqish mumkin; standart qiymati `false`. Reel va postlar bu sozlamadan
+qat’i nazar cookiesiz olinadi. Cookie faylini hech kimga yubormang va Git’ga qo‘shmang.
 
 ### Story va video sozlamalari
 
@@ -194,9 +201,11 @@ ichiga yoziladi, hajm va vaqt cheklanadi, so‘ng manba va MP3 o‘chiriladi.
 Qo‘shiqni topish, to‘liq MP3 va videodan audio ajratish bitta umumiy slotdan
 foydalanadi; oddiy video oqimlari bu slotni kutmaydi. Yuborilgan MP3 Telegram
 `file_id` orqali qayta ishlatiladi; vaqtinchalik manba va MP3 o‘chiriladi.
-Task xatosi qolgan yuklashlarni to‘xtatmaydi. Xatolar yagona `ADMIN_IDS`
+Task xatosi qolgan yuklashlarni to‘xtatmaydi. Kutilmagan texnik xatolar yagona `ADMIN_IDS`
 hisobiga yoki `ERROR_NOTIFY_CHAT_ID` bilan belgilangan bitta oluvchiga
 yuboriladi. Takroriy ogohlantirishlar cheklanadi, token va manba URL yuborilmaydi.
+O‘chirilgan, yopiq yoki olinmaydigan media oddiy so‘rov natijasi hisoblanadi;
+foydalanuvchiga tushuntirish qaytariladi, adminga texnik xato ogohlantirishi yuborilmaydi.
 Ikkinchi bot process’i Linux lock orqali rad etiladi. Keskin uzilish bo‘lsa,
 keyingi startda ogohlantirish yuboriladi; yuborilishi noma’lum media avtomatik
 takrorlanmaydi.
@@ -213,6 +222,7 @@ albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
+INSTAGRAM_STORY_COOKIES_ENABLED=false
 STORY_ANONYMOUS_PROVIDER=storysaver
 WORKER_CONCURRENCY=2
 AUDIO_CONCURRENCY=1
@@ -289,13 +299,15 @@ yetib borganini SIGKILL’dan keyin aniq bilib bo‘lmaydi. Eski, bazaga yozilma
 fast-path ishining xabar ID’si tiklanmaydi; bunday eski so‘rovni qayta yuborish
 kerak. Navbatsiz qolgan eskirgan limit slotlari avtomatik bo‘shatiladi.
 
-Cookie fayli Netscape formatida, amaldagi `sessionid` bilan bo‘lishi kerak.
+Cookie ishlatish standart holatda o‘chiq. Faqat eski admin story yo‘li
+alohida yoqilsa, cookie fayli Netscape formatida, amaldagi `sessionid` bilan bo‘lishi kerak.
 Bot cookie faylini faqat o‘qiydi; parallel workerlar uni o‘zgartirmaydi.
 Docker’da worker uchun faylni read-only volume bilan ulang va konteyner
 ichidagi yo‘lni `INSTAGRAM_COOKIES_FILE` ga yozing; tekshiruv uchun bot
 konteyneriga ham shu faylni shu yo‘lda ulash kerak. Fayl image’ga kiritilmaydi.
 
-Akkauntsiz provayder o‘chirilgan bo‘lsa, admin hisobidan havolani yuboring. Cookie faylining
+Akkauntsiz provayder o‘chirilgan va `INSTAGRAM_STORY_COOKIES_ENABLED=true`
+bo‘lsa, admin hisobidan havolani yuboring. Cookie faylining
 mavjudligi va muddati so‘rov qabul qilinishidan oldin tekshiriladi; Instagram
 sessiyani amalda qabul qilishi esa yuklash paytida tekshiriladi. Story uchun
 avval yt-dlp web transporti, kerak bo‘lsa Instaloader ishlatiladi:

@@ -131,6 +131,29 @@ async def test_limits_callback_shows_all_rate_limit_buttons(monkeypatch) -> None
     ]
     assert "Daqiqalik so‘rov limiti" in button_texts
     assert "Kunlik yuklash limiti" in button_texts
+    assert "Qo‘shiq qidirish limiti" in button_texts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,accepted", [("0", False), ("11", False), ("abc", False), ("5", True)])
+async def test_admin_can_edit_music_limit_within_its_range(monkeypatch, value, accepted):
+    save = AsyncMock()
+    monkeypatch.setattr("app.admin.set_int", save)
+    monkeypatch.setattr("app.admin._limit_detail_text", AsyncMock(return_value="Qo‘shiq limiti: 5"))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    bot = _make_bot()
+    await dispatcher.feed_update(bot, Update(update_id=90,
+        callback_query=_make_callback("admin:dolimit:music_requests_per_minute")))
+    await dispatcher.feed_update(bot, Update(update_id=91, message=_make_message(value)))
+    if accepted:
+        save.assert_awaited_once()
+        assert save.await_args.args[1:3] == ("music_requests_per_minute", 5)
+        assert save.await_args.kwargs["updated_by"] == 555
+    else:
+        save.assert_not_awaited()
+        assert ("masalan: 10" if value == "abc" else "1–10") in bot.call_args.args[0].text
+    from app.admin import _pending
+    _pending.pop(555, None)
 
 
 @pytest.mark.asyncio

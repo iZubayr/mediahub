@@ -186,7 +186,9 @@ def dispatcher(monkeypatch):
     monkeypatch.setattr("app.force_sub.list_channels", AsyncMock(return_value=[]))
     service = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
     monkeypatch.setattr(bot_module, "PostAudioService", lambda *args: service)
-    dispatch = bot_module.create_dispatcher(Settings(MUSIC_ENABLED=False), MagicMock())
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value.fetch = AsyncMock(return_value=[])
+    dispatch = bot_module.create_dispatcher(Settings(MUSIC_ENABLED=False), pool)
     sender = AsyncMock()
     sender.id = 999
     sender.send_message.return_value = message()

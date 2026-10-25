@@ -200,6 +200,13 @@ def create_dispatcher(
         finally:
             music_users.discard(user_id)
 
+    async def current_music_limit() -> int:
+        try:
+            return await get_int(pool, "music_requests_per_minute", settings)
+        except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as error:
+            logger.warning("music_limit_read_failed error=%s", type(error).__name__)
+            return settings.music_requests_per_minute
+
     @router.callback_query(F.data.startswith(MUSIC_CALLBACK_PREFIX))
     async def music_handler(callback: CallbackQuery, bot: Bot) -> None:
         message = callback.message
@@ -216,6 +223,12 @@ def create_dispatcher(
             await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
+        music_limit = await current_music_limit()
+        # Refreshing settings may yield to another callback or shutdown.
+        # All admission checks below must stay together without an await.
+        if music_closing:
+            await callback.answer("Qo‘shiq qidirish hozir o‘chiq.", show_alert=True)
+            return
         if music_users:
             await callback.answer("Qidirish davom etyapti. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
@@ -223,7 +236,7 @@ def create_dispatcher(
         attempts = music_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
-        if len(attempts) >= settings.music_requests_per_minute:
+        if len(attempts) >= music_limit:
             await callback.answer("Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
@@ -302,6 +315,10 @@ def create_dispatcher(
             await callback.answer("Tugma eskirgan. Videodagi Find music tugmasini qayta bosing.", show_alert=True)
             return
         user_id = callback.from_user.id
+        music_limit = await current_music_limit()
+        if music_closing:
+            await callback.answer("To‘liq audio yuklash hozir o‘chiq.", show_alert=True)
+            return
         if music_users:
             await callback.answer("Audio tayyorlash band. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
@@ -309,7 +326,7 @@ def create_dispatcher(
         attempts = music_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
-        if len(attempts) >= settings.music_requests_per_minute:
+        if len(attempts) >= music_limit:
             await callback.answer("Bir daqiqalik qidirish limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
@@ -343,15 +360,19 @@ def create_dispatcher(
                 for row in message.reply_markup.inline_keyboard for button in row)):
             await callback.answer("Bu tugmani bot yuborgan videoning shaxsiy chatida bosing.", show_alert=True)
             return
+        user_id = callback.from_user.id
+        music_limit = await current_music_limit()
+        if music_closing:
+            await callback.answer("Audio yuklash hozir o‘chiq.", show_alert=True)
+            return
         if music_users:
             await callback.answer("Audio bilan ishlash band. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
-        user_id = callback.from_user.id
         now = monotonic()
         attempts = music_limits.setdefault(user_id, deque())
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
-        if len(attempts) >= settings.music_requests_per_minute:
+        if len(attempts) >= music_limit:
             await callback.answer("Bir daqiqalik audio limiti tugadi. Biroz kuting.", show_alert=True)
             return
         attempts.append(now)
@@ -476,6 +497,8 @@ def create_dispatcher(
                     allow_stories=is_admin(settings, user_id) or settings.public_stories_enabled,
                 )
                 if is_story_url(validated) and not settings.public_stories_enabled:
+                    if not settings.instagram_story_cookies_enabled:
+                        raise AuthenticationRequired("Public story olish xizmati yoqilmagan.")
                     await asyncio.to_thread(require_story_session, settings.instagram_cookies_file)
                 valid_urls.append(validated)
             except (InvalidInstagramUrl, AuthenticationRequired) as validation_error:

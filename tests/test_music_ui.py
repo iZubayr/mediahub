@@ -87,7 +87,9 @@ def dispatch(monkeypatch):
         TELEGRAM_BOT_TOKEN="123456:ABCDEFabcdefGHIJKLmnopQRSTUVwxyz1234567",
         MUSIC_ENABLED=True,
     )
-    dispatcher = bot_module.create_dispatcher(settings, MagicMock())
+    pool = MagicMock()
+    pool.acquire.return_value.__aenter__.return_value.fetch = AsyncMock(return_value=[])
+    dispatcher = bot_module.create_dispatcher(settings, pool)
     bot = AsyncMock()
     bot.id = 999
     bot.send_message.return_value = video_message(message_id=20, with_video=False)

@@ -94,10 +94,10 @@ class Settings(BaseSettings):
     video_threads: int = Field(default=1, ge=1, le=4, alias="VIDEO_THREADS")
     video_low_memory: bool = Field(default=True, alias="VIDEO_LOW_MEMORY")
 
-    # Optional Netscape-format cookies from a dedicated Instagram account.
-    # This is only needed for posts that Instagram lets a logged-in account
-    # view but deliberately hides from anonymous server requests.
+    # Legacy admin story access is disabled by default. Public media never
+    # receives owner cookies, even when story access is explicitly enabled.
     instagram_cookies_file: str = Field(default="", alias="INSTAGRAM_COOKIES_FILE")
+    instagram_story_cookies_enabled: bool = Field(default=False, alias="INSTAGRAM_STORY_COOKIES_ENABLED")
     # Opt-in public story lookup through a third-party service, without IG
     # credentials. Keep disabled until its network path has been verified.
     anonymous_story_provider: Literal["disabled", "storysaver"] = Field(

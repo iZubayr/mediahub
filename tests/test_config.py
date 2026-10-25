@@ -41,6 +41,17 @@ def test_instagram_cookies_file_reads_from_environment(monkeypatch) -> None:
     assert settings.instagram_cookies_file == "/srv/secrets/instagram-cookies.txt"
 
 
+def test_story_cookie_auth_is_disabled_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("INSTAGRAM_STORY_COOKIES_ENABLED", raising=False)
+    settings = Settings(_env_file=None, INSTAGRAM_COOKIES_FILE="unused-owner-session")
+    assert settings.instagram_story_cookies_enabled is False
+
+
+def test_story_cookie_auth_requires_explicit_opt_in(monkeypatch) -> None:
+    monkeypatch.setenv("INSTAGRAM_STORY_COOKIES_ENABLED", "true")
+    assert Settings(_env_file=None).instagram_story_cookies_enabled is True
+
+
 def test_admin_id_set_ignores_malformed_and_out_of_range_ids():
     settings = Settings(ADMIN_IDS="111, --1, ², -222, 0, 9223372036854775808, ٣٣٣, 444")
     assert settings.admin_id_set == {111, 444}
