@@ -4,6 +4,11 @@ from pathlib import Path
 import re
 import asyncio
 from collections import deque
+import logging
+
+
+logger = logging.getLogger(__name__)
+FALLBACK_BUDGET = 256 * 1024 * 1024
 
 
 class AudioSlots:
@@ -87,32 +92,67 @@ def _release_unused_memory():
         pass
 
 
-def audio_memory_available(reserve_mb=48):
-    """Reject new heavy work when a visible cgroup has too little headroom."""
-    reserve = reserve_mb * 1024 * 1024
-    visible_limit = False
+def _process_memory():
+    rss = pss = None
+    try:
+        match = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", Path("/proc/self/status").read_text())
+        rss = int(match[1]) * 1024 if match else None
+    except OSError:
+        pass
+    try:
+        data = Path("/proc/self/smaps_rollup").read_text()
+        match = re.search(r"(?m)^Pss:\s+(\d+)\s+kB", data)
+        if match:
+            measured = int(match[1]) * 1024
+            # A zero/malformed reading must not erase a real process budget.
+            if measured > 0 and (rss is None or measured <= rss):
+                swap = re.search(r"(?m)^SwapPss:\s+(\d+)\s+kB", data)
+                pss = measured + (int(swap[1]) * 1024 if swap else 0)
+    except OSError:
+        pass
+    return rss, pss
+
+
+def _memory_budget():
+    rss, pss = _process_memory()
+    cgroups = []
     for limit_path, usage_path in (
         ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
         ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
     ):
         limit, usage = _integer(limit_path), _integer(usage_path)
         if limit is not None and usage is not None and 0 < limit < 2**60:
-            visible_limit = True
-            if limit - usage < reserve:
-                return False
-    try:
-        match = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", Path("/proc/self/status").read_text())
-        # When the host hides its cgroup, reserve space for the child inside
-        # the supported 256 MiB budget instead of checking the parent alone.
-        if match and not visible_limit:
-            usage = int(match.group(1)) * 1024
-            if usage + reserve > 240 * 1024 * 1024:
-                _release_unused_memory()
-                refreshed = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", Path("/proc/self/status").read_text())
-                if refreshed:
-                    usage = int(refreshed.group(1)) * 1024
-            if usage + reserve > 256 * 1024 * 1024:
-                return False
-    except OSError:
-        pass
-    return True
+            cgroups.append((limit, usage))
+    if cgroups:
+        limit, usage = min(cgroups, key=lambda item: item[0] - item[1])
+        return limit, usage, "cgroup", rss, pss
+    # RSS counts every shared-library page in full. Adding another worker's
+    # entire RSS to it rejected the idle 204.9 MiB webhook despite a much
+    # smaller physical footprint. Prefer proportional resident memory when
+    # the hosting platform hides the account cgroup; retain RSS as fallback.
+    return FALLBACK_BUDGET, pss if pss is not None else rss, "pss" if pss is not None else "rss", rss, pss
+
+
+def audio_memory_snapshot():
+    limit, usage, basis, rss, pss = _memory_budget()
+    def mb(value):
+        return round(value / (1024 * 1024), 1) if value is not None else None
+    return {"basis":basis, "used_mb":mb(usage), "budget_mb":mb(limit),
+            "headroom_mb":mb(limit - usage) if usage is not None else None,
+            "rss_mb":mb(rss), "pss_mb":mb(pss)}
+
+
+def audio_memory_available(reserve_mb=48):
+    """Use account usage when visible, otherwise PSS with a bounded reserve."""
+    reserve = reserve_mb * 1024 * 1024
+    limit, usage, basis, _, _ = _memory_budget()
+    if usage is None:
+        return True
+    if basis != "cgroup" and usage + reserve > 240 * 1024 * 1024:
+        _release_unused_memory()
+        limit, usage, basis, _, _ = _memory_budget()
+    allowed = usage is None or usage + reserve <= limit
+    if not allowed:
+        logger.warning("audio_memory_rejected basis=%s used_mb=%.1f reserve_mb=%s budget_mb=%.1f",
+                       basis, usage / (1024 * 1024), reserve_mb, limit / (1024 * 1024))
+    return allowed

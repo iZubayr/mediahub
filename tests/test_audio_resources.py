@@ -1,6 +1,57 @@
 from app import audio_resources
 
 
+def test_idle_webhook_rss_does_not_double_count_shared_pages_when_pss_is_available(monkeypatch):
+    monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
+    def read(path):
+        if str(path).endswith("smaps_rollup"):
+            return "Pss: 168000 kB\nSwapPss: 0 kB\n"
+        return "VmRSS: 209818 kB\n"
+    monkeypatch.setattr(audio_resources.Path, "read_text", read)
+    # Production was idle at 204.9 MiB RSS. Adding a 56 MiB child to that
+    # shared-page-inclusive figure rejected every full song before download.
+    assert audio_resources.audio_memory_available(56)
+
+
+def test_genuine_pss_pressure_still_rejects_the_source_worker(monkeypatch):
+    monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
+    def read(path):
+        if str(path).endswith("smaps_rollup"):
+            return "Pss: 235520 kB\nSwapPss: 0 kB\n"
+        return "VmRSS: 250000 kB\n"
+    monkeypatch.setattr(audio_resources.Path, "read_text", read)
+    assert not audio_resources.audio_memory_available(56)
+
+
+def test_visible_cgroup_limit_takes_precedence_over_low_pss(monkeypatch):
+    values={"/sys/fs/cgroup/memory.max":256*1024*1024,
+            "/sys/fs/cgroup/memory.current":240*1024*1024}
+    monkeypatch.setattr(audio_resources, "_integer", lambda path: values.get(path))
+    monkeypatch.setattr(audio_resources.Path,"read_text",lambda path:"Pss: 10000 kB\nVmRSS: 20000 kB\n")
+    assert not audio_resources.audio_memory_available(56)
+
+
+def test_memory_snapshot_reports_the_budget_used_for_admission(monkeypatch):
+    monkeypatch.setattr(audio_resources,"_integer",lambda path:None)
+    def read(path):
+        return "Pss: 180224 kB\nSwapPss: 1024 kB\n" if str(path).endswith("smaps_rollup") else "VmRSS: 210000 kB\n"
+    monkeypatch.setattr(audio_resources.Path,"read_text",read)
+    snapshot=audio_resources.audio_memory_snapshot()
+    assert snapshot["basis"]=="pss"
+    assert snapshot["used_mb"]==177
+    assert snapshot["budget_mb"]==256
+    assert snapshot["headroom_mb"]==79
+
+
+def test_invalid_pss_never_bypasses_the_rss_fallback(monkeypatch):
+    monkeypatch.setattr(audio_resources,"_integer",lambda path:None)
+    def read(path):
+        return "Pss: 0 kB\n" if str(path).endswith("smaps_rollup") else "VmRSS: 320000 kB\n"
+    monkeypatch.setattr(audio_resources.Path,"read_text",read)
+    assert not audio_resources.audio_memory_available(56)
+    assert audio_resources.audio_memory_snapshot()["basis"]=="rss"
+
+
 def test_visible_cgroup_pressure_rejects_audio_before_creating_a_child(monkeypatch):
     values = {"/sys/fs/cgroup/memory.max":512*1024*1024,
               "/sys/fs/cgroup/memory.current":400*1024*1024}

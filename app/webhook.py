@@ -30,6 +30,7 @@ from .worker import _supervised_worker, rate_limit_cleanup_loop, stuck_job_recov
 from .worker_state import WorkerActivityTracker
 from .alerts import Fault, OwnerAlerts
 from .media_transport import MediaTransport
+from .audio_resources import audio_memory_snapshot
 from .runtime_marker import RuntimeMarker
 from .scheduler import DownloadScheduler
 
@@ -168,6 +169,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             },
             "media_pending_local": getattr(getattr(app.state, "scheduler", None), "pending_count", 0),
             "python_rss_mb": current_rss_mb(),
+            "audio_memory": audio_memory_snapshot(),
             "owner_alerts_enabled": app.state.settings.error_notification_recipient is not None,
             "public_story_provider": app.state.settings.anonymous_story_provider,
             "update_worker_slots": {

@@ -76,8 +76,11 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   yt-dlp paketi va faqat YouTube extractor’lari yuklanadi; keraksiz
   requests/curl kutubxonalari takrorlanmaydi.
   Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa, yangi og‘ir ish boshlanmaydi.
-  Cgroup yashirilganda bot RSS’i va yangi jarayon uchun zaxira 256 MiB
-  ichiga sig‘ishi tekshiriladi; foydalanilmayotgan glibc sahifalari qaytariladi.
+  Cgroup yashirilganda Linux PSS va yangi jarayon zaxirasi 256 MiB
+  budjet ichiga sig‘ishi tekshiriladi; umumiy kutubxona sahifalarini to‘liq
+  sanaydigan RSS sabab bo‘sh server rad etilmaydi. PSS mavjud bo‘lmasa RSS
+  ishlatiladi; foydalanilmayotgan glibc sahifalari qaytariladi.
+  `/health`dagi `audio_memory` hisoblash usuli, ishlatilgan xotira va zaxirani ko‘rsatadi.
   Platforma xotira metrikalarini yashirsa,
   bitta slot, hajm/muddat va JS jarayonini o‘chirish chegaralari saqlanadi.
   `MUSIC_FULL_ENABLED=false` bevosita qo‘shiq yuklashni o‘chiradi. YouTube server

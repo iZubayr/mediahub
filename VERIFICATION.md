@@ -1,3 +1,26 @@
+# Bo‘sh serverdagi noto‘g‘ri audio xotira rad etilishi — 2026-10-25
+
+- Production `/health` 0 ta faol media/update ishi va bo‘sh navbat bilan
+  `python_rss_mb=204.9` ko‘rsatdi. `7104b15` loglarida `full_music:memory`
+  bo‘yicha 4 ta rad etish bor. Eski yashirin-cgroup tekshiruvi `204.9 + 56`
+  MiB’ni 256 MiB bilan solishtirib, fayl yuklanishidan oldin rad etgan.
+- Alohida server diagnostikasi to‘liq webhook importlari va dispatcher bilan,
+  trimdan so‘ng 192.1 MiB RSS / 177.9 MiB PSS ko‘rsatdi. Bu production
+  jarayonining ichki PSS o‘lchovi sifatida taqdim qilinmaydi.
+- Ko‘rinadigan cgroup hisoblagichi ustun. U yashirilsa PSS + SwapPss va
+  bounded worker zaxirasi ishlatiladi; PSS o‘qilmasa RSS fallback saqlanadi.
+  RSS’dagi umumiy kutubxona sahifalarini yangi worker zaxirasiga takror
+  qo‘shish sababli bo‘sh serverni rad etish tuzatildi. Haqiqiy xotira bosimi,
+  parallel slot zaxiralari va 256 MiB fallback budjeti himoyasi saqlandi.
+- `/health`da `audio_memory` o‘lchash usuli, ishlatilgan xotira, dastur
+  budjeti va headroom’ni qaytaradi. Rad etishda xavfsiz sonli diagnostika
+  loglanadi; credential yoki media URL chiqarilmaydi.
+- Regressiya testi avval eski kodda yiqildi. Yakuniy lokal suite:
+  **1137 passed, 39 skipped, 14 warnings**; `pip check`, `compileall`,
+  `git diff --check` o‘tdi. Production kabi isitilgan jarayonda jonli
+  YouTube → M4A → ikkita Shazam tekshiruvi dalili deploydan so‘ng alohida
+  saqlanadi; bu hujjat o‘z-o‘zidan Telegram’ga real audio yetkazilganini bildirmaydi.
+
 # Audio navbati, jonli Settings va qo‘shiq ko‘rinishi — 2026-10-25
 
 - Band umumiy slot endi qabul qilingan so‘rovni darhol rad etmaydi: FIFO
