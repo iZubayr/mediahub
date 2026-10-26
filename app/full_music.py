@@ -19,7 +19,7 @@ import wave
 from tempfile import TemporaryDirectory
 from time import monotonic
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import FSInputFile, ReplyParameters
+from aiogram.types import FSInputFile
 
 from .audio import audio_ffmpeg_binary
 from .audio_cache import AudioResultCache
@@ -318,8 +318,6 @@ class FullMusicService:
             "parse_mode": "HTML",
             "request_timeout": min(self.settings.upload_timeout_seconds, self.settings.music_full_timeout_seconds),
         }
-        if isinstance(reply_to_message_id, int) and reply_to_message_id > 0:
-            result["reply_parameters"] = ReplyParameters(message_id=reply_to_message_id, allow_sending_without_reply=True)
         return result
 
     async def _send_cached(self, bot, match, chat_id, reply_id, cached, *, source_url=None):

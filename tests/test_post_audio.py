@@ -46,7 +46,7 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
     caption = '<a href="https://instagram.com/reel/AAA/">Manba</a>\nAdmin caption'
     await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20, caption=caption)
     first = sender.send_audio.await_args.kwargs
-    assert first["reply_parameters"].message_id == 20
+    assert "reply_parameters" not in first and "reply_to_message_id" not in first
     assert first["title"] == "@current_media_bot"
     assert first["performer"] is None
     assert first["audio"].filename == "@current_media_bot.mp3"
@@ -58,6 +58,7 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
     assert not list(tmp_path.rglob("*.mp3"))
     await service.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 888, 21, caption=caption)
     assert sender.send_audio.await_args.kwargs["audio"] == "confirmed"
+    assert "reply_parameters" not in sender.send_audio.await_args.kwargs
     assert "thumbnail" not in sender.send_audio.await_args.kwargs
     assert sender.send_audio.await_args.kwargs["title"] == "@current_media_bot"
     assert sender.send_audio.await_args.kwargs["performer"] is None

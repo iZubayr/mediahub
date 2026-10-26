@@ -34,6 +34,7 @@ from .mp4_audio import probe_mp4_audio
 from .story_extractor import InstagramStoryMediaIE
 from .public_stories import PublicStories
 from .public_audio_recovery import recover_video_url
+from .http_tls import http_ssl_context
 from .validation import ALLOWED_HOSTS, STORY_PATH, is_story_url
 
 
@@ -884,6 +885,7 @@ class InstagramDownloader:
         """
         try:
             with httpx.Client(
+                verify=http_ssl_context(),
                 timeout=4.0 if self.metadata_only else 30.0,
                 follow_redirects=True,
                 headers={"User-Agent": "Mozilla/5.0"},

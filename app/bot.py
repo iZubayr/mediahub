@@ -21,7 +21,6 @@ from aiogram.types import (
     MenuButtonCommands,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
-    ReplyParameters,
 )
 
 from .admin import create_admin_router, is_admin
@@ -190,7 +189,7 @@ def create_dispatcher(
             async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds + 30):
                 progress = await bot.send_message(
                     chat_id=message.chat.id, text="🎧 Qo‘shiq qidirilyapti…",
-                    reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10,
+                    request_timeout=10,
                 )
                 try:
                     match = await music_service.recognize(bot, source_url, index, message.video)
@@ -284,7 +283,7 @@ def create_dispatcher(
             if music_slots.locked():
                 queued = await bot.send_message(chat_id=message.chat.id,
                     text="⏳ Audio so‘rovi navbatga olindi. Navbat kelganda avtomatik bajariladi.",
-                    reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10)
+                    request_timeout=10)
             async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds):
                 with audio_stage("callback", "queue_wait"):
                     await music_slots.acquire()
@@ -371,7 +370,7 @@ def create_dispatcher(
             async with asyncio.timeout(settings.music_full_timeout_seconds + 20):
                 progress = await bot.send_message(chat_id=message.chat.id,
                     text="🎧 Video audiosi ajratilyapti…" if post_source else "⬇️ To‘liq audio qidirilyapti va tekshirilyapti…",
-                    reply_parameters=ReplyParameters(message_id=message.message_id), request_timeout=10)
+                    request_timeout=10)
                 try:
                     if post_source:
                         await post_audio_service.send(bot, post_source[0], post_source[1], message.video, message.chat.id,

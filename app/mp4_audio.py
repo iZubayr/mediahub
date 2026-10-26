@@ -12,6 +12,8 @@ from time import monotonic
 
 import httpx
 
+from .http_tls import http_ssl_context
+
 
 MAX_PROBE_BYTES = 512 * 1024
 MAX_PROBE_REQUESTS = 8
@@ -259,7 +261,7 @@ def probe_mp4_audio(
     and neither URLs nor network exceptions are logged or propagated.
     """
     try:
-        with httpx.Client() as client:
+        with httpx.Client(verify=http_ssl_context()) as client:
             return _inspect(_Reader(client, url, headers))
     except (_Indeterminate, httpx.HTTPError, ValueError, TypeError, OverflowError):
         return None

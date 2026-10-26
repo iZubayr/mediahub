@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import FSInputFile, ReplyParameters
+from aiogram.types import FSInputFile
 
 from .audio import extract_audio, prepare_audio_file
 from .audio_cache import AudioResultCache
@@ -67,7 +67,6 @@ class PostAudioService:
             raise PostAudioError("Video faylini aniqlab bo‘lmadi.")
         options = dict(chat_id=chat_id,
             caption=caption if isinstance(caption, str) else f'🎧 <a href="{escape(source_url, quote=True)}">Video audiosi</a>', parse_mode="HTML",
-            reply_parameters=ReplyParameters(message_id=reply_id, allow_sending_without_reply=True),
             request_timeout=min(90, self.settings.upload_timeout_seconds))
         rejected = set()
         for _ in range(2):

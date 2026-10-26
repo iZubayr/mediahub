@@ -143,11 +143,12 @@ async def test_confirmed_upload_is_reused_and_cache_is_bot_scoped(tmp_path):
     assert sent["audio"].filename == "_Song_ & Test - Gloria Gaynor.m4a"
     assert sent["title"] == "<Song> & Test - Gloria Gaynor"
     assert "&lt;Song&gt; &amp; Test" in sent["caption"]
-    assert sent["reply_parameters"].message_id == 10
+    assert "reply_parameters" not in sent and "reply_to_message_id" not in sent
     assert not Path(sent["audio"].path).exists()
     await service.send(first, match(), 2, 11)
     assert first.send_audio.await_args.kwargs["audio"] == "confirmed-123"
     assert first.send_audio.await_args.kwargs["chat_id"] == 2
+    assert "reply_parameters" not in first.send_audio.await_args.kwargs
     await service.send(second, match(), 3, 12)
     assert isinstance(second.send_audio.await_args.kwargs["audio"], FSInputFile)
     assert service._prepare_audio.await_count == 2

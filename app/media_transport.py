@@ -5,11 +5,13 @@ from contextlib import asynccontextmanager
 import httpx
 
 from .audio_resources import AudioSlots
+from .http_tls import http_ssl_context
 
 
 class MediaTransport:
     def __init__(self, settings):
         self.client = httpx.AsyncClient(
+            verify=http_ssl_context(),
             follow_redirects=True,
             timeout=httpx.Timeout(connect=15, read=settings.download_timeout_seconds, write=30, pool=15),
             limits=httpx.Limits(max_connections=24, max_keepalive_connections=20, keepalive_expiry=30),
@@ -32,5 +34,5 @@ async def media_client(transport: MediaTransport | None, timeout):
     if transport is not None:
         yield transport.client
     else:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, verify=http_ssl_context()) as client:
             yield client

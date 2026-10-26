@@ -352,7 +352,7 @@ async def test_post_audio_failure_keeps_a_safe_error_message(dispatch):
 
 
 @pytest.mark.asyncio
-async def test_full_download_uses_bound_match_and_replies_to_recognition_card(dispatch):
+async def test_full_download_uses_bound_match_and_sends_standalone_progress(dispatch):
     dispatcher, bot, recognition, full, match = dispatch
     card = recognition_card()
     await feed_full(dispatcher, bot, message=card)
@@ -362,7 +362,7 @@ async def test_full_download_uses_bound_match_and_replies_to_recognition_card(di
     recognition.recognize.assert_not_awaited()
     assert callback_answers(bot)
     progress = bot.send_message.await_args.kwargs
-    assert progress["reply_parameters"].message_id == card.message_id
+    assert "reply_parameters" not in progress
     bot.edit_message_text.assert_not_awaited()
     assert bot.delete_message.await_args.kwargs["chat_id"] == 777
     assert bot.delete_message.await_args.kwargs["message_id"] == 30

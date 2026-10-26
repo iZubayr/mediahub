@@ -133,7 +133,7 @@ async def test_success_uses_clicked_video_and_sends_audio_without_a_result_card(
     assert args[2] == 2 and args[3].file_id == original.video.file_id
     progress = bot.send_message.await_args.kwargs
     assert "qidirilyapti" in progress["text"]
-    assert progress["reply_parameters"].message_id == original.message_id
+    assert "reply_parameters" not in progress
     dispatcher["full_music_service"].send.assert_awaited_once_with(
         bot, service.recognize.return_value, 777, original.message_id,
         source_url="https://www.instagram.com/reel/Find_Me-123/",

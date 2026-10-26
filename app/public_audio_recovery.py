@@ -12,6 +12,8 @@ import re
 
 import httpx
 
+from .http_tls import http_ssl_context
+
 
 PROVIDER = "instagramfix.com"
 MAX_PAGE_BYTES = 128 * 1024
@@ -56,6 +58,7 @@ def recover_video_url(source_url):
         # A separate anonymous client prevents owner cookies or source headers
         # from reaching the public embed service. Never log response content.
         with httpx.Client(follow_redirects=False, trust_env=False,
+                          verify=http_ssl_context(trust_env=False),
                           headers={"User-Agent": "TelegramBot (like TwitterBot)",
                                    "Accept-Encoding": "identity"}) as client:
             page_url = f"https://{PROVIDER}/reel/{shortcode}/"
