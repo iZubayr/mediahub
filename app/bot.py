@@ -185,6 +185,7 @@ def create_dispatcher(
     async def find_music(bot: Bot, message: Message, source_url: str, index: int, user_id: int) -> None:
         progress = None
         audio_sent = False
+        match = None
         try:
             async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds + 30):
                 progress = await bot.send_message(
@@ -210,6 +211,9 @@ def create_dispatcher(
                         return
                 except (MusicRecognitionError, FullMusicError) as error:
                     text = escape(str(error)[:500])
+                    if match is not None:
+                        text = (f"🎵 Topildi: <b>{escape(match.title[:240])}</b> — {escape(match.artist[:200])}\n\n"
+                                f"{text}")
                 await bot.edit_message_text(
                     chat_id=message.chat.id, message_id=progress.message_id, text=text,
                     parse_mode="HTML", reply_markup=None, request_timeout=10,

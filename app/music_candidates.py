@@ -20,7 +20,13 @@ def words(value):
     return set(re.findall(r"[^\W_]+", value.casefold()))
 
 
-def search_query(title, artist, expected_duration):
+def base_title(title):
+    return re.sub(r"\s*\((?:feat\.?|ft\.?)\s+[^)]*\)", "", title, flags=re.I).strip()
+
+
+def search_query(title, artist, expected_duration, *, simple=False):
+    if simple:
+        return re.sub(r"[\x00-\x1f\x7f]+", " ", f"{artist} - {base_title(title)} audio")[:700]
     variant = "full album version" if expected_duration is not None and expected_duration >= 240 else "full audio"
     return re.sub(r"[\x00-\x1f\x7f]+", " ", f"{artist} - {title} {variant}")[:700]
 
@@ -29,7 +35,7 @@ def metadata_matches(entry, title, artist):
     label, channel = entry.get("title"), entry.get("channel") or ""
     if not isinstance(label, str) or not isinstance(channel, str):
         return False
-    expected, performer = words(title), words(artist)
+    expected, performer = words(base_title(title)), words(artist)
     actual = words(label)
     return bool(expected and performer
         and len(actual & expected) / len(expected) >= .75
@@ -40,7 +46,7 @@ def metadata_matches(entry, title, artist):
 def rank_candidates(entries, title, artist, expected_duration, max_duration, *, require_identity=False):
     if not isinstance(entries, list):
         raise ValueError("Invalid source entries")
-    expected_words, artist_words = words(title), words(artist)
+    expected_words, artist_words = words(base_title(title) if require_identity else title), words(artist)
     result, seen = [], set()
     for entry in entries[:12]:
         if not isinstance(entry, dict):

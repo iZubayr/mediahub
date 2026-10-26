@@ -161,6 +161,17 @@ async def test_find_music_delivers_full_audio_directly_and_deletes_progress(disp
 
 
 @pytest.mark.asyncio
+async def test_identified_song_is_preserved_when_the_full_source_is_unavailable(dispatch):
+    dispatcher, bot, recognition, full, _ = dispatch
+    full.send.side_effect = FullMusicError("YouTube’da mos to‘liq audio topilmadi.")
+    await feed_find(dispatcher, bot)
+    await finish_tasks(dispatcher)
+    text = bot.edit_message_text.await_args.kwargs["text"]
+    assert "Topildi" in text and "Song &lt;name&gt;" in text and "Artist &amp; friend" in text
+    assert "YouTube" in text and "band" not in text
+
+
+@pytest.mark.asyncio
 async def test_recognized_title_is_shown_before_full_audio_without_blocking_delivery(dispatch):
     dispatcher, bot, recognition, full, match = dispatch
     entered, release, shown = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -198,7 +209,8 @@ async def test_failed_direct_full_download_keeps_safe_error_without_result_butto
     await feed_find(dispatcher, bot)
     await finish_tasks(dispatcher)
     result = bot.edit_message_text.await_args.kwargs
-    assert result["text"] == "Audio &lt;topilmadi&gt; &amp; qayta urining"
+    assert result["text"].endswith("Audio &lt;topilmadi&gt; &amp; qayta urining")
+    assert "Topildi" in result["text"]
     assert result.get("reply_markup") is None
     bot.delete_message.assert_not_awaited()
     assert bot.send_message.await_count == 1

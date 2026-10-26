@@ -432,11 +432,14 @@ class FullMusicService:
             details = result if isinstance(result, dict) else {}
             reason = details.get("reason")
             if not isinstance(reason, str) or reason not in {
-                "bot_check", "format_unavailable", "timeout", "tls", "challenge", "unavailable",
+                "bot_check", "format_unavailable", "timeout", "tls", "challenge", "unavailable", "no_match",
             }:
                 reason = "unavailable"
             status = details.get("status")
             status = status if type(status) is int and 100 <= status <= 599 else None
+            if reason == "no_match":
+                logger.info("music_source_no_match")
+                raise FullMusicError("Bu qo‘shiqning nomi va ijrochisi mos to‘liq audiosi YouTube’da topilmadi.")
             logger.warning("music_source_child_failed reason=%s status=%s", reason, status)
             if reason == "bot_check" or status == 429:
                 raise FullMusicUnavailable("YouTube hozir so‘rovni chekladi. Birozdan keyin qayta urinib ko‘ring.")

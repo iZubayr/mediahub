@@ -993,3 +993,8 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   `compileall`, `pip check`, `git diff --check` o‘tdi. Aynan oxirgi Find music
   so‘rovi uchun native vaqt/xotira va API deploy kvitansiyasi
   `artifacts/recognition-root-cause-20261026`da saqlanadi.
+- Server qidiruvi ikki eski tanilgan trekka faqat boshqa ijrochilarni qaytardi;
+  bu mos natija yo‘qligi bo‘lib, band provider emas. `no_match` alohida
+  javobga o‘tkazildi; topilgan nom/ijrochi to‘liq fayl topilmasa ham saqlanadi.
+  `(feat. Drake)` va `ft. Drake` farqi kabi dekoratsiyalar asosiy nomni
+  noto‘g‘ri rad etmasligi uchun tezkor so‘rov va moslikda normallashtiriladi.

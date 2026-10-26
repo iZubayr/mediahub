@@ -89,6 +89,36 @@ def test_fast_candidate_requires_both_title_and_artist(label, channel, accepted)
         require_identity=True)) is accepted
 
 
+def test_featured_artist_spelling_does_not_hide_the_main_song_title():
+    entries = [{"id": "abcdefghijk", "title": "Rihanna - Work ft. Drake", "channel": "Rihanna", "duration": 220}]
+    assert rank_candidates(entries, "Work (feat. Drake)", "Rihanna", None, 600, require_identity=True)
+
+
+@pytest.mark.asyncio
+async def test_missing_catalog_track_is_not_reported_as_a_busy_provider(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.full_music._run_process", AsyncMock(return_value=(2,
+        b'{"error":"source_unavailable","reason":"no_match","status":null}')))
+    service = FullMusicService(settings(tmp_path, music_full_verify_identity=False), None)
+    try:
+        with pytest.raises(FullMusicError, match="YouTube"):
+            await service._source_command("search", "example")
+    finally:
+        await service.close()
+
+
+@pytest.mark.parametrize("message,reason", [("No matching full-song metadata", "no_match"),
+    ("No usable full-song source", "unavailable")])
+def test_worker_distinguishes_missing_metadata_from_download_failure(monkeypatch, capsys, message, reason):
+    import json
+    from app import full_music_source
+    monkeypatch.setattr(full_music_source.sys, "argv", ["worker", "prepare", "{}", "output", "1024", "600"])
+    def fail(*args):
+        raise ValueError(message)
+    monkeypatch.setattr(full_music_source, "prepare", fail)
+    assert full_music_source.main() == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == reason
+
+
 @pytest.mark.asyncio
 async def test_fast_parent_rejects_mismatched_worker_metadata(tmp_path):
     service = FullMusicService(settings(tmp_path, music_full_verify_identity=False), None)

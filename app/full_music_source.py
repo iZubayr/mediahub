@@ -190,7 +190,7 @@ def prepare(metadata, output_path, max_bytes, max_duration):
     if expected is not None and (not _number(expected) or not MIN_DURATION <= expected <= max_duration):
         raise ValueError("Invalid recording duration")
     policy = _candidate_policy()
-    query = policy.search_query(value["title"], value["artist"], expected)
+    query = policy.search_query(value["title"], value["artist"], expected, simple=require_identity)
     options = {**_download_options(output, max_bytes, max_duration, expected),
                "extract_flat": "in_playlist", "playlistend": 12}
     with YoutubeDL(options, auto_init=False) as downloader:
@@ -201,6 +201,8 @@ def prepare(metadata, output_path, max_bytes, max_duration):
         search_ms = round((monotonic() - started) * 1000)
         candidates = policy.rank_candidates(entries, value["title"], value["artist"], expected, max_duration,
             require_identity=require_identity)
+        if not candidates:
+            raise ValueError("No matching full-song metadata")
         downloader.params["extract_flat"] = False
         for index, candidate in enumerate(candidates):
             completed = False
@@ -245,6 +247,7 @@ def main():
     except Exception as error:
         message = str(error).casefold()
         reason = next((label for marker, label in (
+            ("no matching full-song metadata", "no_match"),
             ("sign in to confirm", "bot_check"), ("requested format", "format_unavailable"),
             ("timed out", "timeout"), ("certificate", "tls"),
             ("challenge", "challenge"),

@@ -48,6 +48,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   darhol ko‘rinadi; audio avtomatik tayyorlanadi. Holatni yangilash yuborishni
   ushlab turmaydi va kechikib yakuniy xabarni almashtirmaydi.
   Standart tezkor rejimda to‘liq audio Shazam’da qayta tanilmaydi.
+  Qidiruvda `(feat. …)` qismi olib tashlanadi; ijrochi va asosiy nom ishlatiladi.
+  Mos to‘liq audio topilmasa, aniqlangan nom va ijrochi xabarda saqlanadi.
   Yengil qidirish natijalari nom, ijrochi, kanal va mavjud
   davomiylikka qarab saralanadi. Qidirish va birinchi mos faylni olish bitta
   izolatsiyalangan YouTube workerida bajariladi; keyin ko‘pi bilan uchta fayl
