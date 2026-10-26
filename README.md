@@ -457,6 +457,10 @@ guruhdagi xabar shaxsiy chatda boshlangan xabar tarqatishni ishga tushirmaydi.
   va darhol kuchga kiradi — kodni qayta deploy qilish shart emas.
   Qo‘shiq aniqlanmagani va mos to‘liq audio topilmagani haqidagi xabarlar
   ham alohida tahrirlanadi. Eskirgan audio rejimi yozuvlari olib tashlangan.
+  «Bu qo‘shiqning nomi va ijrochisi mos to‘liq audiosi YouTube’da topilmadi»
+  xabarini o‘zgartirish: **/admin → Matnlarni tahrirlash → Qo‘shiq →
+  YouTube’da to‘liq audio topilmadi → Tahrirlash**. Bu tugma bo‘lim boshida;
+  uning namunasidagi matn bot yuboradigan standart xabarga mos.
   Juda uzun matn bo‘laklab ko‘rsatiladi; noto‘g‘ri o‘rinbosar yoki uzunlik
   kiritilsa, tahrirlashni qayta ochmasdan tuzatib yuborish mumkin.
   - Yuklangan har bir media faylning tagyozuvi (caption) ikki qismdan

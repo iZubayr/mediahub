@@ -224,7 +224,7 @@ TEXT_DEFS.extend([
     TextDef("music_busy", "Qo‘shiq xizmati band", "Qo‘shiq qidirish band. Birozdan keyin qayta bosing.", "Server yoki aniqlash xizmati band bo‘lganda. {detail} standart sababni qo‘shadi."),
     TextDef("music_cancelled", "Qo‘shiq qidirish to‘xtatildi", "Qidirish to‘xtatildi. Tugmani qayta bosib urinib ko‘ring.", "Qidirish bekor qilinganda."),
     TextDef("full_music_searching", "To‘liq audio qidirilmoqda", "⬇️ To‘liq audio qidirilyapti va tekshirilyapti…", "Qo‘shiqning to‘liq audiosi tayyorlanayotganda."),
-    TextDef("full_music_not_found", "To‘liq qo‘shiq topilmadi", "Nomi va ijrochisi mos to‘liq audio topilmadi.", "Qo‘shiq tanilgan, ammo mos to‘liq audioni topib bo‘lmaganda."),
+    TextDef("full_music_not_found", "YouTube’da to‘liq audio topilmadi", "Bu qo‘shiqning nomi va ijrochisi mos to‘liq audiosi YouTube’da topilmadi.", "Qo‘shiq tanilgan, ammo YouTube’da mos to‘liq audio topilmaganda. «Qo‘shiq aniqlanmadi» boshqa xabarni o‘zgartiradi."),
     TextDef("full_music_error", "To‘liq qo‘shiq yuklash xatosi", "To‘liq audioni yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", "Moslashtirilmasa standart aniq sabab saqlanadi. {detail} bilan sababni qo‘shish mumkin."),
     TextDef("music_source_unavailable", "YouTube vaqtincha chekladi", "YouTube hozir so‘rovni chekladi. Birozdan keyin qayta urinib ko‘ring.", "YouTube umumiy cheklov qaytarganda."),
     TextDef("post_audio_preparing", "Video audiosi ajratilmoqda", "🎧 Video audiosi ajratilyapti…", "Video audiosi tugmasi bosilganda."),
@@ -248,9 +248,9 @@ TEXT_CATEGORIES = {
         "too_many_active", "queue_full", "server_busy", "server_busy_enqueue", "enqueue_uncertain",
         "unexpected_error", "unexpected_download_error", "checking", "uploading", "still_uploading",
         "done", "partial_carousel", "media_caption", "media_caption_link_text")),
-    "music": TextCategory("🎵 Qo‘shiq", ("music_searching", "music_not_found", "music_found", "music_preparing",
+    "music": TextCategory("🎵 Qo‘shiq", ("music_not_found", "full_music_not_found", "music_searching", "music_found", "music_preparing",
         "music_error", "music_no_audio", "music_timeout", "music_busy", "music_cancelled", "full_music_searching",
-        "full_music_not_found", "full_music_error", "music_source_unavailable")),
+        "full_music_error", "music_source_unavailable")),
     "post_audio": TextCategory("🎧 Video audiosi", ("post_audio_preparing", "post_audio_error", "post_audio_busy", "audio_cancelled")),
     "subscription": TextCategory("📡 Majburiy obuna", ("force_sub_prompt", "force_sub_confirmed")),
 }
@@ -391,7 +391,8 @@ async def get_error_text(pool: asyncpg.Pool, error: Exception) -> str:
         return detail
     try:
         values = await _cached_values(pool)
-        if key in values:
+        # All full-song no-match paths share the exact message shown in the editor.
+        if key in values or key == "full_music_not_found":
             return await get_text(pool, key, detail=detail)
     except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
         pass
