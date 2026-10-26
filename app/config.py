@@ -101,6 +101,11 @@ class Settings(BaseSettings):
     # receives owner cookies, even when story access is explicitly enabled.
     instagram_cookies_file: str = Field(default="", alias="INSTAGRAM_COOKIES_FILE")
     instagram_story_cookies_enabled: bool = Field(default=False, alias="INSTAGRAM_STORY_COOKIES_ENABLED")
+    # Opt-in independent recovery only after public extraction confirms that
+    # every available rendition is muted. The public shortcode is shared.
+    instagram_audio_recovery_provider: Literal["disabled", "instagramfix"] = Field(
+        default="disabled", alias="INSTAGRAM_AUDIO_RECOVERY_PROVIDER",
+    )
     # Opt-in public story lookup through a third-party service, without IG
     # credentials. Keep disabled until its network path has been verified.
     anonymous_story_provider: Literal["disabled", "storysaver"] = Field(

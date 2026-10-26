@@ -33,6 +33,7 @@ from .instagram_session import require_story_session
 from .mp4_audio import probe_mp4_audio
 from .story_extractor import InstagramStoryMediaIE
 from .public_stories import PublicStories
+from .public_audio_recovery import recover_video_url
 from .validation import ALLOWED_HOSTS, STORY_PATH, is_story_url
 
 
@@ -395,6 +396,21 @@ class InstagramDownloader:
                         )
                     if retry_entry is not None:
                         replacement = self._find_audible_item(retry_entry, index, set())
+                if (replacement is None and len(raw_entries) == 1
+                        and not is_story_url(source_url)
+                        and self.settings.instagram_audio_recovery_provider == "instagramfix"):
+                    recovered_url = recover_video_url(source_url)
+                    if recovered_url:
+                        # Dimensions, byte count and codecs describe the muted
+                        # rendition, not this independent complete MP4.
+                        recovered = MediaItem(
+                            url=recovered_url, filename=item.filename, media_type="video",
+                            thumbnail_url=item.thumbnail_url,
+                        )
+                        recovered.has_audio = self._probe_item_audio(recovered)
+                        if recovered.has_audio is True:
+                            replacement = recovered
+                            logger.info("instagram_audio_recovered backend=instagramfix index=%s", index)
                 if replacement is not None:
                     logger.info("instagram_audio_recovered index=%s", index)
                     item = replacement
