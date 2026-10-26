@@ -517,19 +517,6 @@ async def test_saved_text_preview_remains_readable_with_invalid_html(monkeypatch
     assert "&lt;broken &amp; text" in text
 
 
-@pytest.mark.asyncio
-async def test_user_names_and_history_urls_are_escaped(monkeypatch):
-    from types import SimpleNamespace
-    from app.admin import _user_detail_text, _user_history_text
-
-    monkeypatch.setattr("app.admin.search_users", AsyncMock(return_value=[SimpleNamespace(
-        first_name="<Ali> & Vali", username="ali", user_id=777, is_watched=True,
-    )]))
-    monkeypatch.setattr("app.admin.get_history", AsyncMock(return_value=[SimpleNamespace(
-        status="completed", created_at="2026-10-12T00:00:00", source_url="https://instagram.com/p/demo/?a=1&b=2",
-    )]))
-    assert "&lt;Ali&gt; &amp; Vali" in await _user_detail_text(MagicMock(), 777)
-    assert "?a=1&amp;b=2" in await _user_history_text(MagicMock(), 777)
 
 
 @pytest.mark.asyncio

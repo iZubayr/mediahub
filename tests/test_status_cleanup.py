@@ -23,7 +23,6 @@ def delivery(monkeypatch):
     queue = MagicMock(acknowledge=AsyncMock(), touch=AsyncMock())
     limiter = MagicMock(release_job_slot=AsyncMock())
     history = AsyncMock()
-    monkeypatch.setattr(worker, "record_download_if_watched", history)
     monkeypatch.setattr(worker, "get_text", AsyncMock(side_effect=lambda pool, key, **kwargs: key))
     monkeypatch.setattr(worker, "build_caption", AsyncMock(return_value="caption"))
     return bot, MagicMock(), queue, limiter, downloader, Settings(), job, history
@@ -64,7 +63,6 @@ async def test_status_deleted_only_after_every_upload_and_pending_progress_stops
     queue.acknowledge.assert_awaited_once_with(job)
     limiter.release_job_slot.assert_not_awaited()
     downloader.cleanup.assert_awaited_once_with(str(job.job_id))
-    assert history.await_args.args[-1] == "completed"
 
 
 @pytest.mark.parametrize("outcome", ["partial", "failed"])
@@ -78,7 +76,6 @@ async def test_warning_or_error_is_preserved(delivery, monkeypatch, outcome):
     last = bot.edit_message_text.await_args.kwargs
     assert last["message_id"] == job.status_message_id
     assert last["text"] == ("partial_carousel" if outcome == "partial" else "❌ bad video")
-    assert history.await_args.args[-1] == outcome
 
 
 @pytest.mark.parametrize("error_type,message,expect_fallback", [
@@ -93,7 +90,6 @@ async def test_deletion_failure_never_marks_delivered_media_failed(delivery, mon
     bot.delete_message.side_effect = error_type(method=DeleteMessage(chat_id=2, message_id=42), message=message)
     monkeypatch.setattr(worker, "send_item", AsyncMock())
     await worker.process_job(*delivery[:-1])
-    assert history.await_args.args[-1] == "completed"
     queue.acknowledge.assert_awaited_once_with(job)
     texts = [call.kwargs["text"] for call in bot.edit_message_text.await_args_list]
     assert ("done" in texts) == expect_fallback
@@ -115,7 +111,6 @@ async def test_status_text_database_failure_preserves_delivery_outcome(delivery,
 
     expected_key = "partial_carousel" if partial else "done"
     assert bot.edit_message_text.await_args.kwargs["text"] == TEXT_DEFS_BY_KEY[expected_key].default
-    assert history.await_args.args[-1] == ("partial" if partial else "completed")
     queue.acknowledge.assert_awaited_once_with(job)
 
 
@@ -130,7 +125,6 @@ async def test_error_reporting_survives_status_text_database_failure(delivery, m
     assert bot.edit_message_text.await_args.kwargs["text"] == (
         "❌ " + TEXT_DEFS_BY_KEY["unexpected_download_error"].default
     )
-    assert history.await_args.args[-1] == "failed"
     queue.acknowledge.assert_awaited_once_with(job)
 
 
@@ -152,7 +146,6 @@ async def test_source_deleted_only_after_confirmed_complete_delivery(delivery, m
     await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
     deleted = [call.kwargs["message_id"] for call in bot.delete_message.await_args_list]
     assert (17 in deleted) is (outcome == "completed")
-    assert history.await_args.args[-1] == outcome
 
 
 @pytest.mark.asyncio

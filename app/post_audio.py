@@ -21,10 +21,12 @@ from .music import MusicService
 
 
 class PostAudioError(MediaHubError):
+    text_key = "post_audio_error"
     pass
 
 
 class PostAudioBusy(PostAudioError):
+    text_key = "post_audio_busy"
     pass
 
 

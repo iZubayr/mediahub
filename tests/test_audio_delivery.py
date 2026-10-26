@@ -95,7 +95,6 @@ async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, mo
     history = AsyncMock()
     monkeypatch.setattr(worker, "load_cached_media", cached)
     monkeypatch.setattr(worker, "store_cached_media", store)
-    monkeypatch.setattr(worker, "record_download_if_watched", history)
 
     await worker.process_job(bot, pool, queue, MagicMock(), downloader, settings, request)
 
@@ -107,7 +106,6 @@ async def test_audio_job_bypasses_video_cache_and_never_sends_video(delivery, mo
     assert bot.send_audio.await_args.kwargs["caption"] == '<a href="source">Manba</a>\nCustom caption'
     bot.send_video.assert_not_awaited()
     bot.send_photo.assert_not_awaited()
-    assert history.await_args.args[3:6] == ("audio", 1, "completed")
     queue.acknowledge.assert_awaited_once_with(request)
     bot.delete_message.assert_awaited_once_with(chat_id=2, message_id=3)
     assert not list(Path(settings.temp_dir).rglob("*.mp3"))
@@ -128,7 +126,6 @@ async def test_confirmed_single_audio_is_cached_and_rejected_id_is_replaced(deli
     store, invalidate = AsyncMock(), AsyncMock()
     monkeypatch.setattr(worker, "store_cached_media", store)
     monkeypatch.setattr(worker, "invalidate_cached_media", invalidate)
-    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
     downloader = MagicMock(resolve=AsyncMock(return_value=ResolveResult(items=[video()])), cleanup=AsyncMock())
     queue = MagicMock(touch=AsyncMock(), acknowledge=AsyncMock())
     await worker.process_job(bot, MagicMock(), queue, MagicMock(), downloader, settings, request)

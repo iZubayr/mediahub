@@ -41,7 +41,7 @@ from .post_audio import PostAudioService, PostAudioError
 from .audio_timing import audio_stage
 from .queue import DownloadQueue
 from .runtime_settings import RATE_LIMIT_DEFS_BY_KEY, get_int
-from .texts import TEXT_DEFS_BY_KEY, get_text
+from .texts import TEXT_DEFS_BY_KEY, get_error_text, get_text
 from .ui_constants import ADMIN_PANEL_BUTTON_TEXT
 from .users import UserTracker, upsert_user
 from .validation import extract_urls, is_story_url, validate_instagram_url
@@ -178,8 +178,9 @@ def create_dispatcher(
         try:
             async with asyncio.timeout(2):
                 await bot.edit_message_text(chat_id=progress.chat.id, message_id=progress.message_id,
-                    text=f"🎵 Topildi: <b>{escape(match.title[:240])}</b> — {escape(match.artist[:200])}\n"
-                         "Audio tayyorlanyapti…", parse_mode="HTML", reply_markup=None, request_timeout=2)
+                    text=await get_text(pool, "music_preparing", title=escape(match.title[:240]),
+                                        artist=escape(match.artist[:200])),
+                    parse_mode="HTML", reply_markup=None, request_timeout=2)
         except Exception as error:
             logger.debug("music_progress_update_failed error=%s", type(error).__name__)
 
@@ -190,13 +191,13 @@ def create_dispatcher(
         try:
             async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds + 30):
                 progress = await bot.send_message(
-                    chat_id=message.chat.id, text="🎧 Qo‘shiq qidirilyapti…",
+                    chat_id=message.chat.id, text=await get_text(pool, "music_searching"),
                     request_timeout=10,
                 )
                 try:
                     match = await music_service.recognize(bot, source_url, index, message.video)
                     if match is None:
-                        text = "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin."
+                        text = await get_text(pool, "music_not_found")
                     else:
                         update = asyncio.create_task(show_recognized_progress(bot, progress, match))
                         try:
@@ -211,10 +212,11 @@ def create_dispatcher(
                         await delete_audio_progress(bot, progress)
                         return
                 except (MusicRecognitionError, FullMusicError) as error:
-                    text = escape(str(error)[:500])
+                    text = await get_error_text(pool, error)
                     if match is not None:
-                        text = (f"🎵 Topildi: <b>{escape(match.title[:240])}</b> — {escape(match.artist[:200])}\n\n"
-                                f"{text}")
+                        found = await get_text(pool, "music_found", title=escape(match.title[:240]),
+                                               artist=escape(match.artist[:200]))
+                        text = f"{found}\n\n{text}"
                 await bot.edit_message_text(
                     chat_id=message.chat.id, message_id=progress.message_id, text=text,
                     parse_mode="HTML", reply_markup=None, request_timeout=10,
@@ -223,14 +225,14 @@ def create_dispatcher(
             if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
-                        text="Qidirish to‘xtatildi. Tugmani qayta bosib urinib ko‘ring.", request_timeout=3)
+                        text=await get_text(pool, "music_cancelled"), request_timeout=3)
             raise
         except Exception as error:
             logger.warning("music_search_failed error=%s", type(error).__name__)
             if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
-                        text="Qo‘shiqni qidirib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)
+                        text=await get_text(pool, "music_error"), request_timeout=5)
         finally:
             music_users.discard(user_id)
 
@@ -379,7 +381,7 @@ def create_dispatcher(
         try:
             async with asyncio.timeout(settings.music_full_timeout_seconds + 20):
                 progress = await bot.send_message(chat_id=message.chat.id,
-                    text="🎧 Video audiosi ajratilyapti…" if post_source else "⬇️ To‘liq audio qidirilyapti va tekshirilyapti…",
+                    text=await get_text(pool, "post_audio_preparing" if post_source else "full_music_searching"),
                     request_timeout=10)
                 try:
                     if post_source:
@@ -391,21 +393,21 @@ def create_dispatcher(
                     await delete_audio_progress(bot, progress)
                     return
                 except (FullMusicError, PostAudioError) as error:
-                    text = escape(str(error)[:500])
+                    text = await get_error_text(pool, error)
                 await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                     text=text, parse_mode="HTML", request_timeout=10)
         except asyncio.CancelledError:
             if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
-                        text="Audio tayyorlash to‘xtatildi. Keyinroq qayta urinib ko‘ring.", request_timeout=3)
+                        text=await get_text(pool, "audio_cancelled"), request_timeout=3)
             raise
         except Exception as error:
             logger.warning("full_music_failed error=%s", type(error).__name__)
             if progress is not None and not audio_sent:
                 with suppress(TelegramAPIError, TimeoutError):
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
-                        text="To‘liq audioni yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)
+                        text=await get_text(pool, "post_audio_error" if post_source else "full_music_error"), request_timeout=5)
         finally:
             if post_source:
                 post_audio_users.discard(user_id)

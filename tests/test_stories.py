@@ -120,7 +120,6 @@ async def test_disabled_admin_story_cannot_reuse_cached_session_media(monkeypatc
 
     cached = AsyncMock()
     monkeypatch.setattr(worker, "load_cached_media", cached)
-    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
     downloader = MagicMock(resolve=AsyncMock(), cleanup=AsyncMock())
     queue = MagicMock(acknowledge=AsyncMock(), touch=AsyncMock())
     job = DownloadJob.create(user_id=5, chat_id=5, status_message_id=1,
@@ -151,7 +150,7 @@ async def test_worker_rechecks_admin_permission_before_resolving_story():
     queue = MagicMock(acknowledge=AsyncMock())
     limiter = MagicMock(release_job_slot=AsyncMock())
     job = DownloadJob.create(user_id=7, chat_id=7, status_message_id=1, source_url="https://instagram.com/stories/person/123/")
-    with patch("app.worker.update_status", AsyncMock()) as status, patch("app.worker.record_download_if_watched", AsyncMock()):
+    with patch("app.worker.update_status", AsyncMock()) as status:
         await process_job(MagicMock(), MagicMock(), queue, limiter, downloader, Settings(ADMIN_IDS="5"), job)
     downloader.resolve.assert_not_awaited()
     assert "admin" in status.call_args.args[-1].lower()

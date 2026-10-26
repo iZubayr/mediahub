@@ -449,11 +449,16 @@ guruhdagi xabar shaxsiy chatda boshlangan xabar tarqatishni ishga tushirmaydi.
   qaytaradi (shu tufayli keyinroq "majburiy obuna hech kimga ishlamayapti"
   degan holatning oldi olinadi). Ro‘yxat bo‘sh bo‘lsa, tekshiruv butunlay
   o‘chirilgan hisoblanadi — hech kim bloklanmaydi.
-- **✏️ Matnlarni tahrirlash** — foydalanuvchiga chiqadigan har bir xabarni
-  (salomlashuv, yordam, limit xabarlari, yuklash holati va h.k.) ro‘yxatdan
-  tanlab, joriy matnini ko‘rib, ✏️ orqali yangi matn yozib almashtirish yoki
+- **✏️ Matnlarni tahrirlash** — foydalanuvchiga chiqadigan asosiy xabarlarni
+  (salomlashuv, yordam, limit xabarlari, yuklash holati va h.k.)
+  **Umumiy**, **Video va yuklash**, **Qo‘shiq**, **Video audiosi**,
+  **Majburiy obuna** bo‘limlaridan tanlab, joriy matnini ko‘rib, ✏️ orqali yangi matn yozib almashtirish yoki
   ↩️ orqali standart matnga qaytarish mumkin. O‘zgarishlar bazada saqlanadi
   va darhol kuchga kiradi — kodni qayta deploy qilish shart emas.
+  Qo‘shiq aniqlanmagani va mos to‘liq audio topilmagani haqidagi xabarlar
+  ham alohida tahrirlanadi. Eskirgan audio rejimi yozuvlari olib tashlangan.
+  Juda uzun matn bo‘laklab ko‘rsatiladi; noto‘g‘ri o‘rinbosar yoki uzunlik
+  kiritilsa, tahrirlashni qayta ochmasdan tuzatib yuborish mumkin.
   - Yuklangan har bir media faylning tagyozuvi (caption) ikki qismdan
     iborat va ikkalasi ham alohida tahrirlanadi: **«Caption’dagi havola
     matni»** — original Instagram postiga yashiringan havola sifatida
@@ -468,15 +473,10 @@ guruhdagi xabar shaxsiy chatda boshlangan xabar tarqatishni ishga tushirmaydi.
   qiymat ruxsat etilgan oralig‘i bilan ko‘rsatiladi; ↩️ orqali `.env`dagi
   standart qiymatga qaytarish mumkin. Admin tahrirlagach eski kesh bekor
   qilinadi va yangi qiymat keyingi o‘qishda kuchga kiradi.
-- **🔍 Foydalanuvchilar** — ID, @username yoki ism bo‘yicha qidiruv
-  (botga hech bo‘lmasa bir marta yozgan barcha foydalanuvchilar orasidan).
-  Topilgan foydalanuvchini **⭐ Ro‘yxatga qo‘shish** bilan «kuzatiladigan»
-  qilib belgilash mumkin — shundan keyingina uning yuklagan har bir
-  post/reel havolasi va sanasi saqlanadi (**🗂 Tarixni ko‘rish**). Boshqa
-  hech bir foydalanuvchining yuklash tarixi saqlanmaydi — bu ro‘yxat
-  qasddan kichik va boshqariladigan qolishi uchun (Supabase Free
-  tarifida cheksiz o‘sadigan log emas). **📋 Ro‘yxat** — hozir
-  kuzatilayotgan barcha foydalanuvchilarni ko‘rsatadi.
+- **Maxfiylik:** foydalanuvchini kuzatuv ro‘yxatiga qo‘shish va uning yuborgan
+  havolalarini arxivlash funksiyasi olib tashlangan. Yangilanish eski arxiv
+  jadvallari va yozuvlarini o‘chiradi. Qaysi texnik ma’lumotlar vaqtincha yoki
+  boshqa maqsadda saqlanishi [PRIVACY.md](PRIVACY.md)da ochiq yozilgan.
 
 Panel ichidagi barcha tugmalar **shu xabarning o‘zini** (`edit_message_text`
 orqali) yangilaydi — har bosishda yangi xabar kelib, chatni to‘ldirmaydi.

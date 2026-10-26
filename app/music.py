@@ -41,9 +41,11 @@ logger = logging.getLogger(__name__)
 
 class MusicRecognitionError(MediaHubError):
     """A safe message suitable for display to the requesting user."""
+    text_key = "music_error"
 
 
 class MusicBusy(MusicRecognitionError):
+    text_key = "music_busy"
     pass
 
 
@@ -246,7 +248,7 @@ class MusicService:
         except MusicRecognitionError:
             raise
         except TimeoutError:
-            raise MusicRecognitionError("Qo‘shiq qidirish vaqti tugadi. Keyinroq qayta urinib ko‘ring.") from None
+            raise MusicRecognitionError("Qo‘shiq qidirish vaqti tugadi. Keyinroq qayta urinib ko‘ring.", text_key="music_timeout") from None
         except Exception:
             # Provider/library exceptions may contain request URLs. Neither
             # chain nor raw text may escape into dispatcher logging.
@@ -281,7 +283,7 @@ class MusicService:
                 extracted = await self._extract_segment(source, segment, offset)
                 if not extracted:
                     if offset == 0:
-                        raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.")
+                        raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.", text_key="music_no_audio")
                     break
                 with audio_stage("recognition", "fingerprint"):
                     match = await self._recognize_file(segment)
@@ -375,7 +377,7 @@ class MusicService:
             raise MusicRecognitionError(fallback_error)
         item = result.items[0]
         if item.media_type != "video" or item.has_audio is False:
-            raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.")
+            raise MusicRecognitionError("Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.", text_key="music_no_audio")
         timeout = httpx.Timeout(connect=10, read=self.settings.download_timeout_seconds, write=15, pool=10)
         async with media_client(transport_for(self.downloader), timeout) as client:
             async with aiofiles.open(target, "wb") as stream:

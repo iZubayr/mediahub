@@ -561,7 +561,7 @@ class InstagramDownloader:
                     # fallback paths costs little and can recover a post
                     # that would otherwise need a completely different
                     # extraction method.
-                    logger.info("empty_response_retrying url=%s", source_url)
+                    logger.info("empty_response_retrying")
                     time.sleep(EMPTY_RESPONSE_RETRY_DELAY_SECONDS)
                     retry_started = perf_counter()
                     try:
@@ -581,7 +581,7 @@ class InstagramDownloader:
                         )
 
                 if is_no_video or is_empty_response or is_media_api_error:
-                    logger.info("trying_instaloader_fallback url=%s", source_url)
+                    logger.info("trying_instaloader_fallback")
                     fallback_started = perf_counter()
                     try:
                         result = self._extract_via_instaloader(source_url)

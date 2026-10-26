@@ -26,7 +26,6 @@ def delivery(monkeypatch):
     downloader = MagicMock(cleanup=AsyncMock())
     settings = Settings(TELEGRAM_FILE_CACHE_TTL_SECONDS=60)
     history = AsyncMock()
-    monkeypatch.setattr(worker, "record_download_if_watched", history)
     monkeypatch.setattr(worker, "get_text", AsyncMock(return_value="text"))
     monkeypatch.setattr(worker, "notify_status_text", MagicMock())
     return bot, pool, queue, limiter, downloader, settings, job, history
@@ -46,7 +45,6 @@ async def test_valid_file_id_cache_skips_instagram_resolve(delivery, monkeypatch
     load.assert_awaited_once_with(pool, job.source_url, 60)
     send.assert_awaited_once_with(bot, pool, settings, job, cached)
     downloader.resolve.assert_not_called()
-    assert history.await_args.args[3:6] == ("video", 1, "completed")
 
 
 @pytest.mark.asyncio

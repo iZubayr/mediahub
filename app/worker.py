@@ -33,7 +33,6 @@ from .queue import DownloadQueue
 from .runtime_settings import get_bool
 from .streaming import StreamingInputFile
 from .texts import TEXT_DEFS_BY_KEY, get_text
-from .watchlist import record_download_if_watched
 from .worker_state import WorkerActivityTracker
 from .validation import STORY_PATH, is_story_url, validate_instagram_url
 
@@ -646,13 +645,8 @@ async def process_job(
         lease_task.cancel()
         await asyncio.gather(lease_task, return_exceptions=True)
         await _stop_status_updates(job)
-        # These steps are independent of each other (temp-file cleanup,
-        # atomically acknowledging the job/legacy slot in Postgres, and a
-        # watch-list history write) — running them concurrently instead
-        # of one after another shaves a bit more off the tail of every job.
-        # record_download_if_watched is a single query that only writes if
-        # the user is on the watch list, so it's essentially free for the
-        # common case of an unwatched user.
+        # Clean temporary files and acknowledge the job independently.
+        # Submitted links must never be copied to a per-user history.
         if cancelled:
             # A graceful shutdown must not acknowledge an unfinished job.
             # Its status message is still needed by the next worker process.
@@ -661,13 +655,10 @@ async def process_job(
                 queue.interrupt(job), downloader.cleanup(str(job.job_id)), return_exceptions=True,
             )
         else:
-            operations = ("cleanup", "acknowledge", "history")
+            operations = ("cleanup", "acknowledge")
             finalizers = [
                 downloader.cleanup(str(job.job_id)),
                 _acknowledge_delivery(bot, queue, job, status),
-                record_download_if_watched(
-                    pool, job.user_id, job.source_url, media_type, item_count, status
-                ),
             ]
             if cache_to_store is not None:
                 operations += ("file_cache",)

@@ -1,5 +1,7 @@
 import asyncio
 import time
+from html import escape
+from string import Formatter
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
@@ -16,7 +18,7 @@ class TextDef:
     any) this text supports and where it appears."""
 
 
-# Every user-facing string the bot sends lives here. Keys are stable across
+# Admin-editable user messages live here. Keys are stable across
 # deploys; editing a DEFAULT here only changes what's shown to admins who
 # have never customized that key — anyone who already edited it via the
 # panel keeps their own text (see get_text: DB row always wins over default).
@@ -45,9 +47,8 @@ TEXT_DEFS: list[TextDef] = [
             "Bir daqiqalik limit: {requests_per_minute} ta so‘rov.\n"
             "Bir xabardagi havolalar bitta so‘rov hisoblanadi.\n"
             "Kunlik limit: {daily_download_limit} ta yuklash.\n\n"
-            "🎧 Video audiosi — har bir video ostidagi tugma shu videoning ovozini MP3 qiladi.\n\n"
-            "🎵 Find music — shaxsiy chatdagi video ostidagi tugma qo‘shiq nomi va ijrochisini topadi.\n\n"
-            "⬇️ To‘liq audio — topilgan qo‘shiqning tekshirilgan to‘liq versiyasini MP3 sifatida yuklash.\n\n"
+            "🎧 Video audiosi — video ostidagi tugma shu videoning ovozini audio qilib yuboradi.\n\n"
+            "🎵 Find music — shaxsiy chatdagi video ostidagi tugma qo‘shiqni aniqlab, to‘liq audiosini yuboradi.\n\n"
             "Inline: boshqa chatda bot username’i va Instagram havolasini yozib, chiqqan mediani tanlang.\n\n"
             "Private, o‘chirilgan yoki mavjud bo‘lmagan kontent yuklanmaydi."
         ),
@@ -58,21 +59,6 @@ TEXT_DEFS: list[TextDef] = [
         label="Inline rejim yordami",
         default="Boshqa chatda @{bot_username} va Instagram havolasini yozing. Natijani bossangiz media o‘sha chatga yuboriladi.",
         help="Inline oynasidan botga o‘tilganda ko‘rinadi. {bot_username} avtomatik almashtiriladi.",
-    ),
-    TextDef(
-        key="audio_started",
-        label="Audio rejimi (/audio)",
-        default=(
-            "🎵 Audio rejimi yoqildi. Instagram havolasini yuboring — faqat ovozi keladi.\n"
-            "Rejimni tugatish uchun pastdagi Stop tugmasini bosing."
-        ),
-        help="/audio yuborilganda Stop tugmasi bilan chiqadigan xabar.",
-    ),
-    TextDef(
-        key="audio_processing",
-        label="Audio tayyorlanmoqda",
-        default="🎵 Audio tayyorlanmoqda va yuborilmoqda: {index}/{total}. Iltimos, kuting.",
-        help="Audio ajratish va yuborish holati. {index} va {total} avtomatik almashtiriladi.",
     ),
     TextDef(
         key="invalid_link",
@@ -224,7 +210,51 @@ TEXT_DEFS: list[TextDef] = [
     ),
 ]
 
+# Old persisted jobs may still need this fallback; obsolete audio-mode
+# messages are deliberately absent from the admin editor.
+_LEGACY_DEFAULTS = {"audio_processing": "🎵 Audio tayyorlanmoqda va yuborilmoqda: {index}/{total}. Iltimos, kuting."}
+TEXT_DEFS.extend([
+    TextDef("music_searching", "Qo‘shiq qidirilmoqda", "🎧 Qo‘shiq qidirilyapti…", "Qo‘shiqni aniqlash boshlanganda."),
+    TextDef("music_not_found", "Qo‘shiq aniqlanmadi", "🔎 Qo‘shiq topilmadi. Ovoz juda qisqa, shovqinli yoki o‘zgartirilgan bo‘lishi mumkin.", "Videodagi qo‘shiq aniqlanmaganda."),
+    TextDef("music_found", "Topilgan qo‘shiq", "🎵 Topildi: <b>{title}</b> — {artist}", "{title} — qo‘shiq nomi, {artist} — ijrochi. Ikkalasi xavfsiz almashtiriladi."),
+    TextDef("music_preparing", "Topildi, audio tayyorlanmoqda", "🎵 Topildi: <b>{title}</b> — {artist}\nAudio tayyorlanyapti…", "Qo‘shiq aniqlangach. {title} va {artist} avtomatik."),
+    TextDef("music_error", "Qo‘shiqni aniqlash xatosi", "Qo‘shiqni qidirib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", "Moslashtirilmasa standart aniq xato sababi ko‘rsatiladi. {detail} bilan shu sababni matnga qo‘shish mumkin."),
+    TextDef("music_no_audio", "Videoda ovoz yo‘q", "Bu videoda qo‘shiq qidirish uchun ovoz topilmadi.", "Videodan tanish uchun ovoz olinmaganda."),
+    TextDef("music_timeout", "Qo‘shiq qidirish vaqti tugadi", "Qo‘shiq qidirish vaqti tugadi. Keyinroq qayta urinib ko‘ring.", "Tanish xizmati vaqtida javob bermaganda."),
+    TextDef("music_busy", "Qo‘shiq xizmati band", "Qo‘shiq qidirish band. Birozdan keyin qayta bosing.", "Server yoki aniqlash xizmati band bo‘lganda. {detail} standart sababni qo‘shadi."),
+    TextDef("music_cancelled", "Qo‘shiq qidirish to‘xtatildi", "Qidirish to‘xtatildi. Tugmani qayta bosib urinib ko‘ring.", "Qidirish bekor qilinganda."),
+    TextDef("full_music_searching", "To‘liq audio qidirilmoqda", "⬇️ To‘liq audio qidirilyapti va tekshirilyapti…", "Qo‘shiqning to‘liq audiosi tayyorlanayotganda."),
+    TextDef("full_music_not_found", "To‘liq qo‘shiq topilmadi", "Nomi va ijrochisi mos to‘liq audio topilmadi.", "Qo‘shiq tanilgan, ammo mos to‘liq audioni topib bo‘lmaganda."),
+    TextDef("full_music_error", "To‘liq qo‘shiq yuklash xatosi", "To‘liq audioni yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", "Moslashtirilmasa standart aniq sabab saqlanadi. {detail} bilan sababni qo‘shish mumkin."),
+    TextDef("music_source_unavailable", "YouTube vaqtincha chekladi", "YouTube hozir so‘rovni chekladi. Birozdan keyin qayta urinib ko‘ring.", "YouTube umumiy cheklov qaytarganda."),
+    TextDef("post_audio_preparing", "Video audiosi ajratilmoqda", "🎧 Video audiosi ajratilyapti…", "Video audiosi tugmasi bosilganda."),
+    TextDef("post_audio_error", "Video audiosini olish xatosi", "Videodan audio ajratib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", "Moslashtirilmasa standart sabab saqlanadi. {detail} bilan sababni qo‘shish mumkin."),
+    TextDef("post_audio_busy", "Video audiosi xizmati band", "Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", "Video audiosi yoki server xotirasi band bo‘lganda."),
+    TextDef("audio_cancelled", "Audio tayyorlash to‘xtatildi", "Audio tayyorlash to‘xtatildi. Keyinroq qayta urinib ko‘ring.", "Audio tayyorlash bekor qilinganda."),
+])
 TEXT_DEFS_BY_KEY: dict[str, TextDef] = {item.key: item for item in TEXT_DEFS}
+
+
+@dataclass(frozen=True, slots=True)
+class TextCategory:
+    label: str
+    keys: tuple[str, ...]
+
+
+TEXT_CATEGORIES = {
+    "general": TextCategory("💬 Umumiy", ("start", "help", "inline_help")),
+    "downloads": TextCategory("📥 Video va yuklash", (
+        "invalid_link", "invalid_instagram_url", "rate_limited", "daily_limit_reached", "queued",
+        "too_many_active", "queue_full", "server_busy", "server_busy_enqueue", "enqueue_uncertain",
+        "unexpected_error", "unexpected_download_error", "checking", "uploading", "still_uploading",
+        "done", "partial_carousel", "media_caption", "media_caption_link_text")),
+    "music": TextCategory("🎵 Qo‘shiq", ("music_searching", "music_not_found", "music_found", "music_preparing",
+        "music_error", "music_no_audio", "music_timeout", "music_busy", "music_cancelled", "full_music_searching",
+        "full_music_not_found", "full_music_error", "music_source_unavailable")),
+    "post_audio": TextCategory("🎧 Video audiosi", ("post_audio_preparing", "post_audio_error", "post_audio_busy", "audio_cancelled")),
+    "subscription": TextCategory("📡 Majburiy obuna", ("force_sub_prompt", "force_sub_confirmed")),
+}
+TEXT_CATEGORY_BY_KEY = {key: group for group, category in TEXT_CATEGORIES.items() for key in category.keys}
 
 _CACHE_TTL_SECONDS = 60
 _MAX_CACHED_POOLS = 8
@@ -291,7 +321,7 @@ async def get_text(pool: asyncpg.Pool, key: str, *, include_public_story_help: b
     (visibly wrong rather than silently empty, to make mistakes obvious)."""
     values = await _cached_values(pool)
     text_def = TEXT_DEFS_BY_KEY.get(key)
-    template = values.get(key) or (text_def.default if text_def else key)
+    template = values.get(key) or (text_def.default if text_def else _LEGACY_DEFAULTS.get(key, key))
     if key == "help" and include_public_story_help and HELP_TEMPLATE_VERSION_KEY not in values:
         # Show the complete legacy/default help in both chat and editor.
         # The first save replaces that complete template atomically, so edits
@@ -309,6 +339,7 @@ async def get_text(pool: asyncpg.Pool, key: str, *, include_public_story_help: b
 
 
 async def set_text(pool: asyncpg.Pool, key: str, value: str, updated_by: int) -> None:
+    validate_text(key, value)
     rows = "($1, $2, $3, now())"
     if key == "help":
         rows += ", ('_help_template_v2', '1', $3, now())"
@@ -326,6 +357,45 @@ async def set_text(pool: asyncpg.Pool, key: str, value: str, updated_by: int) ->
             updated_by,
         )
     _invalidate_cache(pool)
+
+
+def validate_text(key: str, value: str) -> None:
+    if key not in TEXT_DEFS_BY_KEY:
+        raise ValueError("Bu matn endi tahrirlanmaydi. Bo‘limni qayta oching.")
+    limit = {"media_caption": 800, "media_caption_link_text": 100, "music_found": 1000}.get(
+        key, 2000 if key.startswith(("music_", "full_music_", "post_audio_")) else 4000)
+    if not value.strip() or len(value.encode("utf-16-le"))//2 > limit:
+        raise ValueError(f"Matn bo‘sh bo‘lmasin va {limit} belgidan oshmasin.")
+    allowed = {field for _, field, _, _ in Formatter().parse(TEXT_DEFS_BY_KEY[key].default) if field}
+    if key in {"music_error", "full_music_error", "music_busy", "post_audio_error", "post_audio_busy", "music_source_unavailable"}:
+        allowed.add("detail")
+    try:
+        expanded = 0
+        bounds = {"title": 480, "artist": 400, "detail": 1000, "bot_username": 32,
+                  "requests_per_minute": 4, "daily_download_limit": 12,
+                  "index": 6, "total": 6, "elapsed_seconds": 12}
+        for literal, field, spec, conversion in Formatter().parse(value):
+            if field is not None and (field not in allowed or spec or conversion):
+                raise ValueError("Matndagi o‘rinbosar noto‘g‘ri. Faqat yordamda ko‘rsatilgan {nom}lardan foydalaning.")
+            expanded += len(literal.encode("utf-16-le"))//2 + (bounds.get(field, 0) if field is not None else 0)
+    except ValueError as error:
+        raise ValueError("Matndagi {…} o‘rinbosarlarni tekshiring; oddiy qavslar uchun {{ va }} yozing.") from error
+    if expanded > (1800 if key == "music_found" else limit):
+        raise ValueError("O‘rinbosarlar to‘ldirilganda matn juda uzun bo‘ladi. Matnni qisqartiring.")
+
+
+async def get_error_text(pool: asyncpg.Pool, error: Exception) -> str:
+    detail = escape(str(error)[:500])
+    key = getattr(error, "text_key", None)
+    if key not in TEXT_DEFS_BY_KEY:
+        return detail
+    try:
+        values = await _cached_values(pool)
+        if key in values:
+            return await get_text(pool, key, detail=detail)
+    except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
+        pass
+    return detail
 
 
 async def reset_text(pool: asyncpg.Pool, key: str) -> None:

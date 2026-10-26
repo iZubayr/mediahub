@@ -33,6 +33,8 @@ class RuntimePool:
         yield self
 
     async def fetch(self, query):
+        if "SELECT text_key, text_value FROM mediahub_texts" in query:
+            return []
         assert "SELECT setting_key, setting_value FROM mediahub_runtime_settings" in query
         self.fetch_count += 1
         self.read_started.set()

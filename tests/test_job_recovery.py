@@ -65,7 +65,6 @@ def delivery(monkeypatch):
     queue = MagicMock(acknowledge=AsyncMock(), touch=AsyncMock(), interrupt=AsyncMock())
     limiter = MagicMock(release_job_slot=AsyncMock())
     history = AsyncMock()
-    monkeypatch.setattr(worker, "record_download_if_watched", history)
     monkeypatch.setattr(worker, "get_text", AsyncMock(return_value="checking"))
     return bot, MagicMock(), queue, limiter, downloader, Settings(), job(), history
 
@@ -82,7 +81,6 @@ async def test_interrupted_upload_gets_final_warning_without_redownload(delivery
     bot.delete_message.assert_not_awaited()
     queue.acknowledge.assert_awaited_once_with(original)
     limiter.release_job_slot.assert_not_awaited()
-    assert history.await_args.args[-1] == "failed"
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,13 @@
 class MediaHubError(Exception):
     """Base class for expected, user-facing errors."""
 
+    text_key = None
+
+    def __init__(self, *args, text_key=None):
+        super().__init__(*args)
+        if text_key is not None:
+            self.text_key = text_key
+
 
 class AudioProcessingBusy(MediaHubError):
     """A bounded audio child was stopped to preserve server headroom."""

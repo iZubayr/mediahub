@@ -22,7 +22,8 @@ from .runtime_settings import (
     set_bool,
     set_int,
 )
-from .texts import TEXT_DEFS, TEXT_DEFS_BY_KEY, get_text, reset_text, set_text
+from .texts import (TEXT_CATEGORIES, TEXT_CATEGORY_BY_KEY, TEXT_DEFS_BY_KEY,
+                    get_text, reset_text, set_text, validate_text)
 from .ui_constants import ADMIN_PANEL_BUTTON_TEXT
 from .users import (
     count_users,
@@ -30,14 +31,6 @@ from .users import (
     finish_broadcast,
     iter_broadcast_targets,
     mark_blocked,
-)
-from .watchlist import (
-    add_watched_user,
-    get_history,
-    is_watched,
-    list_watched_users,
-    remove_watched_user,
-    search_users,
 )
 
 
@@ -86,7 +79,6 @@ class PendingAction(Enum):
     ADD_CHANNEL = auto()
     EDIT_TEXT = auto()
     EDIT_LIMIT = auto()
-    SEARCH_USER = auto()
 
 
 # user_id -> (action, extra) where extra carries e.g. the text_key being edited
@@ -105,7 +97,6 @@ def _main_menu_markup() -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="📡 Majburiy obuna kanallari", callback_data="admin:channels")],
             [InlineKeyboardButton(text="✏️ Matnlarni tahrirlash", callback_data="admin:texts")],
             [InlineKeyboardButton(text="⚙️ Rate limit sozlamalari", callback_data="admin:limits")],
-            [InlineKeyboardButton(text="🔍 Foydalanuvchilar", callback_data="admin:users")],
         ]
     )
 
@@ -131,12 +122,14 @@ def _channels_markup(channels: list) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _texts_list_markup() -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(text=text_def.label, callback_data=f"admin:edittext:{text_def.key}")]
-        for text_def in TEXT_DEFS
-    ]
-    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin:home")])
+def _texts_list_markup(category: str | None = None) -> InlineKeyboardMarkup:
+    if category is None:
+        rows = [[InlineKeyboardButton(text=group.label, callback_data=f"admin:texts:{key}")]
+                for key, group in TEXT_CATEGORIES.items()]
+    else:
+        rows = [[InlineKeyboardButton(text=TEXT_DEFS_BY_KEY[key].label, callback_data=f"admin:edittext:{key}")]
+                for key in TEXT_CATEGORIES[category].keys]
+    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin:home" if category is None else "admin:texts")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -148,7 +141,7 @@ def _text_detail_markup(key: str, caption_link_enabled: bool = True) -> InlineKe
     if key == "media_caption_link_text":
         toggle_label = "🔴 Havolani o‘chirish" if caption_link_enabled else "🟢 Havolani yoqish"
         rows.append([InlineKeyboardButton(text=toggle_label, callback_data="admin:togglecaptionlink")])
-    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin:texts")])
+    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data=f"admin:texts:{TEXT_CATEGORY_BY_KEY[key]}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -171,41 +164,10 @@ def _limit_detail_markup(key: str) -> InlineKeyboardMarkup:
     )
 
 
-def _users_menu_markup() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🔎 Qidirish", callback_data="admin:searchuser")],
-            [InlineKeyboardButton(text="📋 Ro‘yxat", callback_data="admin:watchedusers")],
-            [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin:home")],
-        ]
-    )
 
 
-def _search_results_markup(results: list, back_target: str = "admin:users") -> InlineKeyboardMarkup:
-    rows = []
-    for result in results:
-        label = result.first_name or (f"@{result.username}" if result.username else str(result.user_id))
-        marker = "⭐ " if result.is_watched else ""
-        rows.append(
-            [InlineKeyboardButton(text=f"{marker}{label}", callback_data=f"admin:viewuser:{result.user_id}")]
-        )
-    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data=back_target)])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _user_detail_markup(user_id: int, is_watched: bool) -> InlineKeyboardMarkup:
-    toggle = (
-        InlineKeyboardButton(text="🗑 Ro‘yxatdan olib tashlash", callback_data=f"admin:unwatchuser:{user_id}")
-        if is_watched
-        else InlineKeyboardButton(text="⭐ Ro‘yxatga qo‘shish", callback_data=f"admin:watchuser:{user_id}")
-    )
-    rows = [[toggle]]
-    if is_watched:
-        rows.append(
-            [InlineKeyboardButton(text="🗂 Tarixni ko‘rish", callback_data=f"admin:userhistory:{user_id}")]
-        )
-    rows.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="admin:users")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_changed=None) -> Router:
@@ -267,9 +229,11 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
         operation, _, argument = action.partition(":")
         if operation in {"edittext", "dotext", "resettext"}:
             valid_argument = argument in TEXT_DEFS_BY_KEY
+        elif operation == "texts" and argument:
+            valid_argument = argument in TEXT_CATEGORIES
         elif operation in {"editlimit", "dolimit", "resetlimit"}:
             valid_argument = argument in RATE_LIMIT_DEFS_BY_KEY
-        elif operation in {"rmchannel", "rmchannelid", "viewuser", "watchuser", "unwatchuser", "userhistory"}:
+        elif operation in {"rmchannel", "rmchannelid"}:
             valid_argument = (
                 re.fullmatch(r"[0-9]{1,19}", argument) is not None
                 and 0 < int(argument) < 2**63
@@ -277,7 +241,7 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
         else:
             valid_argument = action in {
                 "home", "story", "stats", "channels", "addchannel", "broadcast", "texts",
-                "togglecaptionlink", "limits", "users", "searchuser", "watchedusers",
+                "togglecaptionlink", "limits",
             }
         if not valid_argument:
             await callback.answer("Bu tugma eskirgan. /admin orqali panelni qayta oching.")
@@ -335,7 +299,13 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
         elif action == "texts":
             _pending.pop(admin_id, None)
             await callback.message.edit_text(
-                "Tahrirlamoqchi bo‘lgan matnni tanlang:", reply_markup=_texts_list_markup()
+                "Matnlar bo‘limini tanlang:", reply_markup=_texts_list_markup()
+            )
+
+        elif operation == "texts":
+            await callback.message.edit_text(
+                f"{TEXT_CATEGORIES[argument].label}: tahrirlanadigan matnni tanlang.",
+                reply_markup=_texts_list_markup(argument),
             )
 
         elif action.startswith("edittext:"):
@@ -354,14 +324,14 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
             prompt = (f"«{text_def.label}» uchun yangi matn yuboring.\n{text_def.help}\n\n"
                 f"Joriy matn:\n<pre>{escape(current)}</pre>\n\nBekor qilish uchun /cancel.")
             await callback.message.edit_text(
-                prompt if len(prompt) <= 4096 else (
+                prompt if _message_units(prompt) <= 4000 else (
                     f"«{text_def.label}» uchun yangi matn yuboring.\n{text_def.help}\n\n"
                     "Joriy matn pastdagi xabarlarda. Bekor qilish uchun /cancel."),
                 reply_markup=_back_markup(f"admin:edittext:{key}"),
             )
-            if len(prompt) > 4096:
-                for offset in range(0, len(current), 4000):
-                    await callback.message.answer(current[offset:offset + 4000], parse_mode=None)
+            if _message_units(prompt) > 4000:
+                for chunk in _message_chunks(current):
+                    await callback.message.answer(chunk, parse_mode=None)
 
         elif action.startswith("resettext:"):
             key = action.split(":", 1)[1]
@@ -413,63 +383,6 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
                 await _limit_detail_text(pool, key, settings), reply_markup=_limit_detail_markup(key)
             )
 
-        elif action == "users":
-            _pending.pop(admin_id, None)
-            await callback.message.edit_text(
-                "Foydalanuvchilar bilan ishlash:", reply_markup=_users_menu_markup()
-            )
-
-        elif action == "searchuser":
-            _pending[admin_id] = (PendingAction.SEARCH_USER, None)
-            await callback.message.edit_text(
-                "Qidiruv uchun ID, @username yoki ismni yuboring.\n"
-                "Bekor qilish uchun /cancel.",
-                reply_markup=_back_markup("admin:users"),
-            )
-
-        elif action == "watchedusers":
-            watched = await list_watched_users(pool)
-            if not watched:
-                await callback.message.edit_text(
-                    "Ro‘yxat bo‘sh. Qidiruv orqali foydalanuvchi qo‘shishingiz mumkin.",
-                    reply_markup=_users_menu_markup(),
-                )
-            else:
-                await callback.message.edit_text(
-                    "Kuzatilayotgan foydalanuvchilar:",
-                    reply_markup=_search_results_markup(watched, back_target="admin:users"),
-                )
-
-        elif action.startswith("viewuser:"):
-            user_id = int(action.split(":", 1)[1])
-            await callback.message.edit_text(
-                await _user_detail_text(pool, user_id),
-                reply_markup=_user_detail_markup(user_id, await is_watched(pool, user_id)),
-            )
-
-        elif action.startswith("watchuser:"):
-            user_id = int(action.split(":", 1)[1])
-            await add_watched_user(pool, user_id, added_by=admin_id)
-            await callback.message.edit_text(
-                await _user_detail_text(pool, user_id),
-                reply_markup=_user_detail_markup(user_id, True),
-            )
-
-        elif action.startswith("unwatchuser:"):
-            user_id = int(action.split(":", 1)[1])
-            await remove_watched_user(pool, user_id)
-            await callback.message.edit_text(
-                await _user_detail_text(pool, user_id),
-                reply_markup=_user_detail_markup(user_id, False),
-            )
-
-        elif action.startswith("userhistory:"):
-            user_id = int(action.split(":", 1)[1])
-            await callback.message.edit_text(
-                await _user_history_text(pool, user_id),
-                reply_markup=_back_markup(f"admin:viewuser:{user_id}"),
-            )
-
         await callback.answer()
 
     # ---- /cancel -----------------------------------------------------------
@@ -507,7 +420,17 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
             await _handle_add_channel(message, bot, pool, admin_id)
 
         elif action is PendingAction.EDIT_TEXT and extra is not None:
-            await set_text(pool, extra, message.text, updated_by=admin_id)
+            try:
+                validate_text(extra, message.text)
+                await set_text(pool, extra, message.text, updated_by=admin_id)
+            except ValueError as error:
+                _pending[admin_id] = (action, extra)
+                await message.answer(escape(str(error))+"\nTuzatilgan matnni qayta yuboring yoki /cancel bosing.")
+                return
+            except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
+                _pending[admin_id] = (action, extra)
+                await message.answer("Matnni saqlab bo‘lmadi. Qayta yuboring yoki /cancel bosing.")
+                return
             await message.answer(f"✅ Yangilandi.\n\n{await _text_detail_text(pool, extra, settings)}")
 
         elif action is PendingAction.EDIT_LIMIT and extra is not None:
@@ -528,20 +451,6 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
             if on_limits_changed is not None:
                 await on_limits_changed()
             await message.answer(f"✅ Yangilandi.\n\n{await _limit_detail_text(pool, extra, settings)}")
-
-        elif action is PendingAction.SEARCH_USER:
-            results = await search_users(pool, message.text)
-            if not results:
-                await message.answer(
-                    "Hech kim topilmadi. Foydalanuvchi botga hech bo‘lmasa bir marta "
-                    "yozgan bo‘lishi kerak.",
-                    reply_markup=_back_markup("admin:users"),
-                )
-            else:
-                await message.answer(
-                    f"Topildi: {len(results)} ta natija.",
-                    reply_markup=_search_results_markup(results),
-                )
 
     return router
 
@@ -577,12 +486,41 @@ async def _text_detail_text(pool: asyncpg.Pool, key: str, settings: Settings | N
         include_public_story_help=bool(settings is not None and settings.public_stories_enabled))
     customized = key in await get_customized_keys(pool)
     status = "✏️ tahrirlangan" if customized else "standart"
-    text = f"«{text_def.label}» ({status}):\n\n{escape(current)}"
+    text = f"«{text_def.label}» ({status}):\n\n{_text_preview(current)}"
     if key == "media_caption_link_text":
         link_enabled = await get_bool(pool, "caption_link_enabled", True)
         state = "🟢 Yoqilgan" if link_enabled else "🔴 O‘chirilgan"
         text += f"\n\nHolati: {state}"
     return text
+
+
+def _message_units(text: str) -> int:
+    return len(text.encode("utf-16-le"))//2
+
+
+def _message_chunks(text: str, limit: int = 3500):
+    start = used = 0
+    for index, char in enumerate(text):
+        size = 2 if ord(char)>0xFFFF else 1
+        if used+size>limit:
+            yield text[start:index]
+            start, used = index, 0
+        used += size
+    if start<len(text):
+        yield text[start:]
+
+
+def _text_preview(text: str, limit: int = 3000) -> str:
+    pieces=[]
+    used=0
+    for char in text:
+        rendered=escape(char)
+        size=_message_units(rendered)
+        if used+size>limit:
+            return ''.join(pieces)+"…\n\nTo‘liq matnni ko‘rish uchun «Tahrirlash»ni bosing."
+        pieces.append(rendered)
+        used+=size
+    return ''.join(pieces)
 
 
 async def _limit_detail_text(pool: asyncpg.Pool, key: str, settings: Settings) -> str:
@@ -595,33 +533,8 @@ async def _limit_detail_text(pool: asyncpg.Pool, key: str, settings: Settings) -
     return f"«{limit_def.label}» ({status}): {current}\n\n{limit_def.help}"
 
 
-async def _user_detail_text(pool: asyncpg.Pool, user_id: int) -> str:
-    results = await search_users(pool, str(user_id), limit=1)
-    if not results:
-        return f"Foydalanuvchi topilmadi (ID: {user_id})."
-    user = results[0]
-    name_line = user.first_name or "(ism ko‘rsatilmagan)"
-    username_line = f"@{user.username}" if user.username else "(username yo‘q)"
-    watched_line = "⭐ Ro‘yxatda" if user.is_watched else "Ro‘yxatda emas"
-    return (
-        f"👤 {escape(name_line)}\n"
-        f"{escape(username_line)}\n"
-        f"ID: {user.user_id}\n\n"
-        f"{watched_line}"
-    )
 
 
-async def _user_history_text(pool: asyncpg.Pool, user_id: int) -> str:
-    entries = await get_history(pool, user_id)
-    if not entries:
-        return "Bu foydalanuvchi uchun hali yuklash tarixi yo‘q."
-    lines = ["🗂 So‘nggi yuklashlar:\n"]
-    status_icons = {"completed": "✅", "partial": "⚠️", "failed": "❌"}
-    for entry in entries:
-        icon = status_icons.get(entry.status, "•")
-        date_part = entry.created_at.split("T")[0]
-        lines.append(f"{icon} {escape(date_part)} — {escape(entry.source_url)}")
-    return "\n".join(lines)
 
 
 async def _handle_add_channel(message: Message, bot: Bot, pool: asyncpg.Pool, admin_id: int) -> None:

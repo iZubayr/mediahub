@@ -44,15 +44,18 @@ logger = logging.getLogger(__name__)
 
 
 class FullMusicError(MediaHubError):
+    text_key = "full_music_error"
     pass
 
 
 class FullMusicBusy(FullMusicError):
+    text_key = "music_busy"
     pass
 
 
 class FullMusicUnavailable(FullMusicError):
     """Provider-wide refusal; trying more videos cannot repair it."""
+    text_key = "music_source_unavailable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -452,7 +455,7 @@ class FullMusicService:
             status = status if type(status) is int and 100 <= status <= 599 else None
             if reason == "no_match":
                 logger.info("music_source_no_match")
-                raise FullMusicError("Bu qo‘shiqning nomi va ijrochisi mos to‘liq audiosi YouTube’da topilmadi.")
+                raise FullMusicError("Bu qo‘shiqning nomi va ijrochisi mos to‘liq audiosi YouTube’da topilmadi.", text_key="full_music_not_found")
             logger.warning("music_source_child_failed reason=%s status=%s", reason, status)
             if reason == "bot_check" or status == 429:
                 raise FullMusicUnavailable("YouTube hozir so‘rovni chekladi. Birozdan keyin qayta urinib ko‘ring.")
@@ -557,7 +560,7 @@ class FullMusicService:
             prefetched.unlink(missing_ok=True)
             Path(f"{prefetched}.part").unlink(missing_ok=True)
         raise FullMusicError("Aynan shu qo‘shiqning tekshirilgan to‘liq audiosi topilmadi." if self.verify_identity
-            else "Nomi va ijrochisi mos to‘liq audio topilmadi.")
+            else "Nomi va ijrochisi mos to‘liq audio topilmadi.", text_key="full_music_not_found")
 
     async def _convert_audio(self, source, target, declared_duration, *, title=None, performer=None, samples=None):
         max_bytes = self.settings.music_full_max_size_mb * 1024 * 1024

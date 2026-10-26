@@ -189,7 +189,6 @@ async def test_regular_users_story_worker_explicitly_disables_owner_session(monk
     monkeypatch.setattr(worker, "load_cached_media", AsyncMock(return_value=None))
     monkeypatch.setattr(worker, "_send_items_with_heartbeat", AsyncMock(return_value=None))
     monkeypatch.setattr(worker, "notify_status_text", MagicMock())
-    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
     await worker.process_job(bot, MagicMock(), queue, MagicMock(), downloader,
         Settings(ADMIN_IDS="5", STORY_ANONYMOUS_PROVIDER="storysaver"), request)
     downloader.resolve.assert_awaited_once_with(request.source_url, allow_story_session=False)

@@ -271,28 +271,10 @@ CREATE TABLE IF NOT EXISTS mediahub_users (
 -- CREATE TABLE always ran.
 ALTER TABLE mediahub_users ADD COLUMN IF NOT EXISTS first_name TEXT;
 
-CREATE TABLE IF NOT EXISTS mediahub_download_history (
-    history_id BIGSERIAL PRIMARY KEY,
-    user_id BIGINT NOT NULL,
-    source_url TEXT NOT NULL,
-    media_type TEXT,
-    item_count INT NOT NULL DEFAULT 1,
-    status TEXT NOT NULL DEFAULT 'completed',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE INDEX IF NOT EXISTS idx_mediahub_download_history_user_created
-    ON mediahub_download_history (user_id, created_at DESC);
-
--- Only users an admin explicitly adds here have their downloads recorded
--- in mediahub_download_history. Keeps that table small and intentional
--- (a handful of watched users) instead of logging every download from
--- every user, which would grow unbounded on a free-tier database.
-CREATE TABLE IF NOT EXISTS mediahub_watched_users (
-    user_id BIGINT PRIMARY KEY,
-    added_by BIGINT NOT NULL,
-    added_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+-- Privacy migration: remove the retired per-user link archive and watch
+-- list, including existing records. Never backfill or recreate them.
+DROP TABLE IF EXISTS mediahub_download_history;
+DROP TABLE IF EXISTS mediahub_watched_users;
 
 CREATE TABLE IF NOT EXISTS mediahub_broadcasts (
     broadcast_id UUID PRIMARY KEY,
@@ -320,6 +302,9 @@ CREATE TABLE IF NOT EXISTS mediahub_texts (
     updated_by BIGINT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Retired audio-mode editor entries must not linger as hidden settings.
+DELETE FROM mediahub_texts WHERE text_key IN ('audio_started', 'audio_processing');
 
 CREATE TABLE IF NOT EXISTS mediahub_runtime_settings (
     setting_key TEXT PRIMARY KEY,

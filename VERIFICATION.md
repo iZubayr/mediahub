@@ -1,3 +1,30 @@
+# Havola arxivini olib tashlash va matnlar paneli — 2026-10-26
+
+- Foydalanuvchini kuzatuvga qo‘shish, havola tarixini yozish va tarixni
+  ko‘rish funksiyalari olib tashlandi. Eski callbacklar hech qanday DB
+  amalini bajarmaydi. Startup migratsiyasi eski archive/watch jadvallarini
+  ulardagi yozuvlar bilan o‘chiradi; yangi bazada ular yaratilmaydi.
+- Retry/fallback loglaridagi manba havolasi chiqarilishi olib tashlandi.
+  Bajarilgan navbat ishlarining o‘chirilishi va ishlangan webhook payload’i
+  tozalanishi saqlangan. Texnik kesh va foydalanuvchi hisoblagichlarining
+  haqiqiy chegaralari yangi `PRIVACY.md` va README’da ochiq ko‘rsatilgan.
+- Matnlar Umumiy, Video va yuklash, Qo‘shiq, Video audiosi, Majburiy
+  obuna bo‘limlariga ajratildi. Eskirgan audio rejimi tahrirlari olib
+  tashlandi; qo‘shiq aniqlanmagan/mos to‘liq audio topilmagan xabarlari
+  haqiqiy bot handlerlarida sozlanadigan matnlarga ulandi.
+- Uzun preview va saqlash tasdig‘i Telegram limitidan oshmaydi; to‘liq
+  matn UTF-16 uzunligini hisobga olib bo‘laklanadi. Noto‘g‘ri placeholder
+  yoki uzunlikni tahrir oynasini qayta ochmasdan tuzatish mumkin.
+- Regressiyalar avval muvaffaqiyatsiz qaytarildi: hardcoded not-found,
+  bo‘limlar yo‘qligi, katta/emoji/HTML belgili preview limiti. Yakuniy
+  mahalliy suite **1253 passed, 43 skipped, 12 warnings**. Yangi ikkita
+  skip alohida loopback PostgreSQL’da bajariladigan migratsiya va matn
+  roundtrip sinovlari; ular production sirlarini ishlatmaydi.
+- Native PostgreSQL, Linux admin/delivery sinovlari, API deploy, arxiv
+  jadvallari yo‘qligi va boshqa saqlangan matnlar saqlanganining dalillari
+  `artifacts/privacy-texts-20261026`da alohida qayd etiladi. Telegramga
+  haqiqiy test xabari yuborilmaydi.
+
 # Qo‘shiq workerini qisqa muddat qayta ishlatish — 2026-10-26
 
 - Qo‘shiq natijasi/fayl keshidan mustaqil ravishda anonymous YouTube

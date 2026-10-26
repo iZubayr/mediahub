@@ -73,7 +73,6 @@ async def test_audio_cache_hit_avoids_instagram_download_and_encoding(monkeypatc
     read = AsyncMock(return_value=CachedTelegramMedia("saved-mp3", "audio"))
     monkeypatch.setattr(worker, "load_cached_media", read)
     monkeypatch.setattr(worker, "build_caption", AsyncMock(return_value="caption"))
-    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
     monkeypatch.setattr(worker, "notify_status_text", MagicMock())
     prepare = AsyncMock()
     monkeypatch.setattr(worker, "prepare_audio", prepare)

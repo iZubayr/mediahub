@@ -106,7 +106,6 @@ def media_job(tmp_path, monkeypatch):
     downloader.cleanup = AsyncMock(wraps=downloader.cleanup)
     monkeypatch.setattr(worker, "notify_status_text", MagicMock())
     monkeypatch.setattr(worker, "load_cached_media", AsyncMock(return_value=None))
-    monkeypatch.setattr(worker, "record_download_if_watched", AsyncMock())
     monkeypatch.setattr(worker, "_status_text", AsyncMock(return_value=GENERIC_MESSAGE))
     return bot, MagicMock(), queue, MagicMock(), downloader, settings, job, temporary_media
 
