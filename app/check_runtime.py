@@ -17,9 +17,10 @@ def check_runtime(settings: Settings) -> bool:
           f"audio download limit: {settings.music_downloads_per_minute}/minute/user; admin-editable without restart")
     print(f"Find music: {'enabled' if settings.music_enabled else 'disabled'}; free unofficial ShazamIO; "
           f"{settings.music_concurrency} slots; {settings.music_requests_per_minute}/minute/user; no API key")
+    verification = "two Shazam identity checks" if settings.music_full_verify_identity else "metadata matching; no repeated Shazam checks"
     print(f"Full music: {'enabled' if settings.music_full_enabled else 'disabled'}; public YouTube; "
           f"{settings.music_full_concurrency} slots; {settings.music_full_max_duration_seconds}s / "
-          f"{settings.music_full_max_size_mb} MiB; two Shazam identity checks")
+          f"{settings.music_full_max_size_mb} MiB; {verification}")
     print(f"Owner error notifications: {'enabled' if settings.error_notification_recipient is not None else 'disabled'}")
     story_auth = "admin-only" if settings.instagram_story_cookies_enabled else "disabled"
     print(f"Public story provider: {settings.anonymous_story_provider}; Instagram story cookie session: {story_auth}; Reel/post: anonymous")

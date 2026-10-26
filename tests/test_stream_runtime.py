@@ -6,6 +6,14 @@ from unittest.mock import Mock
 import pytest
 
 from app.check_runtime import check_runtime
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_runtime_reports_the_selected_full_audio_mode(capsys, strict):
+    check_runtime(Settings(_env_file=None, MUSIC_FULL_VERIFY_IDENTITY=strict))
+    line = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("Full music:"))
+    assert ("two Shazam identity checks" in line) is strict
+    assert ("no repeated Shazam checks" in line) is not strict
 from app.config import Settings
 
 
