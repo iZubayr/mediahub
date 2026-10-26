@@ -27,7 +27,7 @@ from .audio_timing import audio_slot, audio_stage
 from .audio_cover import audio_thumbnail, bot_audio_cover
 from .audio_resources import AudioSlots, audio_memory_available, audio_memory_pressure, audio_reserve_mb, guard_audio_process
 from .errors import AudioProcessingBusy, InvalidInstagramUrl, MediaHubError
-from .music_candidates import rank_candidates, search_query
+from .music_candidates import metadata_matches, rank_candidates, search_query
 from .validation import validate_instagram_url
 
 
@@ -169,7 +169,9 @@ class FullMusicService:
         self.concurrency = settings.music_full_concurrency
         self.queue_size = getattr(settings, "music_queue_size", 0)
         self._preparation_slots = AudioSlots(self.concurrency)
-        self._persistent = AudioResultCache(pool, "full:verified-m4a:v1")
+        self.verify_identity = getattr(settings, "music_full_verify_identity", False)
+        self._persistent = AudioResultCache(pool, "full:verified-m4a:v1" if self.verify_identity else "full:matched-m4a:v1")
+        self._verified_cache = None if self.verify_identity else AudioResultCache(pool, "full:verified-m4a:v1")
 
     @staticmethod
     def _scope(bot, match):
@@ -183,6 +185,8 @@ class FullMusicService:
             self._files.move_to_end(scope)
             return record
         saved = await self._persistent.load(scope, self.settings.music_full_cache_ttl_seconds)
+        if saved is None and self._verified_cache is not None:
+            saved = await self._verified_cache.load(scope, self.settings.music_full_cache_ttl_seconds)
         if saved is None:
             return None
         value, ttl = saved
@@ -297,6 +301,8 @@ class FullMusicService:
         if self._files.get(scope) is record:
             self._files.pop(scope, None)
         await self._persistent.invalidate(scope, file_id=record.file_id)
+        if self._verified_cache is not None:
+            await self._verified_cache.invalidate(scope, file_id=record.file_id)
 
     def _send_options(self, match, chat_id, reply_to_message_id, duration, video_id, username=None, *, source_url=None):
         label = f"{match.title[:240]} - {match.artist[:200]}"
@@ -340,7 +346,7 @@ class FullMusicService:
         cover_task = None
         try:
             async with asyncio.timeout(self.settings.music_full_timeout_seconds):
-                check = getattr(self.recognizer, "ensure_available", None)
+                check = getattr(self.recognizer, "ensure_available", None) if self.verify_identity else None
                 if callable(check):
                     check()
                 cover_task = asyncio.create_task(bot_audio_cover(bot))
@@ -458,7 +464,8 @@ class FullMusicService:
         return [_Candidate(entry["id"], entry["title"], entry["duration"]) for entry in entries]
 
     async def _prepare_source(self, match, directory, expected_duration):
-        metadata = json.dumps({"title": match.title, "artist": match.artist, "duration": expected_duration},
+        metadata = json.dumps({"title": match.title, "artist": match.artist, "duration": expected_duration,
+                              "require_identity": not self.verify_identity},
                               ensure_ascii=True, allow_nan=False)
         response = await self._source_command("prepare", metadata, directory / "source-0.media",
             self.settings.music_full_max_size_mb * 1024 * 1024, self.settings.music_full_max_duration_seconds)
@@ -474,6 +481,8 @@ class FullMusicService:
                     or not MIN_FULL_DURATION <= row["duration"] <= self.settings.music_full_max_duration_seconds
                     or (expected_duration is not None and not _full_duration_matches(row["duration"], expected_duration))):
                 raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
+            if not self.verify_identity and not metadata_matches(row, match.title, match.artist):
+                raise FullMusicError("Manbadagi qo‘shiq nomi yoki ijrochisi mos kelmadi.")
             seen.add(row["id"])
             candidates.append(_Candidate(row["id"], row["title"][:500], float(row["duration"])))
         for stage in ("search", "download"):
@@ -492,7 +501,7 @@ class FullMusicService:
                 candidate = candidates[index]
                 source = prefetched if index == first else directory / f"source-{index}.media"
                 target = directory / f"music-{index}.m4a"
-                samples = [directory / f"check-{index}-{slot}.wav" for slot in range(2)]
+                samples = [directory / f"check-{index}-{slot}.wav" for slot in range(2)] if self.verify_identity else None
                 accepted = False
                 try:
                     response = prepared if index == first else await self._source_command("download", candidate.video_id, source,
@@ -511,8 +520,10 @@ class FullMusicService:
                         decoded_duration = await self._convert_audio(source, target, float(duration), samples=samples, **metadata)
                     if expected_duration is not None and not _full_duration_matches(decoded_duration, expected_duration):
                         continue
-                    with audio_stage("full", "fingerprints"):
-                        verified = await self._verify_identity(target, match, decoded_duration, directory, index, samples=samples)
+                    verified = True
+                    if self.verify_identity:
+                        with audio_stage("full", "fingerprints"):
+                            verified = await self._verify_identity(target, match, decoded_duration, directory, index, samples=samples)
                     if verified:
                         accepted = True
                         return target, decoded_duration, candidate.video_id
@@ -522,14 +533,15 @@ class FullMusicService:
                     continue
                 finally:
                     source.unlink(missing_ok=True)
-                    for sample in samples:
+                    for sample in samples or ():
                         sample.unlink(missing_ok=True)
                     if not accepted:
                         target.unlink(missing_ok=True)
         finally:
             prefetched.unlink(missing_ok=True)
             Path(f"{prefetched}.part").unlink(missing_ok=True)
-        raise FullMusicError("Aynan shu qo‘shiqning tekshirilgan to‘liq audiosi topilmadi.")
+        raise FullMusicError("Aynan shu qo‘shiqning tekshirilgan to‘liq audiosi topilmadi." if self.verify_identity
+            else "Nomi va ijrochisi mos to‘liq audio topilmadi.")
 
     async def _convert_audio(self, source, target, declared_duration, *, title=None, performer=None, samples=None):
         max_bytes = self.settings.music_full_max_size_mb * 1024 * 1024
@@ -586,6 +598,11 @@ class FullMusicService:
             timings = re.findall(r"(?m)^out_time_us=([0-9]+)\r?$", progress)
             if samples is None:
                 decoded_duration = int(timings[-1]) / 1_000_000 if timings else 0
+                # The null output reports AAC frame padding beyond the MP4
+                # endpoint. Normalize only a sub-100ms difference, including
+                # an otherwise complete file at the exact duration ceiling.
+                if abs(decoded_duration - duration) <= .1:
+                    decoded_duration = duration
             else:
                 # FFmpeg's multi-output progress can end at a short WAV's
                 # timestamp. Count the complete verifier's PCM samples instead.

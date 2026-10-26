@@ -45,7 +45,7 @@ async def test_provider_cooldown_rejects_before_youtube_work_but_cached_audio_st
 
 
 def settings(tmp_path, **updates):
-    values = dict(music_full_enabled=True, music_full_concurrency=1, music_full_timeout_seconds=180,
+    values = dict(music_full_enabled=True, music_full_verify_identity=True, music_full_concurrency=1, music_full_timeout_seconds=180,
         music_full_max_duration_seconds=600, music_full_max_size_mb=24, music_full_cache_ttl_seconds=86400,
         music_max_cache_entries=4, upload_timeout_seconds=180, temp_dir=str(tmp_path),
         ffmpeg_binary="bundled")

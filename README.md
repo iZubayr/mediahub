@@ -47,20 +47,19 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   oladi. Qo‘shiq aniqlangach, mavjud holat xabarida uning nomi va ijrochisi
   darhol ko‘rinadi; audio avtomatik tayyorlanadi. Holatni yangilash yuborishni
   ushlab turmaydi va kechikib yakuniy xabarni almashtirmaydi.
-  Ko‘pi bilan uch nomzod tekshiriladi; yuklangan
-  audioning ikki joyi bitta kichik workerda parallel Shazam so‘rovlari bilan
-  solishtiriladi. Yengil qidirish natijalari nom, ijrochi, kanal va mavjud
+  Standart tezkor rejimda to‘liq audio Shazam’da qayta tanilmaydi.
+  Yengil qidirish natijalari nom, ijrochi, kanal va mavjud
   davomiylikka qarab saralanadi. Qidirish va birinchi mos faylni olish bitta
   izolatsiyalangan YouTube workerida bajariladi; keyin ko‘pi bilan uchta fayl
   yuklanadi. Worker FFmpeg va tanish boshlanishidan oldin tugaydi, shuning
-  uchun uning xotirasi shu ishlar bilan bir vaqtda saqlanmaydi. Dastlabki recording
-  ID mos kelmasa, boshqa cover/remix yoki noma’lum yozuv yuborilmaydi.
+  uchun uning xotirasi shu ishlar bilan bir vaqtda saqlanmaydi.
+  Nomning kamida 75 foiz so‘zi va ijrochining kamida 50 foiz so‘zi mos bo‘lishi
+  kerak; so‘ralmagan cover/remix/live belgilari rad etiladi. Bu aynan bir
+  studiya nashri ekanini kafolatlamaydi.
   Apple Music ID yoki alohida katalog so‘rovi talab qilinmaydi. Butun fayl
   dekodlanib tekshiriladi; tayyor M4A/AAC audiosi qayta kodlanmaydi.
-  Butun faylning bitta dekodlashidan `asplit` orqali ikkita PCM namuna olinadi;
-  alohida ikkita FFmpeg o‘qishi kerak emas. To‘liq davomiylik `framecrc`dagi
-  dekodlangan namunalar bo‘yicha hisoblanadi, qisqa WAV’ning progress vaqtiga
-  tayanilmaydi. Oxirgi AAC freymidagi juda kichik padding alohida hisobga olinadi.
+  Tezkor rejim WAV namuna yoki qo‘shimcha tanish worker’i yaratmaydi.
+  Oxirgi AAC freymidagi juda kichik padding alohida hisobga olinadi.
   Ichki nom va bot username’i tez qayta qadoqlash orqali yoziladi.
   Telegram audio nomi `Qo‘shiq - Ijrochi`; metadata ijrochisi bot username’i.
   Caption shu nom, qo‘shiqni topishda ishlatilgan Instagram postining havolasi
@@ -73,17 +72,16 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   Telegram’ga yuklash paytida umumiy og‘ir audio sloti bo‘shaydi.
   Haqiqiy hajm va YouTube bildirgan davomiylikka
   mosligi tekshiriladi. Tanish natijasida davomiylik mavjud bo‘lsa, u ham
-  tekshiriladi. Qo‘shiq nashrining aniq davomiyligi noma’lum bo‘lsa,
-  ikki fingerprint shu yozuv ekanini tekshiradi; nashr farqi qolishi mumkin.
-  Ikki tekshiruv bir HTTP client orqali navbat bilan yuboriladi. Tashqi xizmat
-  429 qaytarsa, ko‘pi bilan bitta qisqa qayta urinish bor; davomli cheklovda
-  `Retry-After` bo‘yicha tanaffus yangi YouTube yuklashlarini to‘xtatadi.
-  Tayyor audio keshi bu paytda ham ishlaydi. Bu cheklov foydalanuvchining
-  botdagi daqiqalik limitidan alohida.
+  tekshiriladi. `MUSIC_FULL_VERIFY_IDENTITY=true` bilan ixtiyoriy qat’iy
+  tekshiruv yoqiladi: ikkita namuna bitta HTTP client’da navbat bilan Shazam’ga
+  yuboriladi. Standart qiymat `false`; tanilgan qo‘shiq audiosini tayyorlash
+  Shazam cheklovi sababli to‘xtamaydi. Dastlabki qo‘shiq tanishning o‘zi tashqi
+  xizmatga bog‘liq. Qat’iy va tezkor audio keshlari alohida; tezkor rejim eski
+  qat’iy tekshirilgan fayllarni ham qayta ishlatadi.
   Standart chegaralar: 60–600 soniya, manba uchun 24 MiB, bitta tayyorlash,
   180 soniyalik umumiy muddat. Noto‘g‘ri, qisqa, yopiq yoki tekshirilmagan
-  natija uchun tushunarli xabar chiqadi. Tekshiruv qo‘shiqning ikki namunasiga
-  va davomiyligiga asoslanadi; barcha nashr/remikslarni qamrash kafolatlanmaydi.
+  natija uchun tushunarli xabar chiqadi. Barcha nashr/remikslarni qamrash
+  kafolatlanmaydi.
   API kaliti, cookie va pullik proxy ishlatilmaydi. 256 MiB hostingda
   qo‘shimcha JS jarayoni ishga tushirilmaydi. JS talab qiladigan formatlar
   mavjud bo‘lmasa, tushunarli xato qaytariladi. Audio fayllar RAM’da
@@ -93,8 +91,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   ShazamIO SDK yuklanmaydi. YouTube workerida `-I -S` orqali faqat o‘rnatilgan
   yt-dlp paketi va faqat YouTube extractor’lari yuklanadi; keraksiz
   requests/curl kutubxonalari takrorlanmaydi.
-  Ikki identity namunasi bitta HTTP client/pool’dan parallel foydalanadi;
-  ular alohida tekshiriladi, har bir javob hajmi va muddati chegaralangan.
+  Ixtiyoriy qat’iy rejimdagi ikki namuna bitta HTTP client/pool’dan foydalanadi;
+  har bir javob hajmi va muddati chegaralangan.
   Oddiy post, audio retry va story uchun ham faqat kerakli Instagram
   extractor’i ro‘yxatga olinadi; boshqa saytlar bot xotirasiga yuklanmaydi.
   Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa, yangi og‘ir ish boshlanmaydi.

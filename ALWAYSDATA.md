@@ -58,11 +58,13 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   3.28 ga qaraganda taxminan 54 MiB ko‘proq PSS ishlatgan. Cgroup yashirilganda
   admission butun jarayon daraxtining RSS’ini va 16 MiB xavfsizlik zaxirasini
   hisoblaydi. Ishlayotgan source/fingerprint va FFmpeg worker’lari umumiy
-  xotira kuzatuvida cheklanadi. Ikki fingerprint bitta HTTP client’ni
-  bo‘lishadi va navbat bilan yuboriladi; ikki mustaqil recording-ID tekshiruvi
-  saqlanadi. Shazam 429 qaytarsa, ko‘pi bilan bitta qisqa qayta urinish bor.
+  xotira kuzatuvida cheklanadi. Standart `MUSIC_FULL_VERIFY_IDENTITY=false`
+  tezkor rejimi tanilgan qo‘shiq uchun qayta Shazam tekshiruvi qilmaydi.
+  `true` qilinsa, ikki fingerprint bitta HTTP client’da navbat bilan yuboriladi.
+  Shazam 429 qaytarsa, ko‘pi bilan bitta qisqa qayta urinish bor.
   U ham rad etilsa, xizmat 30 soniyadan bir soatgacha `Retry-After` kutadi;
-  shu vaqtda yangi YouTube yuklashi boshlanmaydi, tasdiqlangan kesh ishlaydi.
+  qat’iy rejimda shu vaqtda yangi YouTube yuklashi boshlanmaydi. Tezkor rejim
+  va tasdiqlangan kesh bu cheklovga bog‘lanmaydi.
   Telegram’ga yuklash
   bu slotni band qilmaydi. Qisqa audioning
   fingerprint’i Shazam’ga yuboriladi; vaqtinchalik fayllar o‘chiriladi.
@@ -78,10 +80,11 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
 - `MUSIC_FULL_ENABLED=true`: `Find music` aniqlangan qo‘shiq M4A’sini darhol
   yuboradi; qo‘shimcha natija kartasi yoki Shazam tugmasi yo‘q. Apple katalogi
   talab qilinmaydi. `Video audiosi` bot avatari va avtomatik `@username` oladi.
-  Public YouTube, ikkita Shazam recording ID tekshiruvi, 60–600 soniya /
+  Public YouTube, nom/ijrochi va mavjud davomiylik mosligi, 60–600 soniya /
   24 MiB limit, bitta parallel tayyorlash. M4A/AAC qayta kodlanmaydi;
-  ichki username yozilgach, butun audio bitta o‘qishda dekodlanadi va ikkita
-  namunasi olinadi, keyin ikkala fingerprint tekshiriladi. YouTube qidirish
+  ichki username yozilgach, butun audio bitta o‘qishda dekodlanadi.
+  Qo‘shimcha tanish so‘rovi va WAV namuna faqat ixtiyoriy qat’iy rejimda bor.
+  Tezkor rejim aynan bitta studiya nashrini kafolatlamaydi. YouTube qidirish
   va birinchi yuklash ham bitta qisqa workerda bajariladi. Qo‘shimcha JS runtime o‘chiq;
   256 MiB tarifda katta JS jarayoni ishga tushmaydi. Cookie, pullik API va
   proxy kerak emas. Hudud/IP cheklovida xavfsiz xato qaytariladi.

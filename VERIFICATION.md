@@ -970,3 +970,26 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   undan keyin qo‘shilgan provider cooldown tiklanishi testi ham o‘tdi.
   `compileall`, `pip check`, `git diff --check` o‘tdi. Native to‘liq test va
   API deployning aniq revision natijasi artifacts hisobotida saqlanadi.
+
+## Tanlangan tezkor qo‘shiq audiosi (2026-10-26)
+
+- Yangi haqiqiy log: YouTube 1.99 s, fayl tekshiruvi 0.95 s, ikki fingerprint
+  2.59 s; birinchi nomzod rad etilgach yana yuklash/tekshirish bo‘lgan va
+  keyingi fingerprint 429 qaytargan. Server to‘xtamagan. Qo‘shiq oldindan
+  tanilgan bo‘lsa ham qayta tanish tezlik va muvaffaqiyatni cheklagan.
+- Foydalanuvchi tezkor usulni tanladi: nom, ijrochi va ma’lum davomiyligi
+  mos audio; qo‘shimcha Shazam tekshiruvisiz. Standart sozlama endi
+  `MUSIC_FULL_VERIFY_IDENTITY=false`. Ixtiyoriy `true` eski qat’iy usulni saqlaydi.
+- Metadata mezonlari workerda yuklashdan oldin va ota jarayonda tekshiriladi.
+  Butun fayl dekodlanishi, hajm/davomiylik, process/memory/cancellation
+  nazorati saqlangan. Tezkor rejim WAV va tanish workerini yaratmaydi.
+- Qat’iy/tezkor fayl keshi alohida; oldingi qat’iy fayl tezkor rejimda ham
+  ishlatiladi, teskari yo‘l yo‘q. Eskirgan Telegram file_id ikkala nusxadan
+  faqat shu ID sharti bilan chiqariladi. Studiyadagi aynan bir nashr kafolati yo‘q.
+- Yangi 12 ta sinov: band providerga qaramasdan yuborish, metadata mezonlari,
+  workerning oldindan rad etishi, keshlar, 60/600 s haqiqiy AAC dekodlash.
+  600 s chegarada AAC padding xatosi avval qaytarilib, tuzatildi.
+- Mahalliy to‘liq suite: **1202 passed, 41 skipped, 15 warnings**, 93.79 s.
+  `compileall`, `pip check`, `git diff --check` o‘tdi. Aynan oxirgi Find music
+  so‘rovi uchun native vaqt/xotira va API deploy kvitansiyasi
+  `artifacts/recognition-root-cause-20261026`da saqlanadi.

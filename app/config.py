@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     music_cache_ttl_seconds: int = Field(default=86400, ge=0, le=604800, alias="MUSIC_CACHE_TTL_SECONDS")
     music_max_cache_entries: int = Field(default=128, ge=1, le=512, alias="MUSIC_MAX_CACHE_ENTRIES")
     music_full_enabled: bool = Field(default=True, alias="MUSIC_FULL_ENABLED")
+    music_full_verify_identity: bool = Field(default=False, alias="MUSIC_FULL_VERIFY_IDENTITY")
     music_full_concurrency: int = Field(default=1, ge=1, le=4, alias="MUSIC_FULL_CONCURRENCY")
     music_full_timeout_seconds: int = Field(default=180, ge=30, le=300, alias="MUSIC_FULL_TIMEOUT_SECONDS")
     music_full_max_duration_seconds: int = Field(default=600, ge=60, le=1200, alias="MUSIC_FULL_MAX_DURATION_SECONDS")

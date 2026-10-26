@@ -183,6 +183,9 @@ def prepare(metadata, output_path, max_bytes, max_duration):
             or not 0 < len(value[key].strip()) <= 300 for key in ("title", "artist"))):
         raise ValueError("Invalid recording identity")
     expected = value.get("duration")
+    require_identity = value.get("require_identity", False)
+    if type(require_identity) is not bool:
+        raise ValueError("Invalid metadata verification mode")
     output, max_bytes, max_duration = _destination(output_path, max_bytes, max_duration)
     if expected is not None and (not _number(expected) or not MIN_DURATION <= expected <= max_duration):
         raise ValueError("Invalid recording duration")
@@ -196,7 +199,8 @@ def prepare(metadata, output_path, max_bytes, max_duration):
         started = monotonic()
         entries = _search(downloader, query)["entries"]
         search_ms = round((monotonic() - started) * 1000)
-        candidates = policy.rank_candidates(entries, value["title"], value["artist"], expected, max_duration)
+        candidates = policy.rank_candidates(entries, value["title"], value["artist"], expected, max_duration,
+            require_identity=require_identity)
         downloader.params["extract_flat"] = False
         for index, candidate in enumerate(candidates):
             completed = False

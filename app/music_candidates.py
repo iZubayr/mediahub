@@ -25,7 +25,19 @@ def search_query(title, artist, expected_duration):
     return re.sub(r"[\x00-\x1f\x7f]+", " ", f"{artist} - {title} {variant}")[:700]
 
 
-def rank_candidates(entries, title, artist, expected_duration, max_duration):
+def metadata_matches(entry, title, artist):
+    label, channel = entry.get("title"), entry.get("channel") or ""
+    if not isinstance(label, str) or not isinstance(channel, str):
+        return False
+    expected, performer = words(title), words(artist)
+    actual = words(label)
+    return bool(expected and performer
+        and len(actual & expected) / len(expected) >= .75
+        and len((actual | words(channel)) & performer) / len(performer) >= .5
+        and not (actual & VARIANTS) - expected)
+
+
+def rank_candidates(entries, title, artist, expected_duration, max_duration, *, require_identity=False):
     if not isinstance(entries, list):
         raise ValueError("Invalid source entries")
     expected_words, artist_words = words(title), words(artist)
@@ -43,6 +55,8 @@ def rank_candidates(entries, title, artist, expected_duration, max_duration):
         title_words = words(label)
         if (title_words & VARIANTS) - expected_words:
             continue
+        if require_identity and not metadata_matches(entry, title, artist):
+            continue
         seen.add(video_id)
         channel_words = words(str(entry.get("channel") or ""))
         score = (4 * len(title_words & expected_words) / max(1, len(expected_words))
@@ -50,6 +64,9 @@ def rank_candidates(entries, title, artist, expected_duration, max_duration):
                  + bool(channel_words & {"official", "topic"}))
         if expected_duration is not None:
             score -= abs(duration - expected_duration) / max(1, expected_duration)
-        result.append((score, {"id": video_id, "title": label[:500], "duration": float(duration)}))
+        candidate = {"id": video_id, "title": label[:500], "duration": float(duration)}
+        if require_identity:
+            candidate["channel"] = str(entry.get("channel") or "")[:500]
+        result.append((score, candidate))
     result.sort(key=lambda item: item[0], reverse=True)
     return [entry for _, entry in result[:3]]

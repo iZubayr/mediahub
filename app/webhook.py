@@ -170,6 +170,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             "media_pending_local": getattr(getattr(app.state, "scheduler", None), "pending_count", 0),
             "python_rss_mb": current_rss_mb(),
             "audio_memory": audio_memory_snapshot(),
+            "full_music_verification": "fingerprint" if app.state.settings.music_full_verify_identity else "metadata",
             "owner_alerts_enabled": app.state.settings.error_notification_recipient is not None,
             "public_story_provider": app.state.settings.anonymous_story_provider,
             "update_worker_slots": {
