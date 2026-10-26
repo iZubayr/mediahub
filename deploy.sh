@@ -44,7 +44,7 @@ main() {
         if [[ -z "${!setting:-}" ]]; then unset "$setting"; fi
     done
     if [[ ! -d .venv ]]; then python3 -m venv .venv || exit 1; fi
-    if ! .venv/bin/python -m pip install -q --pre -r requirements.txt; then
+    if ! .venv/bin/python -m pip install -q --pre --no-cache-dir --no-compile -r requirements.txt; then
         echo "FATAL: dependency installation failed"; exit 1
     fi
     if ! .venv/bin/python -m app.check_runtime; then

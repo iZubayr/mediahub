@@ -147,6 +147,13 @@ API deploy testlar muvaffaqiyatli tugagach aniq commit SHA bilan bajariladi.
 
 ## 4. Tekshirish va xarajatlar
 
+Server faqat `requirements.txt`dagi runtime paketlarini o‘rnatadi. Mahalliy
+testlar va CI uchun `python -m pip install -r requirements-dev.txt` ishlating;
+`pytest` paketlari serverdagi bot ishlashi uchun kerak emas. Qo‘shiq fingerprint’i
+bevosita `shazamio-core` orqali olinadi; katta `shazamio`, NumPy va pydub
+paketlari talab qilinmaydi. Deploy pip yuklash keshi va oldindan kompilyatsiya
+qilingan bytecode yaratmaydi; ish vaqtida kerakli bytecode qayta yaratilishi mumkin.
+
 ```bash
 .venv/bin/python -m app.check_runtime
 .venv/bin/python -m app.check_webhook
