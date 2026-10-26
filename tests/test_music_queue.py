@@ -11,6 +11,49 @@ from app.audio_resources import AudioSlots
 
 
 @pytest.mark.asyncio
+async def test_post_audio_prepares_while_full_song_holds_the_music_slot(tmp_path, monkeypatch):
+    from app.post_audio import PostAudioService
+    recognition = MusicService(Settings(TEMP_DIR=str(tmp_path)))
+    song = FullMusicService(recognition.settings, recognition)
+    post = PostAudioService(recognition.settings, recognition)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def prepare(match, directory, **kwargs):
+        path = directory / "song.m4a"
+        path.write_bytes(b"audio")
+        entered.set()
+        await release.wait()
+        return path, 194, "UPamQnhEegc"
+
+    async def source(bot, url, index, video, target):
+        target.write_bytes(b"video")
+
+    async def extract(source, directory, settings):
+        assert recognition._work_slots.locked() and post._slots.locked()
+        assert post._memory is song._memory and post._memory.reserved_mb == 88
+        target = directory / "post.m4a"
+        target.write_bytes(b"audio")
+        return target
+
+    song._prepare_audio = prepare
+    post._reader._download_source = source
+    monkeypatch.setattr("app.post_audio.prepare_audio_file", extract)
+    sender = SimpleNamespace(id=999, send_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="done"))))
+    task = asyncio.create_task(song.send(sender, MusicMatch("Fartaqi", "Ahmed Bukhatir", shazam_key="123"), 1, 2))
+    try:
+        await entered.wait()
+        await asyncio.wait_for(post.send(sender, "https://instagram.com/reel/ONE/", 0,
+            SimpleNamespace(duration=30, file_unique_id="one"), 1, 2), 1)
+        assert not task.done()
+    finally:
+        release.set()
+        await task
+        await song.close()
+        await post.close()
+        await recognition.close()
+
+
+@pytest.mark.asyncio
 async def test_recognition_waits_for_shared_slot_instead_of_reporting_busy(tmp_path):
     service = MusicService(Settings(_env_file=None, TEMP_DIR=str(tmp_path)))
     service._recognize_video = AsyncMock(return_value=None)

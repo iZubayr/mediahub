@@ -166,6 +166,8 @@ class FullMusicService:
         self._inflight = {}
         self._closed = False
         self._work_slots = getattr(recognizer, "_work_slots", None) or asyncio.Semaphore(1)
+        from .audio_resources import AudioReservations
+        self._memory = getattr(recognizer, "_memory", None) or AudioReservations()
         self.concurrency = settings.music_full_concurrency
         self.queue_size = getattr(settings, "music_queue_size", 0)
         self._preparation_slots = AudioSlots(self.concurrency)
@@ -359,7 +361,10 @@ class FullMusicService:
                             if not audio_memory_available(audio_reserve_mb(self._work_slots, SOURCE_RESERVE_MB)):
                                 logger.warning("audio_admission_rejected kind=full_music reason=memory")
                                 raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                            audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
+                            with self._memory.claim(SOURCE_RESERVE_MB) as admitted:
+                                if not admitted:
+                                    raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
+                                audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
                     try:
                         cover = await cover_task
                     except Exception:

@@ -10,6 +10,7 @@ def _isolate_audio_resource_admission(monkeypatch):
         monkeypatch.setattr(module + ".audio_memory_available", lambda *args: True)
     monkeypatch.setattr("app.audio_resources.audio_memory_pressure", lambda: False)
     monkeypatch.setattr("app.full_music.audio_memory_pressure", lambda: False)
+    monkeypatch.setattr("app.audio_resources.audio_reservation_available", lambda *args: True)
 
 
 @pytest.fixture(autouse=True)

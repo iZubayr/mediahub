@@ -5,7 +5,7 @@ import re
 import asyncio
 from collections import deque
 import logging
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 
 from .errors import AudioProcessingBusy
 
@@ -70,6 +70,40 @@ def audio_reserve_mb(slots, reserve_mb):
     # have not finished importing yet. Raising concurrency must not bypass
     # the fallback 256 MiB budget through simultaneous process launches.
     return reserve_mb + max(0, getattr(slots, "_active", 1) - 1) * 64
+
+
+class AudioReservations:
+    """Reserve not-yet-started children across independent audio queues."""
+
+    def __init__(self):
+        self.reserved_mb = 0
+
+    @contextmanager
+    def claim(self, reserve_mb):
+        required = self.reserved_mb + reserve_mb
+        allowed = audio_reservation_available(required)
+        if not allowed:
+            _release_unused_memory()
+            allowed = audio_reservation_available(required)
+        if allowed:
+            self.reserved_mb += reserve_mb
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                self.reserved_mb -= reserve_mb
+
+
+def audio_reservation_available(reserved_mb):
+    limit, usage, basis, rss, _ = _memory_budget()
+    if usage is None or rss is None:
+        return True
+    # Hidden cgroups: RSS already includes children that have started. Compare
+    # that actual usage with parent + all reservations, avoiding double-count.
+    # Visible cgroups include unrelated account usage; remain conservative.
+    required = usage + reserved_mb * 1024 * 1024 if basis == "cgroup" else max(
+        usage, rss + reserved_mb * 1024 * 1024)
+    return required <= _safe_limit(limit, basis)
 
 
 def _integer(path):

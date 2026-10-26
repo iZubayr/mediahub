@@ -24,6 +24,11 @@ def base_title(title):
     return re.sub(r"\s*\((?:feat\.?|ft\.?)\s+[^)]*\)", "", title, flags=re.I).strip()
 
 
+def featured_artists(title):
+    return [words(value) for value in re.findall(r"\((?:feat\.?|ft\.?)\s+([^)]*)\)", title, re.I)
+            if words(value)]
+
+
 def search_query(title, artist, expected_duration, *, simple=False):
     if simple:
         return re.sub(r"[\x00-\x1f\x7f]+", " ", f"{artist} - {base_title(title)} audio")[:700]
@@ -37,9 +42,13 @@ def metadata_matches(entry, title, artist):
         return False
     expected, performer = words(base_title(title)), words(artist)
     actual = words(label)
+    credited = featured_artists(title)
+    found_performers = actual | words(channel)
+    artist_matches = (bool(performer) and len(found_performers & performer) / len(performer) >= .5
+        or any(len(found_performers & credit) / len(credit) >= .75 for credit in credited))
     return bool(expected and performer
         and len(actual & expected) / len(expected) >= .75
-        and len((actual | words(channel)) & performer) / len(performer) >= .5
+        and artist_matches
         and not (actual & VARIANTS) - expected)
 
 
@@ -65,8 +74,12 @@ def rank_candidates(entries, title, artist, expected_duration, max_duration, *, 
             continue
         seen.add(video_id)
         channel_words = words(str(entry.get("channel") or ""))
+        artist_score = len((title_words | channel_words) & artist_words) / max(1, len(artist_words))
+        if require_identity:
+            artist_score = max([artist_score, *(len((title_words | channel_words) & credit) / len(credit)
+                                               for credit in featured_artists(title))])
         score = (4 * len(title_words & expected_words) / max(1, len(expected_words))
-                 + 2 * len((title_words | channel_words) & artist_words) / max(1, len(artist_words))
+                 + 2 * artist_score
                  + bool(channel_words & {"official", "topic"}))
         if expected_duration is not None:
             score -= abs(duration - expected_duration) / max(1, expected_duration)

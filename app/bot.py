@@ -132,9 +132,11 @@ def create_dispatcher(
     music_tasks: set[asyncio.Task] = set()
     music_users: set[int] = set()
     full_music_users: set[int] = set()
+    post_audio_users: set[int] = set()
     music_limits: OrderedDict[int, deque[float]] = OrderedDict()
     audio_limits: OrderedDict[int, deque[float]] = OrderedDict()
     music_slots = AudioSlots(settings.music_concurrency)
+    post_slots = AudioSlots(settings.audio_concurrency)
     music_closing = False
     dispatcher["music_service"] = music_service
     dispatcher["music_tasks"] = music_tasks
@@ -245,6 +247,10 @@ def create_dispatcher(
             if type(value) is not int or not definition.min_value <= value <= definition.max_value:
                 values[key] = getattr(settings, key)
         music_slots.set_limit(values["music_concurrency"])
+        post_slots.set_limit(values["audio_concurrency"])
+        post_work_slots = getattr(post_audio_service, "_slots", None)
+        if isinstance(post_work_slots, AudioSlots):
+            post_work_slots.set_limit(values["audio_concurrency"])
         music_service.concurrency = values["music_concurrency"]
         full_music_service.concurrency = values["music_full_concurrency"]
         full_music_service.queue_size = values["music_queue_size"] + values["music_concurrency"]
@@ -269,10 +275,11 @@ def create_dispatcher(
         match = await lookup(bot, video)
         return match is not None and await cached_full(bot, match)
 
-    async def run_music_job(work, bot, message, user_id, cache_ready=None):
+    async def run_music_job(work, bot, message, user_id, cache_ready=None, *, post=False):
         """Bounded FIFO waiting; a user's second click cannot reserve twice."""
         queued = None
         acquired = False
+        slots = post_slots if post else music_slots
         try:
             # Warm only verified metadata/file IDs. Services still enforce
             # their own bounded preparation slots if an ID expires/rejects.
@@ -280,13 +287,13 @@ def create_dispatcher(
                 logger.info("audio_queue_bypassed reason=verified_cache")
                 await work()
                 return
-            if music_slots.locked():
+            if slots.locked():
                 queued = await bot.send_message(chat_id=message.chat.id,
                     text="⏳ Audio so‘rovi navbatga olindi. Navbat kelganda avtomatik bajariladi.",
                     request_timeout=10)
             async with asyncio.timeout(settings.music_timeout_seconds + settings.music_full_timeout_seconds):
                 with audio_stage("callback", "queue_wait"):
-                    await music_slots.acquire()
+                    await slots.acquire()
             acquired = True
             if queued is not None:
                 await delete_audio_progress(bot, queued)
@@ -302,9 +309,12 @@ def create_dispatcher(
             logger.warning("audio_queue_failed error=%s", type(error).__name__)
         finally:
             if acquired:
-                music_slots.release()
-            music_users.discard(user_id)
-            full_music_users.discard(user_id)
+                slots.release()
+            if post:
+                post_audio_users.discard(user_id)
+            else:
+                music_users.discard(user_id)
+                full_music_users.discard(user_id)
             if queued is not None:
                 await delete_audio_progress(bot, queued)
 
@@ -397,8 +407,11 @@ def create_dispatcher(
                     await bot.edit_message_text(chat_id=message.chat.id, message_id=progress.message_id,
                         text="To‘liq audioni yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring.", request_timeout=5)
         finally:
-            music_users.discard(user_id)
-            full_music_users.discard(user_id)
+            if post_source:
+                post_audio_users.discard(user_id)
+            else:
+                music_users.discard(user_id)
+                full_music_users.discard(user_id)
 
     @router.callback_query(F.data.startswith(FULL_MUSIC_CALLBACK_PREFIX))
     async def full_music_handler(callback: CallbackQuery, bot: Bot) -> None:
@@ -477,10 +490,10 @@ def create_dispatcher(
         if music_closing:
             await answer_callback(callback, "Audio yuklash hozir o‘chiq.", show_alert=True)
             return
-        if user_id in music_users:
+        if user_id in post_audio_users:
             await answer_callback(callback, "Audio so‘rovingiz bajarilmoqda yoki navbatda turibdi.", show_alert=True)
             return
-        if len(music_users) >= limits["music_concurrency"] + limits["music_queue_size"]:
+        if len(post_audio_users) >= limits["audio_concurrency"] + limits["music_queue_size"]:
             await answer_callback(callback, "Audio navbati to‘lgan. Birozdan keyin qayta urinib ko‘ring.", show_alert=True)
             return
         now = monotonic()
@@ -494,21 +507,18 @@ def create_dispatcher(
         audio_limits.move_to_end(user_id)
         while len(audio_limits) > 4096:
             audio_limits.popitem(last=False)
-        music_users.add(user_id)
-        full_music_users.add(user_id)
+        post_audio_users.add(user_id)
         try:
             await answer_callback(callback)
         except BaseException:
-            music_users.discard(user_id)
-            full_music_users.discard(user_id)
+            post_audio_users.discard(user_id)
             raise
         if music_closing:
-            music_users.discard(user_id)
-            full_music_users.discard(user_id)
+            post_audio_users.discard(user_id)
             return
         task = asyncio.create_task(run_music_job(
             lambda: send_full_music(bot, message, None, user_id, source), bot, message, user_id,
-            lambda: cached_post(bot, message.video)))
+            lambda: cached_post(bot, message.video), post=True))
         music_tasks.add(task)
         task.add_done_callback(music_tasks.discard)
 

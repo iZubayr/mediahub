@@ -139,6 +139,8 @@ class MusicService:
         self._provider_retry_at = 0.0
         transport = transport_for(downloader)
         self._work_slots = transport.audio_slots if transport is not None else AudioSlots(getattr(settings, "audio_concurrency", 1))
+        from .audio_resources import AudioReservations
+        self._memory = AudioReservations()
         self.concurrency = settings.music_concurrency
         self._persistent = AudioResultCache(pool, "recognition:v1")
 
@@ -221,7 +223,10 @@ class MusicService:
                     if not audio_memory_available(audio_reserve_mb(self._work_slots, 40)):
                         logger.warning("audio_admission_rejected kind=recognition reason=memory")
                         raise MusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                    match = await self._recognize_video(bot, source_url, item_index, video)
+                    with self._memory.claim(40) as admitted:
+                        if not admitted:
+                            raise MusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
+                        match = await self._recognize_video(bot, source_url, item_index, video)
             ttl = self.settings.music_cache_ttl_seconds
             if match is None:
                 ttl = min(ttl, NO_MATCH_CACHE_SECONDS)

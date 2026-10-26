@@ -104,6 +104,47 @@ async def finish_tasks(dispatcher):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("post_first", [False, True])
+async def test_same_user_post_audio_and_song_run_together_without_releasing_each_others_lock(dispatch, post_first):
+    dispatcher, bot, recognition, full, _ = dispatch
+    post = dispatcher["post_audio_service"]
+    song_started, post_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def song_work(*args, **kwargs):
+        song_started.set()
+        await release.wait()
+
+    async def post_work(*args, **kwargs):
+        post_started.set()
+        await release.wait()
+
+    full.send.side_effect, post.send.side_effect = song_work, post_work
+    original = source_video()
+    button = next(b for row in original.reply_markup.inline_keyboard for b in row
+                  if b.callback_data.startswith("audio:post:"))
+
+    async def start_post(update_id):
+        await feed_full(dispatcher, bot, data=button.callback_data, message=original, update_id=update_id)
+
+    try:
+        if post_first:
+            await start_post(701)
+            await asyncio.wait_for(post_started.wait(), 1)
+            await feed_find(dispatcher, bot, update_id=702)
+        else:
+            await feed_find(dispatcher, bot, update_id=701)
+            await asyncio.wait_for(song_started.wait(), 1)
+            await start_post(702)
+        await asyncio.wait_for(asyncio.gather(song_started.wait(), post_started.wait()), 1)
+        await feed_find(dispatcher, bot, update_id=703)
+        await start_post(704)
+        assert full.send.await_count == post.send.await_count == 1
+    finally:
+        release.set()
+        await finish_tasks(dispatcher)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("feed", [feed_find, feed_full])
 async def test_expired_callback_ack_does_not_discard_valid_audio_request(dispatch, feed):
     dispatcher, bot, recognition, full, _ = dispatch

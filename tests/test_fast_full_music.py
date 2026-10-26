@@ -94,6 +94,20 @@ def test_featured_artist_spelling_does_not_hide_the_main_song_title():
     assert rank_candidates(entries, "Work (feat. Drake)", "Rihanna", None, 600, require_identity=True)
 
 
+@pytest.mark.parametrize("label,channel,accepted", [
+    ("Ahmed Bukhatir - Fartaqi", "Ahmed Bukhatir", True),
+    ("Fartaqi", "Ahmed Bukhatir - Topic", True),
+    ("Fartaqi", "Unrelated Performer", False),
+    ("Fartaqi", "Ahmed Someone Else", False),
+    ("Ahmed Bukhatir - Another Song", "Ahmed Bukhatir", False),
+    ("Ahmed Bukhatir - Fartaqi (cover)", "Ahmed Bukhatir", False),
+])
+def test_featured_performer_is_a_valid_recording_credit(label, channel, accepted):
+    rows = [{"id": "UPamQnhEegc", "title": label, "channel": channel, "duration": 194}]
+    assert bool(rank_candidates(rows, "Fartaqi (feat. Ahmed Bukhatir)", "Is This Abdul", None, 600,
+                                require_identity=True)) is accepted
+
+
 @pytest.mark.asyncio
 async def test_missing_catalog_track_is_not_reported_as_a_busy_provider(tmp_path, monkeypatch):
     monkeypatch.setattr("app.full_music._run_process", AsyncMock(return_value=(2,

@@ -284,7 +284,7 @@ async def test_music_and_audio_actions_have_separate_attempt_histories(make_disp
 
 
 @pytest.mark.asyncio
-async def test_mixed_audio_actions_follow_parallel_limit_after_settings_read(make_dispatch):
+async def test_post_audio_has_its_own_parallel_limit_after_settings_read(make_dispatch):
     instance = make_dispatch(override=3, concurrency=2)
     instance.pool.release_reads = asyncio.Event()
     release = asyncio.Event()
@@ -300,7 +300,8 @@ async def test_mixed_audio_actions_follow_parallel_limit_after_settings_read(mak
         instance.pool.release_reads.set()
         await asyncio.wait_for(asyncio.gather(*callbacks), timeout=1)
         await asyncio.sleep(0)
-        assert sum(method.await_count for method in (instance.service.recognize, instance.full.send, instance.post.send)) == 2
+        assert instance.service.recognize.await_count + instance.full.send.await_count == 2
+        assert instance.post.send.await_count == 1
         assert len(instance.dispatcher["music_tasks"]) == 3
     finally:
         instance.pool.release_reads.set()

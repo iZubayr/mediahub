@@ -23,7 +23,7 @@ def video():
 
 
 @pytest.mark.asyncio
-async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeypatch):
+async def test_post_audio_upload_cache_cleanup_and_independent_slot(tmp_path, monkeypatch):
     slots = asyncio.Semaphore(1)
     service = PostAudioService(Settings(TEMP_DIR=str(tmp_path)), SimpleNamespace(_work_slots=slots, downloader=None))
 
@@ -31,7 +31,7 @@ async def test_post_audio_upload_cache_cleanup_and_shared_slot(tmp_path, monkeyp
         target.write_bytes(b"source")
 
     async def extract(source, directory, settings):
-        assert slots.locked()
+        assert service._slots.locked() and not slots.locked()
         target = directory / "audio.mp3"
         target.write_bytes(b"prepared MP3")
         return target
