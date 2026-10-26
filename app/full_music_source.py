@@ -13,12 +13,15 @@ import math
 from pathlib import Path
 import re
 import sys
+from contextlib import contextmanager
 from time import monotonic
 
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MIN_DURATION = 60
 MAX_OUTPUT = 32768
+_reuse_clients = False
+_shared_client = None
 
 
 def _load_isolated_package(directory):
@@ -67,17 +70,41 @@ def _options():
     }
 
 
-def search(query):
+@contextmanager
+def _client(options):
+    """Reuse only anonymous network/extractor state, never song results."""
     from yt_dlp import YoutubeDL
+    from yt_dlp.extractor.youtube import YoutubeIE, YoutubeSearchIE
+
+    global _shared_client
+    if not _reuse_clients:
+        with YoutubeDL(options, auto_init=False) as downloader:
+            yield downloader
+        return
+    if _shared_client is None:
+        _shared_client = YoutubeDL({**options, "format": "bestaudio[ext=m4a][acodec^=mp4a]"}, auto_init=False)
+        _shared_client.add_info_extractor(YoutubeIE())
+        _shared_client.add_info_extractor(YoutubeSearchIE())
+    # Per-request paths, limits and closures must not survive into the next
+    # command. Keep only the bounded client's connections and extractor code.
+    _shared_client.params.update({"skip_download": False, "extract_flat": False,
+                                  "match_filter": None, **options})
+    _shared_client.params["outtmpl"] = {"default": options.get("outtmpl", "%(id)s.%(ext)s")}
+    _shared_client._progress_hooks = list(options.get("progress_hooks", []))
+    yield _shared_client
+
+
+def search(query):
     from yt_dlp.extractor.youtube import YoutubeIE, YoutubeSearchIE
 
     if not isinstance(query, str) or not query.strip() or len(query) > 800:
         raise ValueError("Invalid query")
     options = {**_options(), "extract_flat": "in_playlist", "playlistend": 12,
                "skip_download": True}
-    with YoutubeDL(options, auto_init=False) as downloader:
-        downloader.add_info_extractor(YoutubeIE())
-        downloader.add_info_extractor(YoutubeSearchIE())
+    with _client(options) as downloader:
+        if not _reuse_clients:
+            downloader.add_info_extractor(YoutubeIE())
+            downloader.add_info_extractor(YoutubeSearchIE())
         return _search(downloader, query)
 
 
@@ -153,14 +180,14 @@ def _download(downloader, video_id, output, max_bytes, check):
 
 
 def download(video_id, output_path, max_bytes, max_duration):
-    from yt_dlp import YoutubeDL
     from yt_dlp.extractor.youtube import YoutubeIE
     if not VIDEO_ID.fullmatch(video_id):
         raise ValueError("Invalid video ID")
     output, max_bytes, max_duration = _destination(output_path, max_bytes, max_duration)
     options = _download_options(output, max_bytes, max_duration)
-    with YoutubeDL(options, auto_init=False) as downloader:
-        downloader.add_info_extractor(YoutubeIE())
+    with _client(options) as downloader:
+        if not _reuse_clients:
+            downloader.add_info_extractor(YoutubeIE())
         return _download(downloader, video_id, output, max_bytes, options["match_filter"])
 
 
@@ -174,7 +201,6 @@ def _candidate_policy():
 
 
 def prepare(metadata, output_path, max_bytes, max_duration):
-    from yt_dlp import YoutubeDL
     from yt_dlp.extractor.youtube import YoutubeIE, YoutubeSearchIE
     if not isinstance(metadata, str) or len(metadata) > 4096:
         raise ValueError("Invalid recording metadata")
@@ -193,9 +219,10 @@ def prepare(metadata, output_path, max_bytes, max_duration):
     query = policy.search_query(value["title"], value["artist"], expected, simple=require_identity)
     options = {**_download_options(output, max_bytes, max_duration, expected),
                "extract_flat": "in_playlist", "playlistend": 12}
-    with YoutubeDL(options, auto_init=False) as downloader:
-        downloader.add_info_extractor(YoutubeIE())
-        downloader.add_info_extractor(YoutubeSearchIE())
+    with _client(options) as downloader:
+        if not _reuse_clients:
+            downloader.add_info_extractor(YoutubeIE())
+            downloader.add_info_extractor(YoutubeSearchIE())
         started = monotonic()
         entries = _search(downloader, query)["entries"]
         search_ms = round((monotonic() - started) * 1000)
@@ -224,12 +251,8 @@ def prepare(metadata, output_path, max_bytes, max_duration):
     raise ValueError("No usable full-song source")
 
 
-def main():
+def _command(arguments):
     try:
-        arguments = sys.argv[1:]
-        if arguments[:1] == ["--package"] and len(arguments) >= 3:
-            _load_isolated_package(arguments[1])
-            arguments = arguments[2:]
         command, *args = arguments
         if command == "search" and len(args) == 1:
             result = search(args[0])
@@ -242,7 +265,7 @@ def main():
         payload = json.dumps(result, ensure_ascii=True, allow_nan=False)
         if len(payload) > MAX_OUTPUT:
             raise ValueError("Response exceeds the limit")
-        print(payload)
+        print(payload, flush=True)
         return 0
     except Exception as error:
         message = str(error).casefold()
@@ -255,8 +278,35 @@ def main():
         status = re.search(r"http (?:error )?(\d{3})", message)
         # Return a fixed category, never extractor messages or stream URLs.
         print(json.dumps({"error":"source_unavailable", "kind":type(error).__name__,
-                          "reason":reason, "status":int(status[1]) if status else None}))
+                          "reason":reason, "status":int(status[1]) if status else None}), flush=True)
         return 2
+
+
+def main():
+    global _reuse_clients
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["--package"] and len(arguments) >= 3:
+        _load_isolated_package(arguments[1])
+        arguments = arguments[2:]
+    if arguments != ["serve"]:
+        return _command(arguments)
+    _reuse_clients = True
+    try:
+        for _ in range(8):
+            line = sys.stdin.buffer.readline(8193)
+            if not line:
+                break
+            try:
+                args = json.loads(line)
+                if len(line) > 8192 or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+                    return 2
+            except (ValueError, UnicodeError):
+                return 2
+            _command(args)
+    finally:
+        if _shared_client is not None:
+            _shared_client.close()
+    return 0
 
 
 if __name__ == "__main__":

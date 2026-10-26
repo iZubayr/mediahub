@@ -83,6 +83,7 @@ class AudioReservations:
         required = self.reserved_mb + reserve_mb
         allowed = audio_reservation_available(required)
         if not allowed:
+            _release_idle_source_workers()
             _release_unused_memory()
             allowed = audio_reservation_available(required)
         if allowed:
@@ -112,6 +113,13 @@ def _integer(path):
         return int(value) if value.isascii() and value.isdecimal() else None
     except (OSError, ValueError):
         return None
+
+
+def _release_idle_source_workers():
+    import sys
+    client = sys.modules.get('app.music_source_client')
+    if client is not None:
+        client.release_idle_workers()
 
 
 def _release_unused_memory():
@@ -218,7 +226,7 @@ def _safe_limit(limit, basis):
     return limit if basis == "cgroup" else max(0, limit - FALLBACK_HEADROOM)
 
 
-def audio_memory_pressure():
+def _audio_memory_pressure():
     """Cheap running-child check; never perform a GC from the monitor."""
     cgroup = _cgroup_budget()
     if cgroup is not None:
@@ -235,6 +243,13 @@ def audio_memory_pressure():
     except OSError:
         pass
     return False
+
+
+def audio_memory_pressure():
+    if not _audio_memory_pressure():
+        return False
+    _release_idle_source_workers()
+    return _audio_memory_pressure()
 
 
 def audio_memory_snapshot():
@@ -254,7 +269,11 @@ def audio_memory_available(reserve_mb=48):
     if usage is None:
         return True
     if basis != "cgroup" and usage + reserve > _safe_limit(limit, basis) - 8 * 1024 * 1024:
+        _release_idle_source_workers()
         _release_unused_memory()
+        limit, usage, basis, _, _ = _memory_budget()
+    elif basis == "cgroup" and usage + reserve > _safe_limit(limit, basis):
+        _release_idle_source_workers()
         limit, usage, basis, _, _ = _memory_budget()
     allowed = usage is None or usage + reserve <= _safe_limit(limit, basis)
     if not allowed:

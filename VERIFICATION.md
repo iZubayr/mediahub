@@ -1,3 +1,26 @@
+# Qo‘shiq workerini qisqa muddat qayta ishlatish — 2026-10-26
+
+- Qo‘shiq natijasi/fayl keshidan mustaqil ravishda anonymous YouTube
+  client va isolated worker qayta ishlatiladi. 8 soniya idle, 8 buyruq,
+  bekor qilish, javob hajmi va xotira himoyasi bilan cheklangan.
+- Xotira talabi faqat haqiqatan mavjud idle worker uchun yangi process
+  zaxirasini takror qo‘shmaydi. Boshqa audio ishiga joy kerak bo‘lsa idle
+  worker yopiladi. Faol worker xotira kuzatuvi va process-group stop ostida.
+- Parallel tayyorlash limiti 1 dan katta bo‘lsa eski mustaqil worker yo‘li
+  saqlanadi. Natijalar, fayllar yoki autentifikatsiya sessiyasi keshi qo‘shilmadi.
+- Range orqali parallel yuklash va YouTube sahifa so‘rovlarini qisqartirish
+  variantlari sinovda barqaror foyda bermadi; yakuniy kodga kiritilmadi.
+- Serverdagi kichik A/B: oldingi yangi processlar 1.786–3.261 s, qayta
+  ishlatilgan workerning keyingi uchta keshsiz yuklashi 1.363–1.691 s.
+  Fayllar SHA-256 bo‘yicha teng, worker RSS 44–46 MiB atrofida. Bu ikkita
+  public manbadagi kichik namuna, foydalanuvchi latency/p95 kafolati emas.
+- Yakuniy mahalliy suite: **1258 passed, 41 skipped, 10 warnings**;
+  `compileall`, `pip check`, `git diff --check` o‘tdi. Skiplar uchun native
+  Linux va production kabi to‘liq app importli provider/RAM tekshiruvi,
+  API deploy va aniq revision health natijalari
+  `artifacts/latency-ram-20261026`da alohida saqlanadi. Telegramga test
+  xabari yuborilmaydi; haqiqiy telefon yetkazilishi alohida dalil talab qiladi.
+
 # Bo‘sh serverdagi noto‘g‘ri audio xotira rad etilishi — 2026-10-25
 
 - Production `/health` 0 ta faol media/update ishi va bo‘sh navbat bilan

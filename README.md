@@ -1,5 +1,14 @@
 # MediaHub
 
+Qo‘shiqni tayyorlashda YouTube ishchi jarayoni parallel tayyorlash limiti 1
+bo‘lsa qisqa muddat qayta ishlatiladi. Bu qo‘shiq fayli keshi emas: har bir
+so‘rov yana haqiqiy qidirish/yuklash va yakuniy audio tekshiruvidan o‘tadi.
+Worker 8 soniya bo‘sh tursa yoki 8 ta buyruq bajarsa yopiladi. Boshqa audio
+ishi uchun RAM kerak bo‘lsa, bo‘sh worker oldindan to‘xtatiladi; xotira
+hisobida uning sarfi ko‘rinadi. Limit 1 dan katta bo‘lsa, avvalgi alohida
+jarayonlar yo‘li saqlanadi. YouTube format tekshiruvi, TLS, hajm/davomiylik
+chegaralari va butun faylni dekodlab tekshirish o‘zgarmaydi.
+
 MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel media’larini yuklab beruvchi MVP.
 
 ## Hozirgi imkoniyatlar
