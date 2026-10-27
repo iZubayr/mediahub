@@ -12,6 +12,7 @@ import os
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import urlsplit
 from uuid import uuid4
+from types import SimpleNamespace
 
 import asyncpg
 import pytest
@@ -250,6 +251,56 @@ async def test_postgres_specific_claim_is_atomic_and_not_replayed(admission_db):
     results = await asyncio.gather(*(queue.claim_job(job.job_id) for _ in range(4)))
     assert sum(result is not None for result in results) == 1
     assert await queue.claim_job(job.job_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_postgres_shutdown_during_claim_preserves_delivery_uncertainty(admission_db, interrupted):
+    queue = admission_db.queue()
+    job = make_job()
+    assert await queue.enqueue_with_slot(job)
+    if interrupted:
+        async with admission_db.pool.acquire() as conn:
+            await conn.execute("UPDATE mediahub_jobs SET status='interrupted' WHERE job_id=$1", job.job_id)
+    claimed = await queue.claim()
+    assert claimed.interrupted is interrupted
+    # Shutdown occurred after claiming, before executing: the next process
+    # must retain the warning-only path for an already interrupted upload.
+    await queue.requeue_unstarted(claimed)
+    resumed = await queue.claim()
+    assert resumed.interrupted is interrupted
+    assert resumed.job_id == job.job_id and resumed.source_url == job.source_url
+
+
+@pytest.mark.asyncio
+async def test_postgres_startup_interrupts_fresh_inbox_leases_and_unblocks_chat(admission_db):
+    from aiogram.types import Update
+    from app.webhook_inbox import WebhookInbox
+
+    def update(identifier):
+        return Update.model_validate({"update_id": identifier, "message": {
+            "message_id": identifier, "date": 0, "text": "fixture",
+            "chat": {"id": 22, "type": "private"},
+            "from": {"id": 22, "is_bot": False, "first_name": "Fixture"},
+        }})
+
+    inbox = WebhookInbox(admission_db.pool, Settings(), 123)
+    other = WebhookInbox(admission_db.pool, Settings(), 456)
+    for target in (inbox, other):
+        await target.enqueue(update(1))
+        await target.enqueue(update(2))
+        assert (await target.claim())["update_id"] == 1
+        assert await target.claim() is None
+    assert await inbox.interrupt_running() == 1
+    row = await inbox.claim()
+    assert row["status"] == "interrupted" and row["payload"] is None
+    await inbox.finish(1, "failed")
+    assert (await inbox.claim())["update_id"] == 2
+    assert await other.claim() is None
+    async with admission_db.pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT status,payload FROM mediahub_webhook_updates WHERE bot_id=456 AND update_id=1")
+    assert row["status"] == "processing" and row["payload"] is not None
 
 
 @pytest.mark.asyncio
@@ -581,7 +632,7 @@ async def assert_admission_owner_only(conn):
 
 
 @pytest.mark.asyncio
-async def test_postgres_combined_rate_limits_are_atomic_under_concurrency(admission_db):
+async def test_postgres_combined_rate_limits_are_atomic_under_concurrency(admission_db, rate_clock):
     limiter = RateLimiter(
         admission_db.pool,
         Settings(_env_file=None, REQUESTS_PER_MINUTE=3, DAILY_DOWNLOAD_LIMIT=2),
@@ -602,7 +653,7 @@ async def test_postgres_combined_rate_limits_are_atomic_under_concurrency(admiss
 
 
 @pytest.mark.asyncio
-async def test_postgres_minute_rejection_never_consumes_daily_credit(admission_db):
+async def test_postgres_minute_rejection_never_consumes_daily_credit(admission_db, rate_clock):
     limiter = RateLimiter(
         admission_db.pool,
         Settings(_env_file=None, REQUESTS_PER_MINUTE=0, DAILY_DOWNLOAD_LIMIT=100),
@@ -620,7 +671,7 @@ async def test_postgres_minute_rejection_never_consumes_daily_credit(admission_d
 
 
 @pytest.mark.asyncio
-async def test_postgres_fifteen_links_count_as_one_message_and_fifteen_daily_downloads(admission_db):
+async def test_postgres_fifteen_links_count_as_one_message_and_fifteen_daily_downloads(admission_db, rate_clock):
     limiter = RateLimiter(admission_db.pool, Settings(_env_file=None, REQUESTS_PER_MINUTE=1, DAILY_DOWNLOAD_LIMIT=100))
     assert await limiter.allow_download(777, count=15) == (True, True)
     assert await limiter.allow_download(777, count=15) == (False, False)
@@ -630,13 +681,40 @@ async def test_postgres_fifteen_links_count_as_one_message_and_fifteen_daily_dow
 
 
 @pytest.mark.asyncio
-async def test_postgres_parallel_batches_never_overdraw_daily_credit(admission_db):
+async def test_postgres_parallel_batches_never_overdraw_daily_credit(admission_db, rate_clock):
     limiter = RateLimiter(admission_db.pool, Settings(_env_file=None, REQUESTS_PER_MINUTE=100, DAILY_DOWNLOAD_LIMIT=30))
     decisions = await asyncio.gather(*(limiter.allow_download(777, count=12) for _ in range(10)))
     assert decisions.count((True, True)) == 2
     assert decisions.count((True, False)) == 8
     async with admission_db.pool.acquire() as conn:
         assert await conn.fetchval("SELECT count FROM mediahub_rate_daily WHERE user_id=777") == 24
+
+
+@pytest.fixture
+def rate_clock(monkeypatch):
+    # These concurrency checks require one minute/day. Wall-clock rollover
+    # during connection acquisition previously produced intermittent failures.
+    from datetime import datetime, timezone
+    clock = SimpleNamespace(timestamp=datetime(2026, 10, 27, 12, tzinfo=timezone.utc).timestamp())
+    monkeypatch.setattr("app.limits.time", SimpleNamespace(time=lambda: clock.timestamp))
+    monkeypatch.setattr("app.limits.datetime", SimpleNamespace(
+        now=lambda zone: datetime.fromtimestamp(clock.timestamp, zone)))
+    return clock
+
+
+@pytest.mark.asyncio
+async def test_postgres_minute_rollover_resets_only_minute_credit(admission_db, rate_clock):
+    limiter = RateLimiter(admission_db.pool, Settings(
+        _env_file=None, REQUESTS_PER_MINUTE=1, DAILY_DOWNLOAD_LIMIT=2))
+    assert await limiter.allow_download(123) == (True, True)
+    assert await limiter.allow_download(123) == (False, False)
+    rate_clock.timestamp += 60
+    assert await limiter.allow_download(123) == (True, True)
+    rate_clock.timestamp += 60
+    assert await limiter.allow_download(123) == (True, False)
+    async with admission_db.pool.acquire() as conn:
+        assert await conn.fetchval("SELECT count(*) FROM mediahub_rate_minute WHERE user_id=123") == 3
+        assert await conn.fetchval("SELECT count FROM mediahub_rate_daily WHERE user_id=123") == 2
 
 
 @pytest.mark.asyncio

@@ -146,8 +146,9 @@ class DownloadQueue:
     async def requeue_unstarted(self, job: DownloadJob) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                "UPDATE mediahub_jobs SET status = 'queued', claimed_at = NULL "
+                "UPDATE mediahub_jobs SET status = $2, claimed_at = NULL "
                 "WHERE job_id = $1 AND status = 'processing'", job.job_id,
+                "interrupted" if job.interrupted else "queued",
             )
 
     async def acknowledge(self, job: DownloadJob, *, status: str = "completed") -> int | None:

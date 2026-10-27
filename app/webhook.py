@@ -97,8 +97,11 @@ def create_app(config: Settings | None = None) -> FastAPI:
             stack.push_async_callback(scheduler.close)
             await dispatcher.emit_startup(bot=bot)
             inbox = WebhookInbox(pool, settings, bot.id)
-            if marker.unclean:
-                await queue.interrupt_running()
+            # The exclusive process guard makes every pre-existing lease
+            # orphaned, even after failed startup cleanup marked a clean exit.
+            # Do not block a chat behind a fresh lease until its timeout.
+            await queue.interrupt_running()
+            await inbox.interrupt_running()
             await queue.recover_stuck()
             await inbox.recover()
             await setup_menu_button(bot, settings)

@@ -103,6 +103,28 @@ def test_unclean_shutdown_marker_and_clean_restart(tmp_path):
     third.close()
 
 
+@pytest.mark.parametrize("payload", ["null", "[]", "1", '"old"', '{"clean": "false"}', '{"clean": null}', "{"])
+def test_invalid_runtime_marker_is_treated_as_unclean_without_preventing_startup(tmp_path, payload):
+    (tmp_path / "123.json").write_text(payload)
+    marker = RuntimeMarker(123, tmp_path)
+    try:
+        assert marker.unclean
+    finally:
+        marker.close()
+
+
+def test_exclusive_guard_rejects_a_second_process_on_windows(tmp_path):
+    import os
+    if os.name != "nt":
+        pytest.skip("Windows byte-range locking")
+    first = RuntimeMarker(123, tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="already owns"):
+            RuntimeMarker(123, tmp_path)
+    finally:
+        first.close()
+
+
 @pytest.mark.asyncio
 async def test_restart_alert_distinguishes_previous_exit_from_current_request():
     bot = MagicMock(send_message=AsyncMock())

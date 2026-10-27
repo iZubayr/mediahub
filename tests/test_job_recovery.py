@@ -58,6 +58,18 @@ async def test_claim_interrupted_job_preserves_original_chat_and_status_message(
     assert "'interrupted'" in query and "FOR UPDATE SKIP LOCKED" in query
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_shutdown_handoff_preserves_interrupted_delivery_state(interrupted):
+    original = job()
+    original.interrupted = interrupted
+    conn = MagicMock(execute=AsyncMock())
+    await DownloadQueue(fake_pool(conn), Settings()).requeue_unstarted(original)
+    query, *arguments = conn.execute.await_args.args
+    assert arguments == [original.job_id, "interrupted" if interrupted else "queued"]
+    assert "SET status = $2" in query and "status = 'processing'" in query
+
+
 @pytest.fixture
 def delivery(monkeypatch):
     bot = MagicMock(edit_message_text=AsyncMock(), delete_message=AsyncMock())

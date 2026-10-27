@@ -152,6 +152,20 @@ async def test_recovery_wakes_workers_only_for_committed_interrupted_updates(rec
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [0, 2])
+async def test_startup_interrupts_only_this_bots_processing_updates(recovered):
+    conn = MagicMock(fetchval=AsyncMock(return_value=recovered))
+    inbox = WebhookInbox(pool_for(conn), Settings(), 123)
+    inbox.activity.notify_queued = MagicMock()
+    assert await inbox.interrupt_running() == recovered
+    query, bot_id = conn.fetchval.await_args.args
+    assert bot_id == 123 and "bot_id=$1" in query and "status='processing'" in query
+    assert "payload=NULL" in query and "status='interrupted'" in query
+    assert "claimed_at <" not in query  # Fresh leases also belong to the departed process.
+    assert inbox.activity.notify_queued.call_count == bool(recovered)
+
+
+@pytest.mark.asyncio
 async def test_full_inbox_rejects_new_update_but_acknowledges_existing_one():
     conn = MagicMock(execute=AsyncMock(), fetchval=AsyncMock(side_effect=[-1, 0]))
     conn.transaction.return_value.__aenter__ = AsyncMock()

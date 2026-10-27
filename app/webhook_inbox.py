@@ -123,6 +123,21 @@ class WebhookInbox:
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE mediahub_webhook_updates SET status='interrupted',payload=NULL,claimed_at=NULL WHERE bot_id=$1 AND update_id=$2", self.bot_id, update_id)
 
+    async def interrupt_running(self) -> int:
+        """Release the departed process's leases under the startup guard."""
+        async with self.pool.acquire() as conn:
+            recovered = await conn.fetchval("""
+                WITH interrupted AS (
+                    UPDATE mediahub_webhook_updates
+                    SET status='interrupted',payload=NULL,claimed_at=NULL
+                    WHERE bot_id=$1 AND status='processing'
+                    RETURNING 1
+                ) SELECT count(*) FROM interrupted
+            """, self.bot_id)
+        if recovered:
+            self.activity.notify_queued()
+        return int(recovered or 0)
+
     async def recover(self):
         async with self.pool.acquire() as conn:
             recovered = await conn.fetchval("""

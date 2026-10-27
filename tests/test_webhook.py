@@ -186,8 +186,8 @@ def patch_lifespan(monkeypatch, *, startup_error=False):
         run=background, close=AsyncMock(), pending_count=0,
     ))
     monkeypatch.setattr(webhook, "InstagramDownloader", MagicMock(return_value=MagicMock(close=AsyncMock())))
-    monkeypatch.setattr(webhook, "DownloadQueue", lambda *args: MagicMock(recover_stuck=AsyncMock()))
-    monkeypatch.setattr(webhook, "WebhookInbox", lambda *args: MagicMock(recover=AsyncMock()))
+    monkeypatch.setattr(webhook, "DownloadQueue", lambda *args: MagicMock(recover_stuck=AsyncMock(), interrupt_running=AsyncMock()))
+    monkeypatch.setattr(webhook, "WebhookInbox", lambda *args: MagicMock(recover=AsyncMock(), interrupt_running=AsyncMock()))
     monkeypatch.setattr(webhook, "setup_menu_button", AsyncMock())
     for name in ("_supervised_worker", "inbox_worker", "stuck_job_recovery_loop", "rate_limit_cleanup_loop", "inbox_recovery_loop"):
         monkeypatch.setattr(webhook, name, background)
@@ -222,6 +222,22 @@ async def test_startup_failure_closes_resources_without_removing_webhook(monkeyp
     pool.close.assert_awaited_once()
     bot.session.close.assert_awaited_once()
     bot.delete_webhook.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unclean", [False, True])
+async def test_startup_releases_all_orphaned_jobs_before_accepting_updates(monkeypatch, unclean):
+    patch_lifespan(monkeypatch)
+    queue = MagicMock(interrupt_running=AsyncMock(), recover_stuck=AsyncMock())
+    inbox = MagicMock(interrupt_running=AsyncMock(), recover=AsyncMock())
+    monkeypatch.setattr(webhook, "RuntimeMarker", lambda *args: MagicMock(unclean=unclean))
+    monkeypatch.setattr(webhook, "DownloadQueue", lambda *args: queue)
+    monkeypatch.setattr(webhook, "WebhookInbox", lambda *args: inbox)
+    app = webhook.create_app(settings())
+    async with app.router.lifespan_context(app):
+        queue.interrupt_running.assert_awaited_once()
+        inbox.interrupt_running.assert_awaited_once()
+        assert app.state.ready
 
 
 @pytest.mark.asyncio

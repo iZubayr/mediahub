@@ -16,13 +16,27 @@ class RuntimeMarker:
             if os.name != 'nt':
                 import fcntl
                 fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                import msvcrt
+                # A fixed byte is shared by every process. Append-mode
+                # writes would move the cursor and lock different bytes.
+                self.lock.seek(0, os.SEEK_END)
+                if self.lock.tell() == 0:
+                    self.lock.write('\0')
+                    self.lock.flush()
+                self.lock.seek(0)
+                msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
         except BaseException:
             self.lock.close()
             raise RuntimeError('Another MediaHub process already owns this bot') from None
         try:
-            self.unclean = not json.loads(self.path.read_text()).get('clean', True)
-        except (OSError, ValueError, TypeError):
+            saved = json.loads(self.path.read_text())
+            self.unclean = not (isinstance(saved, dict) and saved.get('clean') is True)
+        except FileNotFoundError:
             self.unclean = False
+        except (OSError, ValueError, TypeError):
+            # A truncated or invalid marker is not evidence of a clean exit.
+            self.unclean = True
         try:
             self._write(False)
         except BaseException:

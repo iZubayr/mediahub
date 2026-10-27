@@ -1,3 +1,41 @@
+# Umumiy xatolar auditi va tiklash himoyasi — 2026-10-27
+
+- Ishga tushishda exclusive process guard olingach, oldingi jarayonning
+  media va shu botga tegishli webhook `processing` ishlari darhol
+  `interrupted` holatiga o‘tkaziladi. Holat fayli clean bo‘lsa ham eski
+  lease chatning keyingi xabarlarini timeoutgacha to‘sib turmaydi.
+  Webhook payload’i tozalanadi, bajarilgan handler qayta ijro qilinmaydi.
+- Shutdown tiklangan ish claim qilingandan keyin sodir bo‘lsa,
+  `requeue_unstarted` uning interrupted holatini saqlaydi. Keyingi worker
+  avval yuborilgan bo‘lishi mumkin bo‘lgan mediani yana yuklamaydi.
+- Buzilgan yoki kutilmagan JSON turidagi runtime marker startup’ni
+  `AttributeError` bilan to‘xtatmaydi; faqat haqiqiy `clean: true` toza
+  chiqish hisoblanadi. Windows’da ham bitta botga ikkinchi jarayonning
+  kirishi byte-range lock bilan cheklangan.
+- Admin limitini saqlashda baza/tarmoq xatosi kiritish holatini
+  yo‘qotmaydi. Admin qiymatni qayta yubora oladi; noaniq natijali write
+  avtomatik qayta bajarilmaydi.
+- Extractor fallback, thumbnail recovery va resolve cache loglaridan
+  foydalanuvchi URL’i, shortcode va tracking parametrlari chiqarildi.
+  Texnik bosqich, xato turi, elementlar soni va vaqt diagnostikasi saqlandi.
+- PostgreSQL parallel limit testlari bir daqiqa/kun shartini boshqariladigan
+  soat bilan tekshiradi. Haqiqiy soat almashishiga bog‘liq beqarorlik
+  tuzatildi; daqiqa almashganda kunlik kredit saqlanishi alohida sinaldi.
+- 23 ta yangi parametrli regressiya holati qo‘shildi. Yakuniy mahalliy
+  `.venv\Scripts\python.exe -m pytest -q -rs`: **1318 passed, 2 skipped,
+  14 warnings**, 87.00 s. PostgreSQL 18.6 WSL’da alohida loopback
+  `mediahub_test` bazasi va har testning alohida sxemasi bilan ishlatildi;
+  production bazasi va credential’lari ishlatilmadi. To‘liq natija:
+  `artifacts/bugfix-audit-20261027/pytest.txt`.
+- Ikki skip Windows’dagi Linux flock/process-tree testlariga tegishli.
+  Haqiqiy alohida jarayonlar bilan exclusion va lock release Windows
+  hamda Linux’da qo‘shimcha tekshirildi. 14 warning `aiohttp` multipart
+  ichidagi mavjud `unread_data()` deprecation’iga tegishli.
+- `compileall`, `pip check`, `app.check_runtime`, `git diff --check`
+  o‘tdi. Vaqtinchalik PostgreSQL tekshiruvdan keyin to‘xtatildi.
+  Push/deploy/restart va haqiqiy Telegram yuborish bajarilmadi;
+  production mavjudligi va telefondagi yetkazish tasdiqlanmaydi.
+
 # Havola arxivini olib tashlash va matnlar paneli — 2026-10-26
 
 - Foydalanuvchini kuzatuvga qo‘shish, havola tarixini yozish va tarixni

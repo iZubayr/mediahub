@@ -157,6 +157,31 @@ async def test_admin_can_edit_music_limit_within_its_range(monkeypatch, value, a
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [OSError("lost connection"), TimeoutError("slow database")])
+async def test_failed_limit_save_keeps_prompt_and_allows_manual_retry(monkeypatch, error):
+    from app.admin import _pending, PendingAction
+
+    save = AsyncMock(side_effect=[error, None])
+    monkeypatch.setattr("app.admin.set_int", save)
+    monkeypatch.setattr("app.admin._limit_detail_text", AsyncMock(return_value="Limit: 5"))
+    monkeypatch.setattr("app.bot.get_int", AsyncMock(return_value=1))
+    dispatcher = create_dispatcher(_settings(monkeypatch), MagicMock())
+    bot = _make_bot()
+    try:
+        await dispatcher.feed_update(bot, Update(update_id=290,
+            callback_query=_make_callback("admin:dolimit:music_requests_per_minute")))
+        await dispatcher.feed_update(bot, Update(update_id=291, message=_make_message("5")))
+        assert _pending[555] == (PendingAction.EDIT_LIMIT, "music_requests_per_minute")
+        assert "saqlab bo‘lmadi" in bot.call_args.args[0].text
+        assert save.await_count == 1  # An uncertain write must not be retried automatically.
+        await dispatcher.feed_update(bot, Update(update_id=292, message=_make_message("5")))
+        assert save.await_count == 2 and 555 not in _pending
+        assert "Yangilandi" in bot.call_args.args[0].text
+    finally:
+        _pending.pop(555, None)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("key,value,accepted", [
     ("music_downloads_per_minute", 30, True), ("music_downloads_per_minute", 31, False),
     ("music_concurrency", 4, True), ("music_concurrency", 5, False),

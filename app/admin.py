@@ -447,7 +447,12 @@ def create_admin_router(settings: Settings, pool: asyncpg.Pool, *, on_limits_cha
                     f"Qiymat {limit_def.min_value}–{limit_def.max_value} oralig‘ida bo‘lishi kerak."
                 )
                 return
-            await set_int(pool, extra, value, updated_by=admin_id)
+            try:
+                await set_int(pool, extra, value, updated_by=admin_id)
+            except (asyncpg.PostgresError, asyncpg.InterfaceError, OSError, TimeoutError):
+                _pending[admin_id] = (action, extra)
+                await message.answer("Limitni saqlab bo‘lmadi. Qayta yuboring yoki /cancel bosing.")
+                return
             if on_limits_changed is not None:
                 await on_limits_changed()
             await message.answer(f"✅ Yangilandi.\n\n{await _limit_detail_text(pool, extra, settings)}")

@@ -201,8 +201,7 @@ class InstagramDownloader:
             if age < ttl and not any(item.expires_at is not None and item.expires_at <= time.time() for item in result.items):
                 self._resolve_cache.move_to_end(cache_key)
                 logger.info(
-                    "media_resolve_cache_hit key=%s age_ms=%.0f",
-                    cache_key,
+                    "media_resolve_cache_hit age_ms=%.0f",
                     age * 1000,
                 )
                 return self._clone_result(result)
@@ -224,7 +223,7 @@ class InstagramDownloader:
 
             task.add_done_callback(_finished)
         else:
-            logger.info("media_resolve_singleflight_join key=%s", cache_key)
+            logger.info("media_resolve_singleflight_join")
 
         # A cancelled webhook/job must not cancel the shared extraction for
         # another waiter. The underlying asyncio.to_thread call cannot be
@@ -291,7 +290,7 @@ class InstagramDownloader:
                     recovered += 1
         if recovered:
             logger.info(
-                "media_recovered_from_thumbnails url=%s count=%s", source_url, recovered
+                "media_recovered_from_thumbnails count=%s", recovered
             )
 
         if self.metadata_only:
@@ -601,9 +600,8 @@ class InstagramDownloader:
                             type(fallback_error).__name__,
                         )
                     logger.warning(
-                        "instaloader_failed_trying_open_graph url=%s "
+                        "instaloader_failed_trying_open_graph "
                         "(carousel posts will only recover 1 image via this path)",
-                        source_url,
                     )
                     fallback_started = perf_counter()
                     try:
@@ -622,8 +620,7 @@ class InstagramDownloader:
                             type(fallback_error).__name__,
                         )
                     logger.info(
-                        "all_fallbacks_exhausted url=%s total_ms=%.0f",
-                        source_url,
+                        "all_fallbacks_exhausted total_ms=%.0f",
                         (perf_counter() - chain_started) * 1000,
                     )
                 raise
