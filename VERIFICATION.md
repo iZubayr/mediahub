@@ -1101,4 +1101,3 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   qiladigan o‘tkazib yuborilgan testlar va jonli Telegram audio yetkazilishi
   ushbu lokal natija bilan tasdiqlanmaydi.
 - Deploy dalillari `artifacts/ram-limit-removal-20261028/`da alohida saqlanadi.
-
