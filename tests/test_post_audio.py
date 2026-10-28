@@ -160,28 +160,40 @@ async def test_recognition_and_full_download_wait_for_a_held_shared_work_slot(tm
 
 
 @pytest.mark.asyncio
-async def test_memory_pressure_rejects_all_audio_preparation_before_start(tmp_path, monkeypatch):
-    monkeypatch.setattr("app.music.audio_memory_available", lambda *args: False)
-    monkeypatch.setattr("app.full_music.audio_memory_available", lambda *args: False)
-    monkeypatch.setattr("app.post_audio.audio_memory_available", lambda *args: False)
+async def test_high_memory_metrics_do_not_reject_any_audio_preparation(tmp_path, monkeypatch):
+    from app import audio_resources
+    monkeypatch.setattr(audio_resources, "_cgroup_budget", lambda: (256 * 1024**2, 300 * 1024**2))
     recognition = MusicService(Settings(TEMP_DIR=str(tmp_path)))
-    recognition._recognize_video = AsyncMock()
+    result = MusicMatch("Song", "Artist", shazam_key="123")
+    recognition._recognize_video = AsyncMock(return_value=result)
     full = FullMusicService(recognition.settings, recognition)
-    full._prepare_audio = AsyncMock()
     post = PostAudioService(recognition.settings, recognition)
+
+    async def prepare(source, directory, *args, **kwargs):
+        target = directory / "audio.m4a"
+        target.write_bytes(b"prepared audio")
+        return target
+
+    async def prepare_full(match, directory, **kwargs):
+        return await prepare(match, directory), 205, "sMcWOaJFuw0"
+
+    full._prepare_audio = AsyncMock(side_effect=prepare_full)
     post._reader._download_source = AsyncMock()
-    with pytest.raises(MusicBusy):
-        await recognition.recognize(None, None, 0, video())
-    with pytest.raises(FullMusicBusy):
-        await full.send(SimpleNamespace(id=999), MusicMatch("Song", "Artist", shazam_key="123"), 777, 20)
-    with pytest.raises(post_audio.PostAudioBusy):
-        await post.send(SimpleNamespace(id=999), "https://instagram.com/reel/AAA/", 0, video(), 777, 20)
-    recognition._recognize_video.assert_not_awaited()
-    full._prepare_audio.assert_not_awaited()
-    post._reader._download_source.assert_not_awaited()
-    await post.close()
-    await full.close()
-    await recognition.close()
+    monkeypatch.setattr(post_audio, "prepare_audio_file", prepare)
+    sender = SimpleNamespace(id=999, send_audio=AsyncMock(
+        return_value=SimpleNamespace(audio=SimpleNamespace(file_id="confirmed"))))
+    try:
+        assert await recognition.recognize(sender, None, 0, video()) == result
+        await full.send(sender, result, 777, 20)
+        await post.send(sender, "https://instagram.com/reel/AAA/", 0, video(), 777, 20)
+        recognition._recognize_video.assert_awaited_once()
+        full._prepare_audio.assert_awaited_once()
+        post._reader._download_source.assert_awaited_once()
+        assert sender.send_audio.await_count == 2
+    finally:
+        await post.close()
+        await full.close()
+        await recognition.close()
 
 
 def message(user_id=777, *, has_video=True, keyboard=True):

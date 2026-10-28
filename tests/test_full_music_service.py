@@ -516,31 +516,26 @@ async def test_real_m4a_copy_preserves_audio_and_embeds_username_and_validates_d
 
 
 @pytest.mark.asyncio
-async def test_high_rss_rejects_full_music_before_starting_source_child(tmp_path, monkeypatch):
+async def test_high_rss_does_not_reject_full_music_preparation(tmp_path, monkeypatch):
     from app import audio_resources
-    monkeypatch.setattr(full_music, "audio_memory_available", audio_resources.audio_memory_available)
     monkeypatch.setattr(audio_resources, "_integer", lambda path: None)
     monkeypatch.setattr(audio_resources, "_children_memory", lambda **kwargs: (0, 0))
     rss = [211968]
     monkeypatch.setattr(audio_resources.Path, "read_text", lambda path: f"VmRSS: {rss[0]} kB\n")
-    monkeypatch.setattr(audio_resources, "_release_unused_memory", lambda: None)
     service = FullMusicService(settings(tmp_path), None)
-    service._prepare_audio = AsyncMock()
     sender = bot()
-    with pytest.raises(FullMusicBusy):
-        await service.send(sender, match(), 1, 10)
-    service._prepare_audio.assert_not_awaited()
-    sender.send_audio.assert_not_awaited()
-    assert not service._inflight and not service._work_slots.locked()
-    rss[0] = 175 * 1024
     async def prepare(expected, directory, **metadata):
         path = directory / "verified.m4a"
         path.write_bytes(b"verified")
         return path, 205, "sMcWOaJFuw0"
-    service._prepare_audio.side_effect = prepare
-    await service.send(sender, match(), 1, 11)
-    sender.send_audio.assert_awaited_once()
-    await service.close()
+    service._prepare_audio = AsyncMock(side_effect=prepare)
+    try:
+        await service.send(sender, match(), 1, 10)
+        service._prepare_audio.assert_awaited_once()
+        sender.send_audio.assert_awaited_once()
+        assert not service._inflight and not service._work_slots.locked()
+    finally:
+        await service.close()
 
 
 @pytest.mark.asyncio

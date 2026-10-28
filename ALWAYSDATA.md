@@ -55,10 +55,10 @@ ishlaydi. Alohida Reverse proxy Site yoki media worker jarayoni kerak emas.
   Qidirish va bevosita audio tugmalarining daqiqalik hisobi alohida.
   256 MiB hosting uchun og‘ir audio slotini 1 qoldiring. `requirements.txt`dagi
   Aiogram/aiohttp pinlarini saqlang: server solishtiruvida 3.30 model importlari
-  3.28 ga qaraganda taxminan 54 MiB ko‘proq PSS ishlatgan. Cgroup yashirilganda
-  admission butun jarayon daraxtining RSS’ini va 16 MiB xavfsizlik zaxirasini
-  hisoblaydi. Ishlayotgan source/fingerprint va FFmpeg worker’lari umumiy
-  xotira kuzatuvida cheklanadi. Standart `MUSIC_FULL_VERIFY_IDENTITY=false`
+  3.28 ga qaraganda taxminan 54 MiB ko‘proq PSS ishlatgan. RAM o‘lchovi
+  so‘rovni rad etmaydi va ishlayotgan audio jarayonini to‘xtatmaydi;
+  `/health`dagi `audio_memory` faqat diagnostika (`enforced=false`).
+  Standart `MUSIC_FULL_VERIFY_IDENTITY=false`
   tezkor rejimi tanilgan qo‘shiq uchun qayta Shazam tekshiruvi qilmaydi.
   `true` qilinsa, ikki fingerprint bitta HTTP client’da navbat bilan yuboriladi.
   Shazam 429 qaytarsa, ko‘pi bilan bitta qisqa qayta urinish bor.

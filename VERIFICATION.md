@@ -1086,3 +1086,19 @@ aynan takrorlanishi kafolatlanmaydi; ular o‘sha paytdagi eski rejim o‘lchovi
   javobga o‘tkazildi; topilgan nom/ijrochi to‘liq fayl topilmasa ham saqlanadi.
   `(feat. Drake)` va `ft. Drake` farqi kabi dekoratsiyalar asosiy nomni
   noto‘g‘ri rad etmasligi uchun tezkor so‘rov va moslikda normallashtiriladi.
+# RAM bo‘yicha oldindan rad etishni olib tashlash — 2026-10-28
+
+- Qo‘shiq aniqlash, to‘liq qo‘shiq va video audiosi RAM o‘lchovi yoki
+  taxminiy child zaxirasi sababli rad etilmaydi. Ishlayotgan audio
+  jarayonini RAM sababli to‘xtatadigan 50 ms kuzatuv ham olib tashlandi.
+- `/health`dagi `audio_memory` faqat diagnostika; `enforced=false`.
+- Avvalgi holat testda takrorlandi: 207 MiB RSS va 56 MiB zaxira
+  `FullMusicBusy` qaytargan. O‘zgartirishdan keyin shu tayyorlash/yuborish
+  testi o‘tdi; uchala audio oqimi va ishlayotgan child yuqori xotira
+  ko‘rsatkichlarida davom etishi ham tekshirildi.
+- Lokal: **1259 passed, 47 skipped**; `compileall`, `pip check`,
+  `app.check_runtime`, `git diff --check` o‘tdi. PostgreSQL/Linux talab
+  qiladigan o‘tkazib yuborilgan testlar va jonli Telegram audio yetkazilishi
+  ushbu lokal natija bilan tasdiqlanmaydi.
+- Deploy dalillari `artifacts/ram-limit-removal-20261028/`da alohida saqlanadi.
+

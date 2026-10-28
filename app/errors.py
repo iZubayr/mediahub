@@ -9,10 +9,6 @@ class MediaHubError(Exception):
             self.text_key = text_key
 
 
-class AudioProcessingBusy(MediaHubError):
-    """A bounded audio child was stopped to preserve server headroom."""
-
-
 class InvalidInstagramUrl(MediaHubError):
     pass
 

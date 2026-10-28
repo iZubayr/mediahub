@@ -24,8 +24,8 @@ import httpx
 from .audio import audio_ffmpeg_binary
 from .audio_cache import AudioResultCache
 from .audio_timing import audio_slot, audio_stage
-from .audio_resources import AudioSlots, audio_memory_available, audio_reserve_mb, guard_audio_process
-from .errors import AudioProcessingBusy, MediaHubError
+from .audio_resources import AudioSlots
+from .errors import MediaHubError
 from .media_transport import media_client, transport_for
 from .streaming import StreamingInputFile
 from .validation import validate_instagram_url
@@ -141,8 +141,6 @@ class MusicService:
         self._provider_retry_at = 0.0
         transport = transport_for(downloader)
         self._work_slots = transport.audio_slots if transport is not None else AudioSlots(getattr(settings, "audio_concurrency", 1))
-        from .audio_resources import AudioReservations
-        self._memory = AudioReservations()
         self.concurrency = settings.music_concurrency
         self._persistent = AudioResultCache(pool, "recognition:v1")
 
@@ -222,13 +220,7 @@ class MusicService:
                     return cached
                 self.ensure_available()
                 async with audio_slot(self._work_slots, "recognition"):
-                    if not audio_memory_available(audio_reserve_mb(self._work_slots, 40)):
-                        logger.warning("audio_admission_rejected kind=recognition reason=memory")
-                        raise MusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                    with self._memory.claim(40) as admitted:
-                        if not admitted:
-                            raise MusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                        match = await self._recognize_video(bot, source_url, item_index, video)
+                    match = await self._recognize_video(bot, source_url, item_index, video)
             ttl = self.settings.music_cache_ttl_seconds
             if match is None:
                 ttl = min(ttl, NO_MATCH_CACHE_SECONDS)
@@ -396,11 +388,9 @@ class MusicService:
             **({"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {}),
         )
         try:
-            async with guard_audio_process(process, "recognition_sample"), asyncio.timeout(
+            async with asyncio.timeout(
                     min(self.settings.video_processing_timeout_seconds, self.settings.music_timeout_seconds)):
                 code = await process.wait()
-        except AudioProcessingBusy as error:
-            raise MusicBusy(str(error)) from None
         finally:
             if process.returncode is None:
                 process.kill()

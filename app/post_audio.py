@@ -14,7 +14,7 @@ from aiogram.types import FSInputFile
 from .audio import extract_audio, prepare_audio_file
 from .audio_cache import AudioResultCache
 from .audio_cover import audio_thumbnail, bot_audio_cover
-from .audio_resources import AudioReservations, AudioSlots, audio_memory_available, audio_reserve_mb
+from .audio_resources import AudioSlots
 from .audio_timing import audio_slot, audio_stage
 from .errors import MediaHubError
 from .music import MusicService
@@ -38,7 +38,6 @@ class PostAudioService:
         })
         self._reader = MusicService(self.settings, getattr(recognizer, "downloader", None))
         self._slots = AudioSlots(settings.audio_concurrency)
-        self._memory = getattr(recognizer, "_memory", None) or AudioReservations()
         self._cache = OrderedDict()
         self._persistent = AudioResultCache(pool, "post:m4a-copy-mp3:v1")
         self._inflight = {}
@@ -165,16 +164,11 @@ class PostAudioService:
                 root.mkdir(parents=True, exist_ok=True)
                 with TemporaryDirectory(prefix="post-audio-", dir=root) as temporary:
                     async with audio_slot(self._slots, "post"):
-                        if not audio_memory_available(audio_reserve_mb(self._slots, 32)):
-                            raise PostAudioBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                        with self._memory.claim(32) as admitted:
-                            if not admitted:
-                                raise PostAudioBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                            source = Path(temporary) / "source.media"
-                            with audio_stage("post", "source_download"):
-                                await self._reader._download_source(bot, source_url, item_index, video, source)
-                            target = await prepare_audio_file(source, Path(temporary), self.settings)
-                            source.unlink(missing_ok=True)
+                        source = Path(temporary) / "source.media"
+                        with audio_stage("post", "source_download"):
+                            await self._reader._download_source(bot, source_url, item_index, video, source)
+                        target = await prepare_audio_file(source, Path(temporary), self.settings)
+                        source.unlink(missing_ok=True)
                     title, performer, filename = await self._audio_identity(bot)
                     filename = str(Path(filename).with_suffix(target.suffix).name)
                     try:

@@ -25,8 +25,8 @@ from .audio import audio_ffmpeg_binary
 from .audio_cache import AudioResultCache
 from .audio_timing import audio_slot, audio_stage
 from .audio_cover import audio_thumbnail, bot_audio_cover
-from .audio_resources import AudioSlots, audio_memory_available, audio_memory_pressure, audio_reserve_mb, guard_audio_process
-from .errors import AudioProcessingBusy, InvalidInstagramUrl, MediaHubError
+from .audio_resources import AudioSlots
+from .errors import InvalidInstagramUrl, MediaHubError
 from .music_candidates import metadata_matches, rank_candidates, search_query
 from .music_source_client import MusicSourceClient
 from .validation import validate_instagram_url
@@ -38,7 +38,6 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MAX_STDOUT = 65536
 # The YouTube-only isolated worker peaked at 50.6 MiB in server profiling.
 # Reserve its measured footprint plus headroom inside the 256 MiB budget.
-SOURCE_RESERVE_MB = 56
 MIN_FULL_DURATION = 60
 logger = logging.getLogger(__name__)
 
@@ -129,10 +128,7 @@ async def _kill_tree(process):
 
 async def _run_process(*args, stdout_limit=MAX_STDOUT, source_session=None):
     if source_session is not None:
-        try:
-            return await source_session.run(args, stdout_limit)
-        except AudioProcessingBusy as error:
-            raise FullMusicBusy(str(error)) from None
+        return await source_session.run(args, stdout_limit)
     role = ("recognition" if "app.music_recognize_worker" in args else
             "youtube" if any(str(arg).endswith("full_music_source.py") for arg in args) else "ffmpeg")
     started = monotonic()
@@ -145,20 +141,17 @@ async def _run_process(*args, stdout_limit=MAX_STDOUT, source_session=None):
     logger.info("audio_child_started kind=%s", role)
     completed = False
     try:
-        async with guard_audio_process(process, role, stop=_kill_tree, pressure=audio_memory_pressure):
-            output = bytearray()
-            while True:
-                chunk = await process.stdout.read(4096)
-                if not chunk:
-                    break
-                if len(output) + len(chunk) > stdout_limit:
-                    raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
-                output.extend(chunk)
-            code = await process.wait()
-            completed = True
-            return code, bytes(output)
-    except AudioProcessingBusy as error:
-        raise FullMusicBusy(str(error)) from None
+        output = bytearray()
+        while True:
+            chunk = await process.stdout.read(4096)
+            if not chunk:
+                break
+            if len(output) + len(chunk) > stdout_limit:
+                raise FullMusicError("Musiqa manbasi kutilmagan javob qaytardi.")
+            output.extend(chunk)
+        code = await process.wait()
+        completed = True
+        return code, bytes(output)
     finally:
         if not completed:
             await _kill_tree(process)
@@ -176,8 +169,6 @@ class FullMusicService:
         self._closed = False
         self._source_session = MusicSourceClient()
         self._work_slots = getattr(recognizer, "_work_slots", None) or asyncio.Semaphore(1)
-        from .audio_resources import AudioReservations
-        self._memory = getattr(recognizer, "_memory", None) or AudioReservations()
         self.concurrency = settings.music_full_concurrency
         self.queue_size = getattr(settings, "music_queue_size", 0)
         self._preparation_slots = AudioSlots(self.concurrency)
@@ -368,14 +359,7 @@ class FullMusicService:
                         async with audio_slot(self._work_slots, "full"):
                             if callable(check):
                                 check()
-                            reserve = self._source_session.reserve_mb(SOURCE_RESERVE_MB) if self.concurrency == 1 else SOURCE_RESERVE_MB
-                            if not audio_memory_available(audio_reserve_mb(self._work_slots, reserve)):
-                                logger.warning("audio_admission_rejected kind=full_music reason=memory")
-                                raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                            with self._memory.claim(SOURCE_RESERVE_MB) as admitted:
-                                if not admitted:
-                                    raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
-                                audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
+                            audio, duration, video_id = await self._prepare_audio(match, Path(temporary), username=username)
                     try:
                         cover = await cover_task
                     except Exception:
@@ -423,10 +407,6 @@ class FullMusicService:
                 await asyncio.gather(cover_task, return_exceptions=True)
 
     async def _source_command(self, *args):
-        reserve = self._source_session.reserve_mb(SOURCE_RESERVE_MB) if self.concurrency == 1 else SOURCE_RESERVE_MB
-        if not audio_memory_available(audio_reserve_mb(self._work_slots, reserve)):
-            logger.warning("audio_admission_rejected kind=youtube reason=memory")
-            raise FullMusicBusy("Server xotirasi hozir band. Birozdan keyin qayta urinib ko‘ring.")
         package = Path(importlib.util.find_spec("yt_dlp").origin).resolve().parent
         try:
             async with asyncio.timeout(min(self.settings.music_full_timeout_seconds,

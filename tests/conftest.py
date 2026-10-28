@@ -3,17 +3,6 @@ from unittest.mock import AsyncMock
 
 
 @pytest.fixture(autouse=True)
-def _isolate_audio_resource_admission(monkeypatch):
-    # Business-flow tests must not depend on the pytest runner's ambient
-    # RSS. Resource policy itself and low-memory rejection have explicit tests.
-    for module in ("app.music", "app.full_music", "app.post_audio"):
-        monkeypatch.setattr(module + ".audio_memory_available", lambda *args: True)
-    monkeypatch.setattr("app.audio_resources.audio_memory_pressure", lambda: False)
-    monkeypatch.setattr("app.full_music.audio_memory_pressure", lambda: False)
-    monkeypatch.setattr("app.audio_resources.audio_reservation_available", lambda *args: True)
-
-
-@pytest.fixture(autouse=True)
 def _isolate_local_secrets(monkeypatch):
     from app.config import Settings
 

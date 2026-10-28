@@ -26,13 +26,13 @@ async def test_reuses_one_worker_for_different_uncached_commands_and_reaps_on_cl
     client=MusicSourceClient()
     try:
         code,first=await client.run((*worker,'download','one'),32768)
-        assert code==0 and client.reserve_mb(56)==0
+        assert code==0 and client.reusable
         code,second=await client.run((*worker,'download','two'),32768)
         assert code==0 and json.loads(first)['pid']==json.loads(second)['pid']
         assert json.loads(second)['args']==['download','two']
         assert client.commands==2
     finally:await client.close()
-    assert client.process is None and client.reserve_mb(56)==56
+    assert client.process is None and not client.reusable
 
 
 @pytest.mark.asyncio

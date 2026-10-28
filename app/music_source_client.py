@@ -8,7 +8,6 @@ import subprocess
 from time import monotonic
 from weakref import WeakSet
 
-from .audio_resources import guard_audio_process
 logger = logging.getLogger(__name__)
 IDLE_SECONDS = 8
 MAX_COMMANDS = 8
@@ -16,7 +15,7 @@ _sessions = WeakSet()
 
 
 def release_idle_workers():
-    """Reclaim idle workers synchronously before another memory admission."""
+    """Close idle reusable workers when explicitly requested."""
     for session in list(_sessions):
         session.release_idle()
 
@@ -35,9 +34,6 @@ class MusicSourceClient:
     @property
     def reusable(self):
         return self.process is not None and self.process.returncode is None and not self.active
-
-    def reserve_mb(self, amount):
-        return 0 if self.reusable else amount
 
     def release_idle(self):
         if not self.active and self.process is not None:
@@ -90,15 +86,14 @@ class MusicSourceClient:
                         limit=65536, **options)
                     self.process, self.base, self.commands = process, base, 0
                     logger.info('music_source_session_started')
-                async with guard_audio_process(process, 'youtube', stop=self._stop):
-                    process.stdin.write(payload)
-                    await process.stdin.drain()
-                    result = await process.stdout.readline()
-                    if not result.endswith(b'\n') or len(result) > stdout_limit:
-                        raise ValueError('Invalid bounded source response')
-                    value = json.loads(result)
-                    if not isinstance(value, dict):
-                        raise ValueError('Invalid source response')
+                process.stdin.write(payload)
+                await process.stdin.drain()
+                result = await process.stdout.readline()
+                if not result.endswith(b'\n') or len(result) > stdout_limit:
+                    raise ValueError('Invalid bounded source response')
+                value = json.loads(result)
+                if not isinstance(value, dict):
+                    raise ValueError('Invalid source response')
                 self.commands += 1
                 complete = True
                 logger.info('music_source_session_command reused=%s elapsed_ms=%.0f', reused,

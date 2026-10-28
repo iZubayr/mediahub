@@ -30,7 +30,6 @@ async def test_post_audio_prepares_while_full_song_holds_the_music_slot(tmp_path
 
     async def extract(source, directory, settings):
         assert recognition._work_slots.locked() and post._slots.locked()
-        assert post._memory is song._memory and post._memory.reserved_mb == 88
         target = directory / "post.m4a"
         target.write_bytes(b"audio")
         return target

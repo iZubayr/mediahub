@@ -90,31 +90,40 @@ class BlockedProcess:
 
 
 @pytest.mark.asyncio
-async def test_memory_pressure_stops_sample_extraction_without_killing_bot(monkeypatch, tmp_path):
+async def test_high_memory_metrics_allow_sample_extraction_to_finish(monkeypatch, tmp_path):
     child = BlockedProcess()
     monkeypatch.setattr(music.asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
     monkeypatch.setattr(music, "audio_ffmpeg_binary", lambda settings: "ffmpeg")
-    monkeypatch.setattr(audio_resources, "audio_memory_pressure", lambda: True)
+    monkeypatch.setattr(audio_resources, "_cgroup_budget", lambda: (256 * 1024**2, 300 * 1024**2))
     service = MusicService(Settings(_env_file=None))
+    target = pcm_segment(tmp_path/"sample.wav")
+    def complete():
+        child.returncode = 0
+        child.stopped.set()
+    asyncio.get_running_loop().call_later(.02, complete)
     try:
         async with asyncio.timeout(1):
-            with pytest.raises(MusicBusy, match="xotira"):
-                await service._extract_segment(tmp_path/"source", tmp_path/"sample.wav", 0)
-        assert child.returncode == -9
+            assert await service._extract_segment(tmp_path/"source", target, 0)
+        assert child.returncode == 0
     finally:
         await service.close()
 
 
 @pytest.mark.asyncio
-async def test_memory_rejection_does_not_start_an_mp3_fallback(monkeypatch, tmp_path):
+async def test_high_memory_metrics_allow_m4a_copy_without_an_mp3_fallback(monkeypatch, tmp_path):
     child = BlockedProcess()
     spawn = AsyncMock(return_value=child)
     monkeypatch.setattr(audio.asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr(audio, "audio_ffmpeg_binary", lambda settings: "ffmpeg")
-    monkeypatch.setattr(audio_resources, "audio_memory_pressure", lambda: True)
+    monkeypatch.setattr(audio_resources, "_cgroup_budget", lambda: (256 * 1024**2, 300 * 1024**2))
+    target = tmp_path/"audio.m4a"
+    target.write_bytes(b"copied audio")
+    def complete():
+        child.returncode = 0
+        child.stopped.set()
+    asyncio.get_running_loop().call_later(.02, complete)
     async with asyncio.timeout(1):
-        with pytest.raises(MediaHubError, match="xotira"):
-            await audio.prepare_audio_file(tmp_path/"source", tmp_path, Settings(_env_file=None))
+        assert await audio.prepare_audio_file(tmp_path/"source", tmp_path, Settings(_env_file=None)) == target
     assert spawn.await_count == 1
-    assert child.returncode == -9
-    assert not list(tmp_path.glob("audio.*"))
+    assert child.returncode == 0
+    assert not list(tmp_path.glob("*.mp3"))
