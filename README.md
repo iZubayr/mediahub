@@ -3,9 +3,8 @@
 Qo‘shiqni tayyorlashda YouTube ishchi jarayoni parallel tayyorlash limiti 1
 bo‘lsa qisqa muddat qayta ishlatiladi. Bu qo‘shiq fayli keshi emas: har bir
 so‘rov yana haqiqiy qidirish/yuklash va yakuniy audio tekshiruvidan o‘tadi.
-Worker 8 soniya bo‘sh tursa yoki 8 ta buyruq bajarsa yopiladi. Boshqa audio
-ishi uchun RAM kerak bo‘lsa, bo‘sh worker oldindan to‘xtatiladi; xotira
-hisobida uning sarfi ko‘rinadi. Limit 1 dan katta bo‘lsa, avvalgi alohida
+Worker 8 soniya bo‘sh tursa yoki 8 ta buyruq bajarsa yopiladi;
+xotira hisobida uning sarfi ko‘rinadi. Limit 1 dan katta bo‘lsa, avvalgi alohida
 jarayonlar yo‘li saqlanadi. YouTube format tekshiruvi, TLS, hajm/davomiylik
 chegaralari va butun faylni dekodlab tekshirish o‘zgarmaydi.
 
@@ -41,7 +40,7 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   Video audiosi va eski qo‘shiq yuklash tugmalari alohida audio limitidan
   foydalanadi; Find music’dan keyingi avtomatik audio shu qidirish urinishiga kiradi.
   Limit oshirilsa, navbatdagi ishlar darhol bo‘shagan joylarga o‘tadi;
-  kamaytirilsa, bajarilayotgan ishlar bekor qilinmaydi. Xotira tekshiruvi saqlanadi;
+  kamaytirilsa, bajarilayotgan ishlar bekor qilinmaydi.
   256 MiB hostingda og‘ir audio ishlari sonini 1 qoldirish tavsiya qilinadi.
   Admin belgilagan qiymat bazada saqlanadi; sozlanmagan bo‘lsa
   `MUSIC_REQUESTS_PER_MINUTE` ishlatiladi. Topilgan qo‘shiq natijasi Postgres’da
@@ -62,8 +61,8 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   Yengil qidirish natijalari nom, ijrochi, kanal va mavjud
   davomiylikka qarab saralanadi. Qidirish va birinchi mos faylni olish bitta
   izolatsiyalangan YouTube workerida bajariladi; keyin ko‘pi bilan uchta fayl
-  yuklanadi. Worker FFmpeg va tanish boshlanishidan oldin tugaydi, shuning
-  uchun uning xotirasi shu ishlar bilan bir vaqtda saqlanmaydi.
+  yuklanadi. Alohida worker yo‘lida jarayon FFmpeg va tanishdan oldin tugaydi;
+  qayta ishlatiladigan worker esa belgilangan bo‘sh turish muddatigacha saqlanadi.
   Nomning kamida 75 foiz so‘zi va ijrochining kamida 50 foiz so‘zi mos bo‘lishi
   kerak; so‘ralmagan cover/remix/live belgilari rad etiladi. Bu aynan bir
   studiya nashri ekanini kafolatlamaydi.
@@ -106,17 +105,14 @@ MediaHub — Telegram bot orqali public Instagram Reel, video, rasm va carousel 
   har bir javob hajmi va muddati chegaralangan.
   Oddiy post, audio retry va story uchun ham faqat kerakli Instagram
   extractor’i ro‘yxatga olinadi; boshqa saytlar bot xotirasiga yuklanmaydi.
-  Ko‘rinadigan cgroup xotirasi yetarli bo‘lmasa, yangi og‘ir ish boshlanmaydi.
-  Cgroup yashirilganda bot va barcha bolalarining RSS yig‘indisi hisoblanadi;
-  256 MiB budjetdan 16 MiB xavfsizlik zaxirasi qoldiriladi. Faqat botning PSS
-  ko‘rsatkichi yangi worker uchun yetarli dalil emas. Ishlayotgan og‘ir worker
-  50 ms oralig‘ida arzon RSS o‘qishlari bilan tekshiriladi; bosimda uning o‘zi
-  to‘xtatiladi. Shu umumiy himoya video audiosi va tanish namunasi uchun
-  FFmpeg jarayonlariga ham qo‘llanadi; bosim MP3 fallback’ini boshlamaydi.
-  Bo‘sh glibc sahifalari admission oldidan qaytarilishi mumkin.
+  RAM ko‘rsatkichi sababli yangi audio ish rad etilmaydi va ishlayotgan
+  jarayon to‘xtatilmaydi. Cgroup yoki bot va bolalarining xotira sarfi
+  faqat diagnostika uchun hisoblanadi; parallel ishlar soni, hajm va
+  muddat chegaralari saqlanadi.
   Telegram kutubxonasi va transportining tekshirilgan versiyalari requirements’da
   mahkamlangan: importlarning o‘zi barcha xotirani band qilib qo‘ymaydi.
-  `/health`dagi `audio_memory` hisoblash usuli, ishlatilgan xotira va zaxirani ko‘rsatadi.
+  `/health`dagi `audio_memory` hisoblash usuli, ishlatilgan xotira va
+  diagnostik budjetni ko‘rsatadi; `enforced=false`.
   Platforma xotira metrikalarini yashirsa,
   bitta slot, hajm/muddat va JS jarayonini o‘chirish chegaralari saqlanadi.
   `MUSIC_FULL_ENABLED=false` bevosita qo‘shiq yuklashni o‘chiradi. YouTube server

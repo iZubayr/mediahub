@@ -36,8 +36,6 @@ KEY = re.compile(r"[1-9][0-9]{0,29}\Z")
 METADATA_TOKEN = re.compile(r"[a-f0-9]{24}\Z")
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 MAX_STDOUT = 65536
-# The YouTube-only isolated worker peaked at 50.6 MiB in server profiling.
-# Reserve its measured footprint plus headroom inside the 256 MiB budget.
 MIN_FULL_DURATION = 60
 logger = logging.getLogger(__name__)
 

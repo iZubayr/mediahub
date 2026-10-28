@@ -135,6 +135,7 @@ async def test_confirmed_single_audio_is_cached_and_rejected_id_is_replaced(deli
     assert invalidate.await_count == int(rejected_cache)
     if rejected_cache:
         assert invalidate.await_args.kwargs["variant"] == variant
+        assert invalidate.await_args.kwargs["file_id"] == "old"
 
 
 @pytest.mark.asyncio

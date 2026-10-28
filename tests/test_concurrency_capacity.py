@@ -142,6 +142,30 @@ def test_fast_query_is_debug_by_default_but_slow_query_is_warning(caplog) -> Non
     assert "elapsed_ms=300.0" in caplog.text
 
 
+def test_disabled_query_log_skips_sql_normalization_and_hashing(monkeypatch, caplog):
+    summary = MagicMock(side_effect=AssertionError("Disabled log must not inspect SQL"))
+    monkeypatch.setattr(db, "_query_summary", summary)
+    record = SimpleNamespace(query="SELECT 1", args=(), elapsed=0.001, exception=None)
+    with caplog.at_level(logging.INFO, logger="app.db"):
+        db._log_query(record, slow_query_ms=250)
+    summary.assert_not_called()
+
+
+@pytest.mark.parametrize("elapsed,error,log_all,level", [
+    (0.001, None, False, logging.DEBUG),
+    (0.001, None, True, logging.INFO),
+    (0.300, None, False, logging.WARNING),
+    (0.001, RuntimeError("private detail"), False, logging.WARNING),
+])
+def test_query_diagnostics_remain_available_at_the_enabled_level(caplog, elapsed, error, log_all, level):
+    record = SimpleNamespace(query="SELECT 1", args=("private argument",), elapsed=elapsed, exception=error)
+    with caplog.at_level(level, logger="app.db"):
+        db._log_query(record, slow_query_ms=250, log_all=log_all)
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelno == level
+    assert "private" not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_inbox_worker_counts_active_handler_slots(monkeypatch) -> None:
     class OneUpdateInbox:

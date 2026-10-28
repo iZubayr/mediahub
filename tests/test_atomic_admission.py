@@ -29,6 +29,34 @@ from app.queue import DownloadQueue
 ADMISSION_SIGNATURE = "mediahub_enqueue_download(uuid,bigint,bigint,bigint,text,integer,integer)"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variant,scope,url,kind", [
+    ("media", None, "https://instagram.com/reel/CacheRace/", "video"),
+    ("audio:test", None, "https://instagram.com/reel/CacheRace/", "audio"),
+    ("media", "public:123", "https://instagram.com/stories/person/123/", "photo"),
+])
+async def test_late_media_cache_rejection_preserves_a_parallel_replacement(admission_db, variant, scope, url, kind):
+    from time import time
+    from app.media_cache import CachedTelegramMedia, invalidate_cached_media, load_cached_media, store_cached_media
+
+    pool = admission_db.pool
+    options = dict(variant=variant, story_scope=scope)
+    expiry = time() + 300 if scope else None
+    old = CachedTelegramMedia("rejected-id", kind, expiry)
+    new = CachedTelegramMedia("new-confirmed-id", kind, expiry)
+    assert await store_cached_media(pool, url, old, 3600, **options)
+    rejected = await load_cached_media(pool, url, 3600, **options)
+    assert rejected is not None and rejected.file_id == old.file_id
+    # A second upload is confirmed while the first request waits for Telegram.
+    assert await store_cached_media(pool, url, new, 3600, **options)
+    await invalidate_cached_media(pool, url, file_id=rejected.file_id, **options)
+    replacement = await load_cached_media(pool, url, 3600, **options)
+    assert replacement is not None and replacement.file_id == new.file_id
+    # A rejection of the current ID must still remove it.
+    await invalidate_cached_media(pool, url, file_id=new.file_id, **options)
+    assert await load_cached_media(pool, url, 3600, **options) is None
+
+
 def quoted_identifier(value: str) -> str:
     return '"' + value.replace('"', '""') + '"'
 

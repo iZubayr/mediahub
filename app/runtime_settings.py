@@ -46,7 +46,7 @@ RATE_LIMIT_DEFS: list[RateLimitDef] = [
     ),
     RateLimitDef(
         key="music_full_concurrency", label="Parallel YouTube tayyorlash",
-        help="Bir vaqtda nechta turli qo‘shiq YouTube’dan olinib tekshiriladi. Xotira yetishmasa ish boshlanmaydi.",
+        help="Bir vaqtda nechta turli qo‘shiq YouTube’dan olinib tekshiriladi. Qolgan qabul qilingan so‘rovlar navbatda kutadi.",
         min_value=1, max_value=4,
     ),
     RateLimitDef(

@@ -208,7 +208,7 @@ async def send_items(
                         await send_cached_item(bot, pool, settings, job, cached, caption=caption)
                     except TelegramBadRequest:
                         try:
-                            await _cache_call(invalidate_cached_media(pool, source_url, **options))
+                            await _cache_call(invalidate_cached_media(pool, source_url, file_id=cached.file_id, **options))
                         except Exception as error:
                             logger.warning("story_file_cache_invalidate_failed error=%s", type(error).__name__)
                     else:
@@ -569,7 +569,7 @@ async def process_job(
                 # sent and it is safe to invalidate then use the normal path.
                 logger.warning("telegram_file_cache_rejected job_id=%s", job.job_id)
                 try:
-                    await _cache_call(invalidate_cached_media(pool, job.source_url, **cache_options))
+                    await _cache_call(invalidate_cached_media(pool, job.source_url, file_id=cached.file_id, **cache_options))
                 except Exception as cache_error:
                     logger.warning(
                         "telegram_file_cache_invalidate_failed job_id=%s error=%s",

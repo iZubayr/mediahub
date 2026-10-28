@@ -1,3 +1,49 @@
+# Kesh poygasi va DB log xarajatlari auditi — 2026-10-28
+
+- Post/Reel, eski audio va story keshidan olingan `file_id` rad etilganda
+  invalidation endi faqat aynan shu ID'ni o‘chiradi. Telegram javobini kutish
+  vaqtida boshqa so‘rov tasdiqlab saqlagan yangi ID saqlanib qoladi.
+  Tekshiruv va o‘chirish bitta shartli DELETE bilan atomik bajariladi;
+  qo‘shimcha DB so‘rovi yoki write retry qo‘shilmadi.
+- INFO darajasida tezkor DB so‘rovlarining DEBUG logi uchun SQL normalizatsiyasi,
+  regex va SHA-256 hisoblashlari bajarilmaydi. DEBUG, `DATABASE_QUERY_LOG_ALL`,
+  sekin so‘rov va xato diagnostikasi hamda argumentlarni yashirish saqlandi.
+  Bir jarayondagi 7 juft o‘lchovda 100 000 chaqiruv medianasi 0.2696 s dan
+  0.0238 s ga tushdi (11.3 baravar). Bu faqat log tayyorlash CPU xarajati;
+  butun bot yoki production latency ko‘rsatkichi emas. Natija:
+  `artifacts/audit-20261028/query-logging-benchmark.json`.
+- README va admin limit izohlaridagi olib tashlangan RAM rad etishi,
+  worker'ni xotira sababli to‘xtatish va 50 ms monitor haqidagi eskirgan
+  matnlar joriy kodga moslandi. RAM asosidagi cheklov qayta qo‘shilmadi.
+- 8 ta yangi regressiya holati va worker yo‘llaridagi 3 ta qo‘shimcha
+  tekshiruv qo‘shildi. Tuzatishdan oldin tanlangan regressiyalar 7 holatda
+  yiqildi; tuzatishdan keyingi tanlangan tekshiruv: **13 passed**.
+- Yakuniy Windows/Python 3.12.10 suite:
+  `.venv\Scripts\python.exe -m pytest -q -rs --durations=15` →
+  **1312 passed, 2 skipped, 11 warnings**, 86.72 s.
+  `TEST_DATABASE_URL` alohida loopback `mediahub_test` PostgreSQL 18.6 bazasiga
+  yo‘naltirildi; har DB testi tasodifiy alohida sxemadan foydalandi.
+  Natija: `artifacts/audit-20261028/pytest-windows.txt`.
+- Yakuniy WSL Linux/Python 3.13.15 suite: **1299 passed, 15 skipped,
+  1 warning**, 39.62 s, exit 0. Natija:
+  `artifacts/audit-20261028/pytest-linux-confirmed.txt`.
+  Windows'dagi 2 skip Linux flock/process-tree testlari; ular Linux'da o‘tdi.
+  Linux'dagi 15 skip Windows lock testi va tizim FFmpeg/ffprobe talab qiluvchi
+  14 fixture testi; shu fixture'lar Windows'da o‘tdi.
+- Windows warninglari mavjud `aiohttp.multipart.unread_data()` deprecation'i.
+  Linux warningi katta webhook body 413 bilan erta rad etilganda HTTPX ASGI
+  test transportidagi `ByteStream.__aiter__` cleanup'iga tegishli.
+  Tracemalloc bilan alohida qaytarildi: 3 test o‘tdi, ajratilgan iterator
+  `httpx/_transports/asgi.py:122` dan keladi. Bu warning oldingi
+  `artifacts/bugfix-audit-20261027/linux-pytest.txt` yozuvida ham mavjud.
+  U yashirilmadi; production'dagi HTTP so‘rovlar tekshiruvi sifatida talqin qilinmaydi.
+- `compileall`, Windows va Linux paketlarining `pip check` tekshiruvi,
+  `app.check_runtime`, `bash -n deploy.sh` va `git diff --check` o‘tdi.
+  Testlar tugaganda qolgan test sxemalari va boshqa DB ulanishlari 0 edi;
+  dalil: `artifacts/audit-20261028/database-cleanup.json`.
+- Production bazasi ishlatilmadi. Push/deploy/restart, haqiqiy Instagram,
+  YouTube/Shazam yoki Telegram yetkazishi bajarilmadi.
+
 # Umumiy xatolar auditi va tiklash himoyasi — 2026-10-27
 
 - Ishga tushishda exclusive process guard olingach, oldingi jarayonning

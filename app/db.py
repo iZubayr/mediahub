@@ -29,15 +29,17 @@ def _query_summary(query: str) -> tuple[str, str, str]:
 
 
 def _log_query(record, slow_query_ms: float, *, log_all: bool = False) -> None:
-    query_id, operation, statement = _query_summary(record.query)
     elapsed_ms = record.elapsed * 1000
-    error = type(record.exception).__name__ if record.exception is not None else "none"
     if record.exception is not None or elapsed_ms >= slow_query_ms:
         level = logging.WARNING
     elif log_all:
         level = logging.INFO
     else:
         level = logging.DEBUG
+    if not logger.isEnabledFor(level):
+        return
+    query_id, operation, statement = _query_summary(record.query)
+    error = type(record.exception).__name__ if record.exception is not None else "none"
     logger.log(
         level,
         "database_query query_id=%s operation=%s elapsed_ms=%.1f error=%s statement=%r",

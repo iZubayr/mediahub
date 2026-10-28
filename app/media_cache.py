@@ -150,15 +150,24 @@ async def store_cached_media(
     return bool(stored)
 
 
-async def invalidate_cached_media(pool: asyncpg.Pool, source_url: str, *, variant: str = "media", story_scope: str | None = None) -> None:
+async def invalidate_cached_media(
+    pool: asyncpg.Pool, source_url: str, *, variant: str = "media",
+    story_scope: str | None = None, file_id: str | None = None,
+) -> None:
+    """Evict a rejected ID without deleting a concurrently confirmed replacement."""
     key = source_cache_key(source_url, variant=variant, story_scope=story_scope)
     if key is None:
         return
     async with pool.acquire() as conn:
-        await conn.execute(
-            "DELETE FROM mediahub_telegram_file_cache WHERE source_key = $1",
-            key,
-        )
+        if file_id is None:
+            await conn.execute(
+                "DELETE FROM mediahub_telegram_file_cache WHERE source_key = $1", key,
+            )
+        else:
+            await conn.execute(
+                "DELETE FROM mediahub_telegram_file_cache WHERE source_key = $1 AND file_id = $2",
+                key, file_id,
+            )
 
 
 def cached_media_from_message(message: object, media_type: str) -> CachedTelegramMedia | None:

@@ -232,6 +232,7 @@ async def test_rejected_second_story_falls_back_only_for_that_item(delivery, mon
     worker.send_item.assert_awaited_once()
     assert worker.send_item.await_args.args[4].source_url == items[1].source_url
     assert invalidate.await_args.args[1] == items[1].source_url
+    assert invalidate.await_args.kwargs["file_id"] == "saved"
     assert worker.store_cached_media.await_args.args[1] == items[1].source_url
 
 

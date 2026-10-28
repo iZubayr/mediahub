@@ -71,7 +71,7 @@ async def test_rejected_cached_file_id_invalidates_and_streams_from_instagram(
 
     await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
 
-    invalidate.assert_awaited_once_with(pool, job.source_url)
+    invalidate.assert_awaited_once_with(pool, job.source_url, file_id=cached.file_id)
     downloader.resolve.assert_awaited_once_with(job.source_url)
     streamed.assert_awaited_once()
     queue.acknowledge.assert_awaited_once_with(job)
