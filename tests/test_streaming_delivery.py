@@ -1,5 +1,8 @@
 import asyncio
 import hashlib
+import shutil
+import struct
+import subprocess
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -107,7 +110,10 @@ async def test_source_identity_encoding_overrides_extractor_headers_case_insensi
     (b"x" * (1024 * 1024 + 1), {}, 200, MediaTooLarge),
     (b"compressed", {"content-encoding": "gzip"}, 200, UnsupportedMedia),
     (b"expired", {}, 403, UnsupportedMedia),
-], ids=["empty", "html-type", "html-body", "json", "range", "partial-status", "truncated", "extra-bytes", "bad-length", "large-header", "large-body", "compressed", "expired"])
+    (b"preview", {"content-type": "image/jpeg"}, 200, UnsupportedMedia),
+    (b"\xff\xd8\xffpreview", {"content-type": "video/mp4"}, 200, UnsupportedMedia),
+    (b"RIFF\x00\x00\x00\x00WEBPpreview", {"content-type": "application/octet-stream"}, 200, UnsupportedMedia),
+], ids=["empty", "html-type", "html-body", "json", "range", "partial-status", "truncated", "extra-bytes", "bad-length", "large-header", "large-body", "compressed", "expired", "image-mime", "jpeg-as-video", "webp-as-video"])
 @pytest.mark.asyncio
 async def test_invalid_source_aborts_stream(body, headers, status, error):
     source = SourceStream(body)
@@ -120,8 +126,10 @@ async def test_invalid_source_aborts_stream(body, headers, status, error):
         assert file.source_error is caught.value
         assert file.bytes_sent <= 1024 * 1024
         assert "secret" not in str(caught.value)
-        if headers.get("content-length") == str(1024 * 1024 + 1):
+        if headers.get("content-length") == str(1024 * 1024 + 1) or headers.get("content-type") == "image/jpeg":
             assert source.produced == 0
+        if b"preview" in body:
+            assert file.bytes_sent == 0
     assert source.closed
 
 
@@ -248,22 +256,43 @@ def test_instaloader_fallback_closes_http_session(failure):
 
 
 @pytest.mark.asyncio
-async def test_real_aiogram_multipart_relays_before_download_finishes(tmp_path):
+@pytest.mark.parametrize("playable", [False, True], ids=["raw-bytes", "generated-mp4"])
+async def test_real_aiogram_multipart_relays_before_download_finishes(tmp_path, playable):
     """Two loopback HTTP endpoints; never contacts Instagram or Telegram."""
     first_uploaded = asyncio.Event()
     upstream_finished = asyncio.Event()
     received_hash = hashlib.sha256()
-    expected_hash = hashlib.sha256()
-    block = bytes(range(256)) * 256
-    for _ in range(32):
-        expected_hash.update(block)
+    sample = bytes(range(256)) * (STREAM_CHUNK_SIZE // 256)
+    received_video = None
+    if playable:
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            pytest.skip("FFmpeg/ffprobe required")
+        fixture = tmp_path / "fixture.mp4"
+        await asyncio.to_thread(
+            subprocess.run,
+            ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=24",
+             "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-c:v", "libx264",
+             "-threads", "1", "-c:a", "aac", "-movflags", "+faststart", str(fixture)],
+            check=True, capture_output=True, timeout=15,
+        )
+        sample = fixture.read_bytes()
+        fixture.unlink()
+        received_video = bytearray()
+
+    total_bytes = 32 * STREAM_CHUNK_SIZE
+    if playable:
+        free_box_size = total_bytes - len(sample)
+        payload = sample + struct.pack(">I4s", free_box_size, b"free") + bytes(free_box_size - 8)
+    else:
+        payload = sample * 32
+    expected_hash = hashlib.sha256(payload)
 
     async def source_handler(request):
-        response = web.StreamResponse(headers={"Content-Type": "video/mp4", "Content-Length": str(len(block) * 32)})
+        response = web.StreamResponse(headers={"Content-Type": "video/mp4", "Content-Length": str(total_bytes)})
         await response.prepare(request)
-        for index in range(32):
-            await response.write(block)
-            if index == 3:
+        for offset in range(0, total_bytes, STREAM_CHUNK_SIZE):
+            await response.write(payload[offset:offset + STREAM_CHUNK_SIZE])
+            if offset == 3 * STREAM_CHUNK_SIZE:
                 await asyncio.wait_for(first_uploaded.wait(), timeout=5)
         upstream_finished.set()
         await response.write_eof()
@@ -280,6 +309,8 @@ async def test_real_aiogram_multipart_relays_before_download_finishes(tmp_path):
                     assert not upstream_finished.is_set()
                     first_uploaded.set()
                 received_hash.update(chunk)
+                if received_video is not None:
+                    received_video.extend(chunk)
         return web.json_response({"ok": True, "result": {"message_id": 2, "date": 0, "chat": {"id": 1, "type": "private"}}})
 
     app = web.Application()
@@ -304,3 +335,13 @@ async def test_real_aiogram_multipart_relays_before_download_finishes(tmp_path):
     assert first_uploaded.is_set() and upstream_finished.is_set()
     assert received_hash.digest() == expected_hash.digest()
     assert not list(tmp_path.iterdir())
+    if received_video is not None:
+        captured = tmp_path / "received.mp4"
+        captured.write_bytes(received_video)
+        probe = await asyncio.to_thread(
+            subprocess.run,
+            ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,codec_type",
+             "-of", "csv=p=0", str(captured)],
+            check=True, capture_output=True, text=True, timeout=10,
+        )
+        assert probe.stdout.splitlines() == ["h264,video", "aac,audio"]

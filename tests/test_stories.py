@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from instaloader.exceptions import LoginRequiredException
 import pytest
 from yt_dlp.utils import DownloadError
 
@@ -59,7 +60,7 @@ def test_missing_story_does_not_download_other_stories(cookies):
         downloader._extract_story("https://www.instagram.com/stories/person/123/")
 
 
-def test_username_story_link_returns_all_active_media(cookies):
+async def test_username_story_link_returns_all_active_media(cookies):
     downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True))
     story = MagicMock()
     story.get_items.return_value = [
@@ -71,8 +72,18 @@ def test_username_story_link_returns_all_active_media(cookies):
     with patch("app.downloader.instaloader.Instaloader", return_value=loader), patch(
         "app.downloader.instaloader.Profile.from_username", return_value=MagicMock(userid=42)
     ):
-        result = downloader._extract_story("https://www.instagram.com/stories/person/")
-    assert [e["ext"] for e in result["entries"]] == ["jpg", "mp4"]
+        result = await downloader.resolve("https://www.instagram.com/stories/fixture_profile/")
+    assert [item.media_type for item in result.items] == ["photo", "video"]
+
+
+async def test_username_story_with_rejected_session_requires_login(cookies):
+    settings = Settings(INSTAGRAM_COOKIES_FILE=str(cookies), INSTAGRAM_STORY_COOKIES_ENABLED=True)
+    downloader = InstagramDownloader(settings)
+    with (
+        patch("app.downloader.instaloader.Profile.from_username", side_effect=LoginRequiredException()),
+        pytest.raises(AuthenticationRequired, match="Instagram sessiyasi ishlamayapti"),
+    ):
+        await downloader.resolve("https://www.instagram.com/stories/fixture_profile/")
 
 
 @pytest.mark.parametrize("kind", ["missing", "expired", "empty", "wrong-domain", "malformed"])

@@ -447,7 +447,7 @@ class InstagramDownloader:
         for candidate in candidates:
             if not self._is_direct_media(candidate) or candidate.get("vcodec") == "none":
                 continue
-            if candidate["url"] in seen:
+            if candidate["url"] in seen or not self._format_fits(candidate):
                 continue
             seen.add(candidate["url"])
             # At most two alternatives per extraction; avoid probing every
@@ -578,6 +578,10 @@ class InstagramDownloader:
                             (perf_counter() - chain_started) * 1000,
                             type(retry_exc).__name__,
                         )
+                        # An explicit access refusal supersedes the empty response.
+                        retry_error = self._map_download_error(retry_exc)
+                        if isinstance(retry_error, PrivateMedia):
+                            raise retry_error from None
 
                 if is_no_video or is_empty_response or is_media_api_error:
                     logger.info("trying_instaloader_fallback")
@@ -888,6 +892,8 @@ class InstagramDownloader:
                 headers={"User-Agent": "Mozilla/5.0"},
             ) as client:
                 response = client.get(source_url)
+                if response.url.path.rstrip("/") == "/accounts/login":
+                    raise PrivateMedia("Bu kontentga kirish uchun Instagram login talab qilinmoqda.")
                 response.raise_for_status()
         except httpx.HTTPError:
             raise UnsupportedMedia("Instagram post sahifasini ochib bo‘lmadi.") from None
@@ -962,16 +968,11 @@ class InstagramDownloader:
             item for item in (entry.get("formats") or [])
             if self._is_direct_media(item) and item.get("vcodec") != "none"
         ]
-        if not media_url or (
-            self._audio_rank(entry) < max(
-                (self._audio_rank(item) for item in formats), default=-1,
-            )
-        ):
-            if formats:
-                selected = max(
-                    formats,
-                    key=self._format_rank,
-                )
+        if formats:
+            selected = max(formats, key=lambda candidate: (self._format_fits(candidate), self._format_rank(candidate)))
+            if not media_url or (self._format_fits(entry), self._audio_rank(entry)) < (
+                self._format_fits(selected), self._audio_rank(selected),
+            ):
                 # Parent fields describe the previously selected rendition.
                 # Its size/dimensions/codecs must not leak into a different
                 # direct file when that file has no corresponding metadata.
@@ -987,7 +988,7 @@ class InstagramDownloader:
         title = str(entry.get("title") or entry.get("id") or f"instagram_media_{index}")
         title = SAFE_FILENAME.sub("_", title).strip("._")[:80] or f"media_{index}"
         filename = f"{title}.{ext}"
-        size = entry.get("filesize") or entry.get("filesize_approx")
+        size = self._positive_dimension(entry.get("filesize") or entry.get("filesize_approx"))
         headers = {
             str(key): str(value)
             for key, value in (entry.get("http_headers") or {}).items()
@@ -998,7 +999,7 @@ class InstagramDownloader:
             url=str(media_url),
             filename=filename,
             media_type=media_type,
-            size=int(size) if size else None,
+            size=size,
             headers=headers,
             width=self._positive_dimension(entry.get("width")),
             height=self._positive_dimension(entry.get("height")),
@@ -1021,6 +1022,10 @@ class InstagramDownloader:
             if useful:
                 return min(useful)[1]
         return entry.get('thumbnail') or next((thumb['url'] for thumb in reversed(thumbnails)), None)
+
+    def _format_fits(self, entry: dict[str, Any]) -> bool:
+        size = self._positive_dimension(entry.get("filesize") or entry.get("filesize_approx"))
+        return size is None or size <= self.settings.max_media_size_bytes
 
     @staticmethod
     def _audio_rank(entry: dict[str, Any]) -> int:
@@ -1121,6 +1126,8 @@ class InstagramDownloader:
                 "Instagram bu postni hozircha ochib bermayapti. "
                 "Havola ochiqligini tekshiring yoki keyinroq qayta urinib ko‘ring."
             )
+        if "this content isn't available to everyone" in message:
+            return PrivateMedia("Instagram bu postni faqat ayrim auditoriyaga ko‘rsatadi.")
         if any(word in message for word in ("you need to log in", "login required", "sign in")):
             return PrivateMedia("Bu kontentga kirish uchun Instagram login talab qilinmoqda.")
         if "private" in message:

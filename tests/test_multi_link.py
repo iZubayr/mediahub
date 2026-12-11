@@ -120,7 +120,11 @@ async def test_rejected_batch_is_reported_once_before_scheduling(monkeypatch, de
 
 
 @pytest.mark.asyncio
-async def test_single_link_still_works_as_before(monkeypatch) -> None:
+@pytest.mark.parametrize("url", [
+    "https://www.instagram.com/reel/ABC123/",
+    "https://www.instagram.com/p/FixturePost_A1/",
+])
+async def test_single_link_still_works_as_before(monkeypatch, url) -> None:
     settings = _settings(monkeypatch)
 
     class FakePool:
@@ -131,13 +135,13 @@ async def test_single_link_still_works_as_before(monkeypatch) -> None:
 
     dispatcher = create_dispatcher(settings, FakePool())
     bot = _make_bot()
-    message = _make_message("https://www.instagram.com/reel/ABC123/")
+    message = _make_message(url)
     update = Update(update_id=2, message=message)
 
     await dispatcher.feed_update(bot, update)
 
     enqueue_mock.assert_awaited_once()
-    assert enqueue_mock.call_args.args[0].source_url == "https://www.instagram.com/reel/ABC123/"
+    assert enqueue_mock.call_args.args[0].source_url == url
 
 
 @pytest.mark.asyncio
@@ -163,8 +167,13 @@ async def test_story_link_is_enqueued_for_an_admin_only(monkeypatch, tmp_path) -
 
 
 @pytest.mark.asyncio
-async def test_admin_story_does_not_read_cookie_without_explicit_opt_in(monkeypatch) -> None:
-    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_COOKIES_FILE="unused-owner-session")
+@pytest.mark.parametrize("url", [
+    "https://instagram.com/stories/person/123/",
+    "https://www.instagram.com/stories/fixture_profile/",
+])
+async def test_admin_story_does_not_read_cookie_without_explicit_opt_in(monkeypatch, url) -> None:
+    settings = _settings(monkeypatch, ADMIN_IDS="555", INSTAGRAM_COOKIES_FILE="unused-owner-session",
+        INSTAGRAM_STORY_COOKIES_ENABLED="false", STORY_ANONYMOUS_PROVIDER="disabled")
     enqueue = AsyncMock()
     read_session = MagicMock(side_effect=AssertionError("Disabled story cookies must not be read"))
     monkeypatch.setattr("app.queue.DownloadQueue.enqueue_with_slot", enqueue)
@@ -172,9 +181,10 @@ async def test_admin_story_does_not_read_cookie_without_explicit_opt_in(monkeypa
     dispatcher = create_dispatcher(settings, MagicMock())
     bot = _make_bot()
     await dispatcher.feed_update(bot, Update(update_id=400,
-        message=_make_message("https://instagram.com/stories/person/123/", user_id=555)))
+        message=_make_message(url, user_id=555)))
     read_session.assert_not_called()
     enqueue.assert_not_awaited()
+    assert "Public story olish xizmati yoqilmagan" in bot.call_args.args[0].text
 
 
 @pytest.mark.asyncio

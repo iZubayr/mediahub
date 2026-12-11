@@ -7,7 +7,7 @@ from yt_dlp.utils import DownloadError
 
 from app.config import Settings
 from app.downloader import InstagramDownloader, _optional_thumbnail
-from app.errors import MediaNotFound, UnsupportedMedia
+from app.errors import MediaNotFound, MediaTooLarge, PrivateMedia, UnsupportedMedia
 
 
 def _open_graph(downloader, html):
@@ -360,3 +360,47 @@ async def test_warm_session_only_initializes_the_anonymous_instagram_extractor(m
     assert not downloader.warm_session()
     assert client.get_info_extractor.call_count==1
     await downloader.close()
+
+
+@pytest.mark.parametrize("selected_size", [{"filesize": 2 * 1024 * 1024}, {"filesize_approx": 2 * 1024 * 1024}])
+async def test_resolve_chooses_complete_video_within_cap(selected_size):
+    url = "https://www.instagram.com/p/FixturePost_A1/"
+    smaller = {"url": "https://cdn.test/small.mp4", "ext": "mp4", "acodec": "aac",
+               "height": 480, "filesize": 1024 * 1024}
+    larger = {"url": "https://cdn.test/large.mp4", "ext": "mp4", "acodec": "aac",
+              "height": 1080, **selected_size}
+    downloader = InstagramDownloader(Settings(MAX_MEDIA_SIZE_MB=1))
+    with patch("app.downloader.YoutubeDL.extract_info", return_value={**larger, "formats": [larger, smaller]}):
+        result = await downloader.resolve(url)
+    assert [(item.url, item.height, item.size) for item in result.items] == [
+        (smaller["url"], 480, 1024 * 1024),
+    ]
+
+
+async def test_resolve_rejects_video_when_all_direct_formats_exceed_cap():
+    larger = {"url": "https://cdn.test/large.mp4", "ext": "mp4", "acodec": "aac", "filesize": 2 * 1024 * 1024}
+    downloader = InstagramDownloader(Settings(MAX_MEDIA_SIZE_MB=1))
+    with (
+        patch("app.downloader.YoutubeDL.extract_info", return_value={**larger, "formats": [larger]}),
+        pytest.raises(MediaTooLarge),
+    ):
+        await downloader.resolve("https://www.instagram.com/reel/example/")
+
+
+async def test_login_redirect_from_open_graph_never_sends_the_login_page_image():
+    url = "https://www.instagram.com/p/FixturePost_A1/"
+    downloader = InstagramDownloader(Settings())
+    login = httpx.Response(
+        200, request=httpx.Request("GET", "https://www.instagram.com/accounts/login/"),
+        text='<meta property="og:image" content="https://cdn.test/login-page.jpg">',
+    )
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.get.return_value = login
+    with (
+        patch("app.downloader.YoutubeDL.extract_info", side_effect=DownloadError("No video formats found")),
+        patch.object(downloader, "_extract_via_instaloader", side_effect=UnsupportedMedia("No public media")),
+        patch("app.downloader.httpx.Client", return_value=client),
+        pytest.raises(PrivateMedia, match="login talab qilinmoqda"),
+    ):
+        await downloader.resolve(url)

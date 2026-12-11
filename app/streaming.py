@@ -14,6 +14,10 @@ if TYPE_CHECKING:
     from .downloader import MediaItem
 
 
+_IMAGE_SIGNATURES = (b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a")
+_VIDEO_PREVIEW_ERROR = "Instagram video o‘rniga rasm qaytardi. Qayta urinib ko‘ring."
+
+
 class StreamingInputFile(InputFile):
     """Read the next source chunk only when Telegram's uploader requests it.
 
@@ -47,6 +51,9 @@ class StreamingInputFile(InputFile):
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 if content_type.startswith("text/") or content_type in {"application/json", "application/xhtml+xml"}:
                     raise UnsupportedMedia("Instagram media o‘rniga xato sahifasini qaytardi. Qayta urinib ko‘ring.")
+                video = self.item.media_type == "video"
+                if video and content_type.startswith("image/"):
+                    raise UnsupportedMedia(_VIDEO_PREVIEW_ERROR)
                 if response.status_code == 206 or "content-range" in response.headers:
                     raise UnsupportedMedia("Instagram faylning faqat bir qismini qaytardi. Qayta urinib ko‘ring.")
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
@@ -65,6 +72,11 @@ class StreamingInputFile(InputFile):
                         raise UnsupportedMedia("Instagram media hajmi javobga mos emas. Qayta urinib ko‘ring.")
                     if not self.bytes_sent and chunk.lstrip().lower().startswith((b"<!doctype html", b"<html", b"{\"")):
                         raise UnsupportedMedia("Instagram media o‘rniga xato sahifasini qaytardi. Qayta urinib ko‘ring.")
+                    if video and not self.bytes_sent and (
+                        chunk.startswith(_IMAGE_SIGNATURES)
+                        or (chunk.startswith(b"RIFF") and chunk[8:12] == b"WEBP")
+                    ):
+                        raise UnsupportedMedia(_VIDEO_PREVIEW_ERROR)
                     self.bytes_sent = received
                     yield chunk
                 if not self.bytes_sent or (expected is not None and self.bytes_sent != expected):
