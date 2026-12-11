@@ -7,6 +7,7 @@ import pytest
 from app import worker
 from app.config import Settings
 from app.downloader import MediaItem, ResolveResult
+from app.errors import PrivateMedia
 from app.media_cache import CachedTelegramMedia
 from app.models import DownloadJob
 
@@ -32,11 +33,14 @@ def delivery(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_valid_file_id_cache_skips_instagram_resolve(delivery, monkeypatch) -> None:
+async def test_public_file_id_reuses_delivery_after_access_check(delivery, monkeypatch) -> None:
     bot, pool, queue, limiter, downloader, settings, job, history = delivery
     cached = CachedTelegramMedia("telegram-file-id", "video")
     load = AsyncMock(return_value=cached)
     send = AsyncMock()
+    downloader.resolve = AsyncMock(return_value=ResolveResult(items=[
+        MediaItem("https://cdn.test/video.mp4", "video.mp4", "video"),
+    ]))
     monkeypatch.setattr(worker, "load_cached_media", load)
     monkeypatch.setattr(worker, "send_cached_item", send)
 
@@ -44,7 +48,42 @@ async def test_valid_file_id_cache_skips_instagram_resolve(delivery, monkeypatch
 
     load.assert_awaited_once_with(pool, job.source_url, 60)
     send.assert_awaited_once_with(bot, pool, settings, job, cached)
-    downloader.resolve.assert_not_called()
+    downloader.resolve.assert_awaited_once_with(job.source_url)
+
+
+@pytest.mark.asyncio
+async def test_cached_post_is_not_sent_after_access_is_revoked(delivery, monkeypatch):
+    bot, pool, queue, limiter, downloader, settings, job, _ = delivery
+    downloader.resolve = AsyncMock(side_effect=PrivateMedia("Instagram access was revoked."))
+    send, stream = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(worker, "load_cached_media", AsyncMock(return_value=CachedTelegramMedia("previously-public", "video")))
+    monkeypatch.setattr(worker, "send_cached_item", send)
+    monkeypatch.setattr(worker, "_send_items_with_heartbeat", stream)
+
+    await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
+
+    downloader.resolve.assert_awaited_once_with(job.source_url)
+    send.assert_not_awaited()
+    stream.assert_not_awaited()
+    assert "access was revoked" in bot.edit_message_text.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_incomplete_post_does_not_authorize_cached_video(delivery, monkeypatch):
+    bot, pool, queue, limiter, downloader, settings, job, _ = delivery
+    preview = ResolveResult(items=[MediaItem("https://cdn.test/preview.jpg", "preview.jpg", "photo")], partial=True)
+    downloader.resolve = AsyncMock(return_value=preview)
+    send, stream = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(worker, "load_cached_media", AsyncMock(return_value=CachedTelegramMedia("previously-public", "video")))
+    monkeypatch.setattr(worker, "send_cached_item", send)
+    monkeypatch.setattr(worker, "_send_items_with_heartbeat", stream)
+
+    await worker.process_job(bot, pool, queue, limiter, downloader, settings, job)
+
+    downloader.resolve.assert_awaited_once_with(job.source_url)
+    send.assert_not_awaited()
+    stream.assert_awaited_once()
+    assert stream.await_args.args[5] == preview.items
 
 
 @pytest.mark.asyncio

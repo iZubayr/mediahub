@@ -262,12 +262,13 @@ yubormang: navbat commit’i va claim vaqti bir-birini qisman qoplaydi.
 - Instagram resolve natijasi 30 soniya process-local saqlanadi va bir xil
   parallel resolve’lar bitta requestni bo‘lishadi. Cookie bilan olinadigan story
   keshlanmaydi; akkauntsiz provayder metadata keshi alohida 30 soniya/2 MiB.
-- Muvaffaqiyatli, to‘liq single-item public post/Reel Telegram `file_id`i
-  24 soat saqlanadi. Cache hit Instagram resolve/streamni butunlay chetlab
-  o‘tadi; Telegram IDni rad etsa u o‘chirilib, shu job normal oqimda davom etadi.
-  Carousel, partial va story natijalari bu fast-pathga kirmaydi. TTL’larni
-  `0` qilish tegishli cache’ni o‘chiradi. Video baytlari DB/disk/RAM cache’da
-  saqlanmaydi va alohida Redis serveri kerak emas.
+- Muvaffaqiyatli, to‘liq, bitta faylli public post/Reel uchun Telegram
+  `file_id` 24 soat saqlanadi. Bot o‘sha post hali ham ochiq ekanini
+  qisqa muddatli metadata natijasi orqali tekshiradi. Mos natija bo‘lsa,
+  fayl Telegram keshidan yuboriladi. Telegram ID’ni rad etsa, ID keshdan
+  o‘chiriladi va tasdiqlangan media oqim orqali yuboriladi. Story uchun
+  kesh akkaunt ruxsati va Story muddatiga bog‘liq. Video baytlari keshga
+  yozilmaydi.
 
 Hozirgi deploy tekshiruvda `DATABASE_URL` hosti `eu-west-3` —
 [Supabase Paris](https://supabase.com/docs/guides/platform/regions);

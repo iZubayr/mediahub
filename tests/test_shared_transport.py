@@ -63,11 +63,14 @@ async def test_ten_transfers_share_one_bounded_client_without_buffering_whole_fi
 
 
 @pytest.mark.asyncio
-async def test_audio_cache_hit_avoids_instagram_download_and_encoding(monkeypatch):
+async def test_audio_cache_hit_checks_access_without_download_or_encoding(monkeypatch):
+    from app.downloader import ResolveResult
     from app.media_cache import CachedTelegramMedia
     bot = MagicMock(send_audio=AsyncMock(), delete_message=AsyncMock())
     queue = MagicMock(acknowledge=AsyncMock(), touch=AsyncMock())
-    downloader = MagicMock(resolve=AsyncMock(), cleanup=AsyncMock())
+    downloader = MagicMock(resolve=AsyncMock(return_value=ResolveResult(items=[
+        MediaItem("https://cdn.test/video.mp4", "video.mp4", "video"),
+    ])), cleanup=AsyncMock())
     request = DownloadJob.create(user_id=1, chat_id=2, status_message_id=3, source_url="https://instagram.com/p/x/", audio_only=True)
     monkeypatch.setattr(worker, "bot_audio_cover", AsyncMock(return_value=b"avatar"))
     read = AsyncMock(return_value=CachedTelegramMedia("saved-mp3", "audio"))
@@ -81,7 +84,7 @@ async def test_audio_cache_hit_avoids_instagram_download_and_encoding(monkeypatc
     assert bot.send_audio.await_args.kwargs["audio"] == "saved-mp3"
     assert read.await_args.kwargs["variant"].startswith("audio:m4a-copy-mp3-v2:")
     prepare.assert_not_awaited()
-    downloader.resolve.assert_not_awaited()
+    downloader.resolve.assert_awaited_once_with(request.source_url)
 
 
 def test_audio_and_avatar_changes_cannot_reuse_the_video_cache():

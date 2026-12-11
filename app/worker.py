@@ -560,6 +560,16 @@ async def process_job(
                 type(cache_error).__name__,
             )
 
+        result = None
+        if cached is not None and not story:
+            # A durable Telegram file ID does not prove the post is still public.
+            resolve_started = perf_counter()
+            result = await downloader.resolve(job.source_url)
+            logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
+            source_type = "video" if job.audio_only else cached.media_type
+            if result.partial or len(result.items) != 1 or result.items[0].media_type != source_type:
+                cached = None
+
         if cached is not None:
             notify_status_text(bot, job, pool, "uploading", index=1, total=1)
             try:
@@ -582,14 +592,15 @@ async def process_job(
                 item_count = 1
 
         if not cache_hit:
-            resolve_started = perf_counter()
-            if is_story_url(job.source_url) and job.user_id not in settings.admin_id_set:
-                # Public mode must never borrow the owner's cookie session,
-                # even if it could see a private profile that this user cannot.
-                result = await downloader.resolve(job.source_url, allow_story_session=False)
-            else:
-                result = await downloader.resolve(job.source_url)
-            logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
+            if result is None:
+                resolve_started = perf_counter()
+                if story and job.user_id not in settings.admin_id_set:
+                    # Public mode must never borrow the owner's cookie session,
+                    # even if it could see a private profile that this user cannot.
+                    result = await downloader.resolve(job.source_url, allow_story_session=False)
+                else:
+                    result = await downloader.resolve(job.source_url)
+                logger.info("media_resolved job_id=%s elapsed_ms=%.0f", job.job_id, (perf_counter() - resolve_started) * 1000)
             items = result.items
             total = len(items)
             item_count = total
