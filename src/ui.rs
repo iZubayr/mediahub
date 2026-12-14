@@ -41,7 +41,7 @@ fn definition(k: &str) -> Option<&'static Text> {
 fn button(label: &str, action: &str) -> Value {
     json!([{"text":label,"callback_data":format!("admin:{action}")}])
 }
-const ADMIN: &str = "🛠 Admin panel";
+const ADMIN: &str = "🛠 Boshqaruv paneli";
 type Channel = (i64, String, Option<String>, Option<String>);
 fn valid_template(def: &Text, value: &str) -> bool {
     let max = if def.key.starts_with("media_caption") {
@@ -93,7 +93,9 @@ impl App {
             .await
             .unwrap_or(false);
             if !custom {
-                v.push_str("\n\nOchiq profilning faol story havolasini ham yuborishingiz mumkin.")
+                v.push_str(
+                    "\n\nOchiq profilning faol storisini yuklash uchun uning havolasini yuboring.",
+                )
             }
         }
         self.messages.put(k.into(), v.clone(), 15);
@@ -175,7 +177,7 @@ impl App {
                 rows.push(button("➕ Kanal qo‘shish", "addchannel"));
             }
             "texts" => {
-                text = "Matnni tanlang".into();
+                text = "Tahrirlamoqchi bo‘lgan matnni tanlang".into();
                 let mut seen = std::collections::HashSet::new();
                 for d in TEXTS.iter() {
                     if k.is_empty() && seen.insert(&d.group) {
@@ -482,7 +484,10 @@ impl App {
         };
         if private {
             let key = format!("admin:{user}");
-            if matches!(cmd, "/admin" | "/stats" | "/channels" | "/story") || input == ADMIN {
+            if matches!(cmd, "/admin" | "/stats" | "/channels" | "/story")
+                || input == ADMIN
+                || input == "🛠 Admin panel"
+            {
                 return self
                     .panel(
                         user,
@@ -612,5 +617,23 @@ impl App {
             self.edit(chat, status, &self.text(key).await).await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    #[test]
+    fn all_default_texts_follow_the_template_contract() {
+        let mut keys = std::collections::HashSet::new();
+        for def in TEXTS.iter() {
+            assert!(keys.insert(&def.key), "duplicate key {}", def.key);
+            assert!(
+                valid_template(def, &def.default),
+                "invalid default {}",
+                def.key
+            );
+        }
     }
 }

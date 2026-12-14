@@ -75,7 +75,7 @@ pub fn buttons(s: &Source, i: usize, music: bool) -> Value {
     let code = format!("{}:{}:{i}", s.kind, s.code);
     let mut row = vec![];
     if music {
-        row.push(json!({"text":"🎵 Find music","callback_data":format!("music:find:{code}")}))
+        row.push(json!({"text":"🎵 Qo‘shiqni topish","callback_data":format!("music:find:{code}")}))
     }
     row.push(json!({"text":"🎧 Video audiosi","callback_data":format!("audio:post:{code}")}));
     json!({"inline_keyboard":[row]})

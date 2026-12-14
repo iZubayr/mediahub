@@ -314,7 +314,7 @@ impl App {
             self.edit(
                 j.chat,
                 j.status,
-                "Yuklash uzildi. Chatni tekshiring, media kelmagan bo‘lsa qayta yuboring.",
+                "Yuklash uzildi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.",
             )
             .await;
             return false;
@@ -349,7 +349,7 @@ impl App {
         .await;
         if let Err(err) = res {
             let reason = err.downcast_ref::<Problem>().copied();
-            let msg=reason.map(Problem::message).unwrap_or("Telegram yuborishni tasdiqlamadi. Chatni tekshiring va kerak bo‘lsa qayta urinib ko‘ring.");
+            let msg=reason.map(Problem::message).unwrap_or("Telegram fayl yuborilganini tasdiqlamadi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.");
             tracing::warn!(?reason,job=%j.id,"delivery failed");
             self.edit(j.chat, j.status, msg).await;
             if matches!(reason, Some(Problem::Session | Problem::Tool) | None) {

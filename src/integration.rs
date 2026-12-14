@@ -178,6 +178,75 @@ async fn pipeline() -> Result<()> {
         );
         assert!(!records[before..].iter().any(|(m, _)| m == "sendMessage"));
     }
+    for item_count in [11, 12] {
+        let story = Source::parse("https://www.instagram.com/stories/fixture/")?;
+        let items: Vec<Item> = (1..=item_count)
+            .map(|i| Item {
+                url: format!("https://fixture.cdninstagram.com/{i}.jpg"),
+                alternatives: vec![],
+                thumb: None,
+                video: false,
+                audible: None,
+                dimensions: None,
+                expires: Some(now() + 300),
+                identity: i.to_string(),
+            })
+            .collect();
+        app.metadata.put(story.link(), items.clone(), 60);
+        for (i, it) in items.iter().enumerate() {
+            app.put_file(
+                &app.cache_key(&story, it),
+                &format!("story-{}", i + 1),
+                "photo",
+                60,
+            )
+            .await;
+        }
+        let before = sent.lock().unwrap().len();
+        let job = Job {
+            id: Uuid::new_v4(),
+            chat: 42,
+            user: 42,
+            status: 999,
+            source: story.link(),
+            audio: false,
+            interrupted: false,
+        };
+        assert!(app.deliver(&job).await, "{item_count} story photos");
+        let calls = sent.lock().unwrap();
+        let story_calls: Vec<_> = calls[before..]
+            .iter()
+            .filter(|(method, _)| method == "sendPhoto")
+            .collect();
+        assert_eq!(story_calls.len(), item_count);
+        for (i, (_, payload)) in story_calls.iter().enumerate() {
+            assert_eq!(payload["photo"], format!("story-{}", i + 1));
+            assert!(
+                payload["caption"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!(" • {}/{item_count}", i + 1))
+            );
+        }
+        assert!(
+            !calls[before..]
+                .iter()
+                .any(|(method, _)| method == "sendMediaGroup")
+        );
+    }
+    let help = app.text("help").await;
+    assert!(help.contains("{requests_per_minute}"));
+    assert!(help.contains("{daily_download_limit}"));
+    assert!(help.contains("faol storisini"));
+    assert!(app.text("uploading").await.contains("{index}/{total}"));
+    sqlx::query(
+        "INSERT INTO mediahub_texts(text_key,text_value) VALUES ('start','Tanlangan salomlashuv')",
+    )
+    .execute(&db)
+    .await?;
+    app.messages.remove("start");
+    assert_eq!(app.text("start").await, "Tanlangan salomlashuv");
+
     db.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&root)

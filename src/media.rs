@@ -35,33 +35,33 @@ pub enum Problem {
 impl Problem {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Invalid => "Instagram post, Reel yoki story havolasini tekshiring.",
+            Self::Invalid => "Instagram’dagi Reel, post yoki storis havolasini tekshiring.",
             Self::Expired => {
-                "Bu story topilmadi. Muddati tugagan yoki o‘chirilgan bo‘lishi mumkin."
+                "Storis topilmadi. Instagram’dagi havolani tekshiring yoki boshqa faol storisni yuboring."
             }
             Self::Age => {
-                "Instagram yoshni tasdiqlashni talab qilmoqda. Videoni ko‘rishga ruxsati bor tasdiqlangan akkaunt kerak."
+                "Instagram bu videoni ko‘rish uchun yoshni tasdiqlashni so‘rayapti. Bot uni yuklay olmaydi."
             }
             Self::Audience => {
-                "Instagram bu postni faqat ayrim auditoriyaga ko‘rsatmoqda. Ochiq nusxasi hozir mavjud emas."
+                "Instagram bu postni faqat ayrim foydalanuvchilarga ko‘rsatyapti. Bot uni yuklay olmaydi."
             }
-            Self::Login => "Instagram bu kontent uchun tizimga kirishni talab qilmoqda.",
-            Self::Session => {
-                "Instagram sessiyasi ishlamadi. Admin cookie fayli va sessiya muddatini tekshirishi kerak."
+            Self::Login => {
+                "Bu kontentni ko‘rish uchun Instagram’ga kirish kerak. Bot uni yuklay olmaydi."
             }
+            Self::Session => "Bot Instagram’ga ulana olmadi. Keyinroq qayta urinib ko‘ring.",
             Self::Private => "Yopiq akkauntdagi kontentni yuklab bo‘lmaydi.",
             Self::StoryProvider => {
-                "Ochiq story xizmati hozir so‘rovni qabul qilmadi. Birozdan so‘ng qayta urinib ko‘ring."
+                "Storis xizmati vaqtincha javob bermayapti. Birozdan keyin qayta urinib ko‘ring."
             }
             Self::Limited => {
                 "Instagram so‘rovlarni vaqtincha chekladi. Keyinroq qayta urinib ko‘ring."
             }
-            Self::Missing => "Media topilmadi yoki ochiq ko‘rinmayapti.",
-            Self::Unavailable => "Media xizmati javob bermadi. Keyinroq qayta urinib ko‘ring.",
-            Self::Size => "Fayl yuklash chegarasidan katta.",
+            Self::Missing => "Fayl topilmadi. Havolani Instagram’da ochib tekshiring.",
+            Self::Unavailable => "Faylni ola olmadik. Birozdan keyin qayta urinib ko‘ring.",
+            Self::Size => "Fayl bot yubora oladigan hajmdan katta.",
             Self::Audio => "Videoda audio topilmadi.",
             Self::Timeout => "Yuklash vaqti tugadi. Keyinroq urinib ko‘ring.",
-            Self::Tool => "Serverda media vositasi ishlamayapti.",
+            Self::Tool => "Bot hozir bu faylni tayyorlay olmayapti. Keyinroq qayta urinib ko‘ring.",
         }
     }
 }

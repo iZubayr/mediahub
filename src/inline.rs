@@ -32,7 +32,7 @@ impl App {
     pub async fn inline_query(&self, q: &Value) -> Result<()> {
         let user = q["from"]["id"].as_i64().context("user")?;
         let mut param = "inline_help".to_owned();
-        let mut label = "Instagram havolasini yozing";
+        let mut label = "Instagram havolasini kiriting";
         let mut results = vec![];
         let query = links(q["query"].as_str().unwrap_or(""));
         if let [Ok(s)] = query.as_slice()
@@ -64,7 +64,7 @@ impl App {
             if !it.valid() {
                 continue;
             }
-            let mut v = json!({"type":it.kind(),"id":hash(format!("{}:{i}",s.link())),"caption":caption,"parse_mode":"HTML","title":format!("Instagram {} • {}",it.kind(),i+1)});
+            let mut v = json!({"type":it.kind(),"id":hash(format!("{}:{i}",s.link())),"caption":caption,"parse_mode":"HTML","title":format!("Instagram: {} {}", if it.video { "Video" } else { "Rasm" }, i + 1)});
             let ttl = if s.story() && it.identity.is_empty() {
                 0
             } else if s.story() {
