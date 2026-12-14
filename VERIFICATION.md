@@ -1,5 +1,24 @@
 # Rust versiyasini tekshirish — 2026-12-13
 
+## 2026-12-14: deploydan keyingi regressiya sinovlari
+
+- AlwaysData'da Python `e31c0e5` qayta ishga tushirildi. PostgreSQL
+  zaxiradan qaytarilmadi; Rust tuzatishlari serverga yuborilmadi.
+- `Dd1GcxHMJyQ` Reel fayli H.264/AAC va 720×1280, lekin Telegram
+  eski xabarda 320×320 ko'rsatgan. Xuddi shu ochiq videoni asl o'lchami va
+  davomiyligi bilan bir marta alohida Telegram sinoviga yuborganda,
+  Telegram 720×1280 va 73 soniyani tasdiqladi. Rust o'lchamni mavjud
+  MP4 sarlavha tekshiruvidan oladi; yangi so'rov yoki transkod qo'shilmagan.
+- Admin menyusida callback va qiymat saqlanishi avvalgi xabarni yangilaydi.
+  Ajratilgan PostgreSQL va Telegram mo'ljallagichida 26 ta test o'tdi.
+- `probe-bench` sinovida yangi jarayonda manbani topish: yuborilgan Reel
+  8.014 s, ikkinchi ochiq Reel 5.529 s, share havolasi 6.740 s. Bir
+  jarayondagi takrorlarda manba keshi 1 ms dan kam, CDN'dan dastlabki
+  baytlar javobi alohida o'lchandi. Bu Telegramgacha vaqt emas.
+  Alohida Windows sinovida Telegram'ga 11.2 MiB yuklash 19.6 s bo'ldi.
+- StorySaver so'rovni rad etdi. InSnoop ochiq BBC News storislarini
+  qaytardi, `bookvlog_s` va `itcommunityuzb` uchun faol storis qaytmadi.
+
 ## Anonim storis va auditoriya cheklovi — 2026-12-14
 
 InSnoop anonim provayderi orqali faol BBC News storisi aniq ID bilan

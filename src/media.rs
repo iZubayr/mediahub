@@ -269,6 +269,7 @@ pub struct Item {
     pub thumb: Option<String>,
     pub video: bool,
     pub audible: Option<bool>,
+    pub dimensions: Option<(u32, u32)>,
     pub expires: Option<u64>,
     pub identity: String,
 }
@@ -373,6 +374,7 @@ pub fn item(v: &Value, kind: &str) -> Fetch<Item> {
         thumb,
         video,
         audible,
+        dimensions: None,
         expires: None,
         identity: media_id(v),
     })
@@ -473,6 +475,7 @@ pub fn story_items(data: &Value, src: &Source, time: u64) -> Fetch<Vec<Item>> {
                 thumb: image(s),
                 video,
                 audible: None,
+                dimensions: None,
                 identity: id.clone(),
                 expires: None,
             }
@@ -544,6 +547,7 @@ pub fn insnoop_items(info: &Value, stories: &Value, src: &Source, time: u64) -> 
             thumb: None,
             video,
             audible: None,
+            dimensions: None,
             expires: Some(expiry),
             identity: id,
         });

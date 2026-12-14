@@ -136,8 +136,12 @@ async fn pipeline() -> Result<()> {
     app.settings.put("daily_download_limit".into(), 2, 60);
     let (a, b) = tokio::join!(app.rate(500, 2), app.rate(500, 2));
     assert_ne!(a?.is_some(), b?.is_some());
-    let callback = |id: i64| json!({"callback_query":{"id":"1","data":"admin:stats","from":{"id":id},"message":{"chat":{"id":id}}}});
-    app.handle(callback(42)).await?;
+    let callback = |id: i64, action: &str| {
+        json!({"callback_query":{
+            "id":"1","data":action,"from":{"id":id},"message":{"chat":{"id":id},"message_id":800}
+        }})
+    };
+    app.handle(callback(42, "admin:stats")).await?;
     assert!(
         !sent
             .lock()
@@ -145,13 +149,35 @@ async fn pipeline() -> Result<()> {
             .iter()
             .any(|(_, v)| v["text"].as_str().unwrap_or("").contains("📊 Jami"))
     );
-    app.handle(callback(43)).await?;
+    app.handle(callback(43, "admin:stats")).await?;
     assert!(
         sent.lock()
             .unwrap()
             .iter()
             .any(|(_, v)| v["text"].as_str().unwrap_or("").contains("📊 Jami"))
     );
+    let before = sent.lock().unwrap().len();
+    app.handle(callback(43, "admin:dolimit:daily_download_limit"))
+        .await?;
+    app.handle(json!({"message":{"message_id":801,"from":{"id":43},"chat":{"id":43,"type":"private"},"text":"17"}})).await?;
+    assert_eq!(app.setting("daily_download_limit").await, 17);
+    {
+        let records = sent.lock().unwrap();
+        let updates: Vec<_> = records[before..]
+            .iter()
+            .filter(|(m, _)| m == "editMessageText")
+            .collect();
+        assert_eq!(updates.len(), 2);
+        assert!(updates.iter().all(
+            |(_, v)| v["message_id"] == 800 && v["reply_markup"]["inline_keyboard"].is_array()
+        ));
+        assert!(
+            updates[1].1["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("17"))
+        );
+        assert!(!records[before..].iter().any(|(m, _)| m == "sendMessage"));
+    }
     db.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&root)

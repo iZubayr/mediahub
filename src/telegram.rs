@@ -75,6 +75,13 @@ fn id_of(v: &Value, kind: &str) -> Option<String> {
     };
     f["file_id"].as_str().map(str::to_owned)
 }
+fn set_video_fields(fields: &mut Value, dimensions: Option<(u32, u32)>) {
+    fields["supports_streaming"] = json!(true);
+    if let Some((width, height)) = dimensions {
+        fields["width"] = json!(width);
+        fields["height"] = json!(height);
+    }
+}
 impl App {
     pub async fn tg(&self, method: &str, body: Value) -> Result<Value> {
         call(&self.http, &self.telegram, method, body).await
@@ -155,8 +162,9 @@ impl App {
         .context("audio file_id")
     }
     pub fn cache_key(&self, s: &Source, it: &Item) -> String {
+        let version = if it.dimensions.is_some() { "v4" } else { "v3" };
         hash(format!(
-            "media:v3:{}:{}:{}:{}:{}",
+            "media:{version}:{}:{}:{}:{}:{}",
             self.cfg.bot,
             self.cfg.provider,
             s.link(),
@@ -220,7 +228,7 @@ impl App {
         }
         let mut fields = json!({"chat_id":j.chat,"caption":caption,"parse_mode":"HTML"});
         if it.video {
-            fields["supports_streaming"] = json!(true);
+            set_video_fields(&mut fields, it.dimensions);
             if j.user == j.chat && !s.story() && it.audible != Some(false) {
                 fields["reply_markup"] = crate::audio::buttons(s, index, self.cfg.music);
             }
@@ -353,5 +361,18 @@ impl App {
             self.edit(j.chat, j.status, &self.text("done").await).await
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod video_aspect_tests {
+    use super::*;
+
+    #[test]
+    fn telegram_gets_explicit_portrait_dimensions() {
+        let mut fields = json!({"chat_id":42});
+        set_video_fields(&mut fields, Some((720, 1280)));
+        assert_eq!(fields["width"], 720);
+        assert_eq!(fields["height"], 1280);
     }
 }

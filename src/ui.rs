@@ -133,11 +133,10 @@ impl App {
         }
         Ok(false)
     }
-    async fn panel(&self, id: i64, action: &str) -> Result<()> {
+    async fn panel(&self, id: i64, action: &str, panel_id: Option<i64>) -> Result<()> {
         let mut rows = vec![];
         let (cmd, k) = action.split_once(':').unwrap_or((action, ""));
         let pending = format!("admin:{id}");
-        self.pending.remove(&pending);
         let mut back = "home".to_string();
         let mut text = String::new();
         match cmd {
@@ -252,18 +251,47 @@ impl App {
                     _ => "Yangi limitni kiriting.",
                 });
                 text.push_str("\nBekor qilish uchun /cancel");
-                self.pending.put(pending, action.into(), 600)
             }
             _ => return Ok(()),
         }
         if !matches!(cmd, "home" | "story") {
             rows.push(button("⬅️ Orqaga", &back))
         }
-        self.message(id, &text, json!({"inline_keyboard":rows}))
-            .await?;
+        let markup = json!({"inline_keyboard":rows});
+        let message_id = if let Some(message_id) = panel_id {
+            match self
+                .tg(
+                    "editMessageText",
+                    json!({
+                        "chat_id":id,"message_id":message_id,"text":text,"reply_markup":markup,
+                        "link_preview_options":{"is_disabled":true}
+                    }),
+                )
+                .await
+            {
+                Ok(_) => {}
+                // Telegram can return 400 when a repeated click changes nothing.
+                // Never create a duplicate panel in response to an old callback.
+                Err(err) if matches!(err.downcast_ref(), Some(Rejected(400, _))) => return Ok(()),
+                Err(err) => return Err(err),
+            }
+            message_id
+        } else {
+            self.message(id, &text, markup).await?
+        };
+        if matches!(cmd, "broadcast" | "addchannel" | "dotext" | "dolimit") {
+            self.pending
+                .put(pending, format!("{message_id}|{action}"), 600);
+        } else {
+            self.pending.remove(&pending);
+        }
         Ok(())
     }
     async fn save(&self, id: i64, pending: &str, v: &str) -> Result<()> {
+        let Some((panel, pending)) = pending.split_once('|') else {
+            return Ok(());
+        };
+        let panel_id = panel.parse::<i64>().ok().filter(|id| *id > 0);
         let (action, k) = pending.split_once(':').unwrap_or((pending, ""));
         match action {
             "dotext" if definition(k).is_some_and(|d| valid_template(d, v)) => {
@@ -330,8 +358,12 @@ impl App {
             }
         }
         self.pending.remove(&format!("admin:{id}"));
-        self.say(id, "✅ Saqlandi").await?;
-        Ok(())
+        let target = match action {
+            "dotext" => format!("edittext:{k}"),
+            "dolimit" => format!("editlimit:{k}"),
+            _ => "channels".into(),
+        };
+        self.panel(id, &target, panel_id).await
     }
     async fn broadcast(&self, id: i64, v: &str) -> Result<()> {
         let key = Uuid::new_v4();
@@ -413,7 +445,10 @@ impl App {
             } else if let Some(action) = data.strip_prefix("admin:")
                 && private
             {
-                return self.panel(user, action).await;
+                let Some(message_id) = m["message_id"].as_i64().filter(|id| *id > 0) else {
+                    return Ok(());
+                };
+                return self.panel(user, action, Some(message_id)).await;
             } else if user == chat
                 && m["from"]["id"] == self.cfg.bot
                 && m["reply_markup"]["inline_keyboard"]
@@ -456,6 +491,7 @@ impl App {
                             "/channels" => "channels",
                             _ => "home",
                         },
+                        None,
                     )
                     .await;
             }

@@ -91,25 +91,47 @@ async fn main_task() -> Result<()> {
         );
         return Ok(());
     }
-    if mode == "probe" {
+    if matches!(mode, "probe" | "probe-bench") {
         let src = media::Source::parse(args.get(2).context("provide Instagram URL")?)?;
+        let repeats = if mode == "probe-bench" { 3 } else { 1 };
         let pool =
             sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
         let app = App::new(c, pool, http, telegram, String::new());
         let src = app.canonical_source(&src).await?;
-        let r = app.resolve(&src, false).await?;
-        for i in r.items {
-            let status = app.cdn_response(&i.url, Some("bytes=0-255")).await?;
-            println!(
-                "{} HTTP {} audio={:?}",
-                i.kind(),
-                status.status().as_u16(),
-                i.audible
-            );
+        for run in 0..repeats {
+            let started = std::time::Instant::now();
+            let resolved = app.resolve(&src, false).await?;
+            let resolve_ms = started.elapsed().as_millis();
+            let count = resolved.items.len();
+            for (index, item) in resolved.items.into_iter().enumerate() {
+                let now = std::time::Instant::now();
+                let mut response = app.cdn_response(&item.url, Some("bytes=0-255")).await?;
+                let status = response.status().as_u16();
+                let bytes = response
+                    .chunk()
+                    .await?
+                    .map_or(0, |chunk| chunk.len().min(256));
+                if mode == "probe-bench" {
+                    println!(
+                        "{}",
+                        json!({
+                            "run":run+1,"cache":if run==0 {"cold"} else {"repeat"},
+                            "resolve_ms":resolve_ms,"cdn_first_bytes_ms":now.elapsed().as_millis(),
+                            "item":index+1,"total":count,"kind":item.kind(),"audio":item.audible,
+                            "dimensions":item.dimensions,"status":status,"read_bytes":bytes
+                        })
+                    );
+                } else {
+                    println!("{} HTTP {} audio={:?}", item.kind(), status, item.audible);
+                }
+            }
         }
         return Ok(());
     }
-    ensure!(mode == "serve", "expected serve, check, probe or verify");
+    ensure!(
+        mode == "serve",
+        "expected serve, check, probe, probe-bench or verify"
+    );
     check(&c).await?;
     let user = telegram::call(&http, &telegram, "getMe", json!({})).await?;
     ensure!(user["id"] == c.bot, "bot id mismatch");

@@ -1,7 +1,7 @@
-name: Stage MediaHub Rust
+name: Stage corrected MediaHub Rust
 on:
   push:
-    branches: [deploy/mediahub-rust-20261214]
+    branches: [deploy/mediahub-rust-fixes-20261214]
 permissions:
   contents: read
 concurrency:
@@ -93,10 +93,14 @@ jobs:
             cd /home/zubayr/mediahub
             export YT_DLP_BINARY="$here/yt-dlp" FFMPEG_BINARY="$here/ffmpeg" FFPROBE_BINARY="$here/ffprobe"
             export INSTAGRAM_STORY_COOKIES_ENABLED=false INSTAGRAM_RESTRICTED_COOKIES_ENABLED=false
+            export STORY_ANONYMOUS_PROVIDER=insnoop
             exec "$here/mediahub" "$@"
             START
             chmod 700 "$dest/start"
             "$dest/start" check
+            "$dest/start" probe-bench https://www.instagram.com/reel/Dd1GcxHMJyQ/ > "$dest/public-reel-probe.jsonl"
+            grep -q '"dimensions":\[720,1280\]' "$dest/public-reel-probe.jsonl"
+            grep '"cache":"cold"' "$dest/public-reel-probe.jsonl"
             MEDIAHUB_STAGE="$dest" .venv/bin/python - <<'PY'
             import os, pathlib, subprocess
             from dotenv import dotenv_values
