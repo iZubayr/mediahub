@@ -178,6 +178,45 @@ async fn pipeline() -> Result<()> {
         );
         assert!(!records[before..].iter().any(|(m, _)| m == "sendMessage"));
     }
+    // Two chats request the same newly resolved public video at once.
+    let reel = Source::post("reel", "B7")?;
+    let mut video = item(
+        &json!({"id":"B7","ext":"mp4","url":"https://fixture.cdninstagram.com/b.mp4"}),
+        "reel",
+    )?;
+    video.dimensions = Some((720, 1280));
+    video.mp4_bytes = Some(8_000_000);
+    app.metadata.put(reel.link(), vec![video.clone()], 60);
+    let request = |user| Job {
+        id: Uuid::new_v4(),
+        chat: user,
+        user,
+        status: 1000,
+        source: reel.link(),
+        audio: false,
+        interrupted: false,
+    };
+    let before = sent.lock().unwrap().len();
+    let (one, two) = (request(42), request(44));
+    let delivered = tokio::join!(app.deliver(&one), app.deliver(&two));
+    assert_eq!(delivered, (true, true));
+    {
+        let calls = sent.lock().unwrap();
+        let videos: Vec<_> = calls[before..]
+            .iter()
+            .filter(|(method, _)| method == "sendVideo")
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(videos.len(), 2);
+        assert_eq!(videos[0]["video"], video.url);
+        assert_eq!(videos[1]["video"], "fixture");
+        assert_ne!(videos[0]["chat_id"], videos[1]["chat_id"]);
+        assert!(
+            videos
+                .iter()
+                .all(|v| v["height"] == 1280 && v["width"] == 720)
+        );
+    }
     for item_count in [11, 12] {
         let story = Source::parse("https://www.instagram.com/stories/fixture/")?;
         let items: Vec<Item> = (1..=item_count)
@@ -188,6 +227,7 @@ async fn pipeline() -> Result<()> {
                 video: false,
                 audible: None,
                 dimensions: None,
+                mp4_bytes: None,
                 expires: Some(now() + 300),
                 identity: i.to_string(),
             })

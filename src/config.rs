@@ -100,34 +100,45 @@ pub fn identifier(s: &str) -> bool {
 
 impl Config {
     pub fn read() -> Result<Self> {
+        Self::load(false)
+    }
+    pub fn for_media() -> Result<Self> {
+        Self::load(true)
+    }
+    fn load(media_only: bool) -> Result<Self> {
         #[cfg(not(test))]
         if std::path::Path::new(".env").exists() {
             dotenvy::from_path(".env").map_err(|_| anyhow::anyhow!("invalid .env"))?;
         }
         let token = get("TELEGRAM_BOT_TOKEN", "");
-        let (id, key) = token.split_once(':').context("TELEGRAM_BOT_TOKEN")?;
-        let bot = id.parse::<i64>().context("bot id")?;
-        ensure!(bot > 0 && identifier(key), "invalid bot token");
         let database = get("DATABASE_URL", "");
-        ensure!(
-            database.starts_with("postgresql://") || database.starts_with("postgres://"),
-            "DATABASE_URL"
-        );
         let secret = get("TELEGRAM_WEBHOOK_SECRET", "");
-        ensure!(
-            identifier(&secret) && (16..=256).contains(&secret.len()) && secret != key,
-            "TELEGRAM_WEBHOOK_SECRET"
-        );
         let base = get("PUBLIC_BASE_URL", "").trim_end_matches('/').to_string();
-        let u = Url::parse(&base).context("PUBLIC_BASE_URL")?;
-        ensure!(
-            u.scheme() == "https"
-                && u.username().is_empty()
-                && u.password().is_none()
-                && u.query().is_none()
-                && u.fragment().is_none(),
-            "PUBLIC_BASE_URL"
-        );
+        let bot = if media_only {
+            0
+        } else {
+            let (id, key) = token.split_once(':').context("TELEGRAM_BOT_TOKEN")?;
+            let bot = id.parse::<i64>().context("bot id")?;
+            ensure!(bot > 0 && identifier(key), "invalid bot token");
+            ensure!(
+                database.starts_with("postgresql://") || database.starts_with("postgres://"),
+                "DATABASE_URL"
+            );
+            ensure!(
+                identifier(&secret) && (16..=256).contains(&secret.len()) && secret != key,
+                "TELEGRAM_WEBHOOK_SECRET"
+            );
+            let u = Url::parse(&base).context("PUBLIC_BASE_URL")?;
+            ensure!(
+                u.scheme() == "https"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none(),
+                "PUBLIC_BASE_URL"
+            );
+            bot
+        };
         let path = get("WEBHOOK_PATH", "/telegram/webhook");
         ensure!(
             path.starts_with('/')
@@ -225,8 +236,8 @@ impl Config {
             wait_ms: number("DATABASE_POOL_WAIT_LOG_MS", 25, 0, 60000)?,
             log_sql: flag("DATABASE_QUERY_LOG_ALL", false)?,
             cookie: get("INSTAGRAM_COOKIES_FILE", "").into(),
-            story_session: flag("INSTAGRAM_STORY_COOKIES_ENABLED", false)?,
-            restricted: flag("INSTAGRAM_RESTRICTED_COOKIES_ENABLED", false)?,
+            story_session: !media_only && flag("INSTAGRAM_STORY_COOKIES_ENABLED", false)?,
+            restricted: !media_only && flag("INSTAGRAM_RESTRICTED_COOKIES_ENABLED", false)?,
             recovery: get("INSTAGRAM_AUDIO_RECOVERY_PROVIDER", "disabled") == "instagramfix",
             story_ttl: number("STORY_CACHE_TTL_SECONDS", 30, 0, 300)?,
             resolve_ttl: number("INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS", 30, 0, 300)?,
@@ -248,7 +259,9 @@ impl Config {
             },
             ytdlp: get(
                 "YT_DLP_BINARY",
-                if cfg!(windows) && std::path::Path::new("bin/yt-dlp.exe").is_file() {
+                if cfg!(windows) && std::path::Path::new("bin/windows/yt-dlp.exe").is_file() {
+                    "bin/windows/yt-dlp.exe"
+                } else if cfg!(windows) && std::path::Path::new("bin/yt-dlp.exe").is_file() {
                     "bin/yt-dlp.exe"
                 } else if !cfg!(windows) && std::path::Path::new("bin/yt-dlp").is_file() {
                     "./bin/yt-dlp"

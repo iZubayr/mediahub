@@ -1,8 +1,17 @@
 use crate::{App, media::*};
+use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response, header};
 use serde_json::{Value, json};
-use std::{process::Stdio, time::Duration};
-use tokio::{io::AsyncReadExt, process::Command, time::timeout};
+use std::{
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, BufWriter},
+    process::Command,
+    time::timeout,
+};
 use uuid::Uuid;
 
 pub async fn bounded(mut r: Response, max: usize) -> Fetch<Vec<u8>> {
@@ -314,6 +323,10 @@ async fn native_post(
 async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
     let mut cmd = downloader(&app.cfg.ytdlp);
     cmd.args([
+        "--no-cookies",
+        "--no-cookies-from-browser",
+        "--use-extractors",
+        "Instagram",
         "--ignore-no-formats-error",
         "--no-check-formats",
         "--dump-single-json",
@@ -420,7 +433,7 @@ impl App {
         let problem = match result {
             Ok(mut items) => {
                 if !s.story() {
-                    self.ensure_audio(s, &mut items).await?;
+                    self.inspect_post_videos(s, &mut items).await;
                 }
                 if ttl > 0 {
                     self.metadata.put(key, items.clone(), ttl)
@@ -454,6 +467,77 @@ impl App {
             items,
             session: true,
         })
+    }
+    pub async fn download_videos(&self, src: &Source, dir: &Path) -> Result<()> {
+        let started = Instant::now();
+        let resolved = self.resolve(src, false).await?;
+        let resolve_ms = started.elapsed().as_millis();
+        ensure!(
+            resolved.items.iter().any(|item| item.video),
+            "Bu havolada video topilmadi."
+        );
+        tokio::fs::create_dir_all(dir).await?;
+        for (index, item) in resolved.items.iter().enumerate().filter(|(_, it)| it.video) {
+            let path = dir.join(format!("instagram-{}-{}.mp4", src.code, index + 1));
+            if path.try_exists()? {
+                println!(
+                    "Fayl mavjud. Yangi nusxa uchun boshqa papkani tanlang — {}",
+                    path.display()
+                );
+                continue;
+            }
+            let temp = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+            let download = Instant::now();
+            let bytes = self.save_media(item, &temp).await?;
+            let mut header = [0; 8];
+            tokio::fs::File::open(&temp)
+                .await?
+                .read_exact(&mut header)
+                .await?;
+            ensure!(&header[4..] == b"ftyp", "MP4 fayli topilmadi.");
+            temp.persist_noclobber(&path)
+                .context("Videoni saqlab bo‘lmadi")?;
+            println!(
+                "{}",
+                json!({
+                    "file":path,"bytes":bytes,"resolve_ms":resolve_ms,
+                    "download_ms":download.elapsed().as_millis(),"total_ms":started.elapsed().as_millis()
+                })
+            );
+        }
+        Ok(())
+    }
+    pub async fn save_media(&self, it: &Item, path: &Path) -> Result<u64> {
+        let mut response = self.media_response(it, None).await?;
+        let mut file = BufWriter::with_capacity(128 * 1024, tokio::fs::File::create(path).await?);
+        let mut n = 0;
+        while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
+            n += bytes.len() as u64;
+            ensure!(n <= self.cfg.size, Problem::Size);
+            file.write_all(&bytes).await?;
+        }
+        ensure!(
+            n > 0 && it.mp4_bytes.is_none_or(|size| size == n),
+            Problem::Missing
+        );
+        file.flush().await?;
+        Ok(n)
+    }
+    pub async fn media_response(&self, item: &Item, range: Option<&str>) -> Fetch<Response> {
+        let response = self.cdn_response(&item.url, range).await?;
+        if item.video
+            && response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|s| s.to_str().ok())
+                .is_some_and(|s| s.starts_with("image/"))
+        {
+            return Err(Problem::Missing);
+        }
+        if range.is_none() && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(Problem::Unavailable);
+        }
+        Ok(response)
     }
     pub async fn cdn_response(&self, url: &str, range: Option<&str>) -> Fetch<Response> {
         if !cdn(url) {

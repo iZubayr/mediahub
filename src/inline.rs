@@ -154,7 +154,7 @@ pub async fn relay(
             .unwrap());
     }
     let r = app
-        .cdn_response(&ticket.item.url, None)
+        .media_response(&ticket.item, None)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let max = if video {

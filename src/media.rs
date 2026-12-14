@@ -43,7 +43,7 @@ impl Problem {
                 "Instagram bu videoni ko‘rish uchun yoshni tasdiqlashni so‘rayapti. Bot uni yuklay olmaydi."
             }
             Self::Audience => {
-                "Instagram bu postni faqat ayrim foydalanuvchilarga ko‘rsatyapti. Bot uni yuklay olmaydi."
+                "Instagram bu postni faqat ayrim foydalanuvchilarga ko‘rsatyapti. Agar post sizda ochilsa va «Yuklab olish» tugmasi mavjud bo‘lsa, faylni Instagram ilovasidan saqlang."
             }
             Self::Login => {
                 "Bu kontentni ko‘rish uchun Instagram’ga kirish kerak. Bot uni yuklay olmaydi."
@@ -100,14 +100,21 @@ pub fn classify(s: &str) -> Problem {
         Problem::Audience
     } else if has(&["private", "who follow this account"]) {
         Problem::Private
-    } else if has(&[
-        "429",
-        "feedback_required",
-        "too many requests",
-        "rate limit",
-        "rate-limit",
-        "please wait a few minutes",
-    ]) {
+    } else if s.trim() == "429"
+        || has(&[
+            "http 429",
+            "http error 429",
+            "status code 429",
+            "feedback_required",
+            "too many requests",
+            "please wait a few minutes",
+        ])
+    {
+        Problem::Limited
+    } else if has(&["requested content is not available, rate-limit reached or login required"]) {
+        // yt-dlp lists possible causes here. Try the independent anonymous metadata request.
+        Problem::Unavailable
+    } else if has(&["rate limit", "rate-limit"]) {
         Problem::Limited
     } else if has(&[
         "login_required",
@@ -270,6 +277,7 @@ pub struct Item {
     pub video: bool,
     pub audible: Option<bool>,
     pub dimensions: Option<(u32, u32)>,
+    pub mp4_bytes: Option<u64>,
     pub expires: Option<u64>,
     pub identity: String,
 }
@@ -375,6 +383,7 @@ pub fn item(v: &Value, kind: &str) -> Fetch<Item> {
         video,
         audible,
         dimensions: None,
+        mp4_bytes: None,
         expires: None,
         identity: media_id(v),
     })
@@ -476,6 +485,7 @@ pub fn story_items(data: &Value, src: &Source, time: u64) -> Fetch<Vec<Item>> {
                 video,
                 audible: None,
                 dimensions: None,
+                mp4_bytes: None,
                 identity: id.clone(),
                 expires: None,
             }
@@ -548,6 +558,7 @@ pub fn insnoop_items(info: &Value, stories: &Value, src: &Source, time: u64) -> 
             video,
             audible: None,
             dimensions: None,
+            mp4_bytes: None,
             expires: Some(expiry),
             identity: id,
         });

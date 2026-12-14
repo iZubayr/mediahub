@@ -17,7 +17,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{fs::File, io::AsyncWriteExt, process::Command, sync::Semaphore, time::timeout};
+use tokio::{process::Command, sync::Semaphore, time::timeout};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -272,19 +272,6 @@ impl App {
         }
         Ok(())
     }
-    async fn save_media(&self, it: &Item, path: &Path) -> Result<()> {
-        let mut r = self.cdn_response(&it.url, None).await?;
-        let mut file = File::create(path).await?;
-        let mut n = 0;
-        while let Some(bytes) = r.chunk().await.map_err(|e| e.without_url())? {
-            n += bytes.len() as u64;
-            ensure!(n <= self.cfg.size, Problem::Size);
-            file.write_all(&bytes).await?;
-        }
-        ensure!(n > 0, Problem::Missing);
-        file.flush().await?;
-        Ok(())
-    }
     pub async fn audio_for(
         &self,
         user: i64,
@@ -301,6 +288,7 @@ impl App {
             .get(i)
             .filter(|v| v.video && v.valid())
             .context("video")?;
+        ensure!(it.audible != Some(false), Problem::Audio);
         let key = hash(format!(
             "audio:v3:{}:{}:{i}:{find}",
             self.cfg.bot,

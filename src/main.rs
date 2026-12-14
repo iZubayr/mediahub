@@ -67,11 +67,42 @@ async fn main_task() -> Result<()> {
     if matches!(mode, "check-deploy" | "restart") {
         return deploy::restart(mode == "check-deploy").await;
     }
-    let c = Config::read()?;
+    let media_only = matches!(mode, "probe" | "probe-bench" | "download");
+    let c = if media_only {
+        Config::for_media()?
+    } else {
+        Config::read()?
+    };
     if mode == "check" {
         return check(&c).await;
     }
     let http = state::client()?;
+    if media_only {
+        let mut input = String::new();
+        let interactive = mode == "download" && args.get(2).is_none();
+        let link = if interactive {
+            println!("Instagram havolasini kiriting va Enter tugmasini bosing.");
+            std::io::stdin().read_line(&mut input)?;
+            input.trim()
+        } else {
+            args.get(2).context("provide Instagram URL")?.as_str()
+        };
+        let src = media::Source::parse(link)?;
+        let pool =
+            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+        let app = App::new(c, pool, http, String::new(), String::new());
+        let src = app.canonical_source(&src).await?;
+        if mode == "download" {
+            let dir = if interactive {
+                println!("Video tekshirilyapti. Tayyor fayl Videolar papkasiga saqlanadi.");
+                "Videolar"
+            } else {
+                args.get(3).map_or(".", String::as_str)
+            };
+            return app.download_videos(&src, std::path::Path::new(dir)).await;
+        }
+        return probe(&app, &src, mode == "probe-bench").await;
+    }
     let telegram = format!("https://api.telegram.org/bot{}", c.token);
     if mode == "verify" {
         let r = http
@@ -91,46 +122,9 @@ async fn main_task() -> Result<()> {
         );
         return Ok(());
     }
-    if matches!(mode, "probe" | "probe-bench") {
-        let src = media::Source::parse(args.get(2).context("provide Instagram URL")?)?;
-        let repeats = if mode == "probe-bench" { 3 } else { 1 };
-        let pool =
-            sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
-        let app = App::new(c, pool, http, telegram, String::new());
-        let src = app.canonical_source(&src).await?;
-        for run in 0..repeats {
-            let started = std::time::Instant::now();
-            let resolved = app.resolve(&src, false).await?;
-            let resolve_ms = started.elapsed().as_millis();
-            let count = resolved.items.len();
-            for (index, item) in resolved.items.into_iter().enumerate() {
-                let now = std::time::Instant::now();
-                let mut response = app.cdn_response(&item.url, Some("bytes=0-255")).await?;
-                let status = response.status().as_u16();
-                let bytes = response
-                    .chunk()
-                    .await?
-                    .map_or(0, |chunk| chunk.len().min(256));
-                if mode == "probe-bench" {
-                    println!(
-                        "{}",
-                        json!({
-                            "run":run+1,"cache":if run==0 {"cold"} else {"repeat"},
-                            "resolve_ms":resolve_ms,"cdn_first_bytes_ms":now.elapsed().as_millis(),
-                            "item":index+1,"total":count,"kind":item.kind(),"audio":item.audible,
-                            "dimensions":item.dimensions,"status":status,"read_bytes":bytes
-                        })
-                    );
-                } else {
-                    println!("{} HTTP {} audio={:?}", item.kind(), status, item.audible);
-                }
-            }
-        }
-        return Ok(());
-    }
     ensure!(
         mode == "serve",
-        "expected serve, check, probe, probe-bench or verify"
+        "expected serve, check, download, probe, probe-bench or verify"
     );
     check(&c).await?;
     let user = telegram::call(&http, &telegram, "getMe", json!({})).await?;
@@ -156,6 +150,40 @@ async fn main_task() -> Result<()> {
         r=axum::serve(listener,web::router(app)).into_future()=>r?,
         _=workers.join_next()=>anyhow::bail!("worker stopped"),
         _=tokio::signal::ctrl_c()=>{}
+    }
+    Ok(())
+}
+
+async fn probe(app: &App, src: &media::Source, bench: bool) -> Result<()> {
+    let repeats = if bench { 3 } else { 1 };
+    for run in 0..repeats {
+        let started = std::time::Instant::now();
+        let resolved = app.resolve(src, false).await?;
+        let resolve_ms = started.elapsed().as_millis();
+        let count = resolved.items.len();
+        for (index, item) in resolved.items.into_iter().enumerate() {
+            let now = std::time::Instant::now();
+            let mut response = app.media_response(&item, Some("bytes=0-255")).await?;
+            let status = response.status().as_u16();
+            let bytes = response
+                .chunk()
+                .await?
+                .map_or(0, |chunk| chunk.len().min(256));
+            if bench {
+                println!(
+                    "{}",
+                    json!({
+                        "run":run+1,"cache":if run==0 {"cold"} else {"repeat"},
+                        "resolve_ms":resolve_ms,"cdn_first_bytes_ms":now.elapsed().as_millis(),
+                        "item":index+1,"total":count,"kind":item.kind(),"audio":item.audible,
+                        "dimensions":item.dimensions,"status":status,"read_bytes":bytes,
+                        "mp4_bytes":item.mp4_bytes
+                    })
+                );
+            } else {
+                println!("{} HTTP {} audio={:?}", item.kind(), status, item.audible);
+            }
+        }
     }
     Ok(())
 }

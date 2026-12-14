@@ -82,6 +82,19 @@ fn set_video_fields(fields: &mut Value, dimensions: Option<(u32, u32)>) {
         fields["height"] = json!(height);
     }
 }
+fn can_send_url(item: &Item, source: &Source, session: bool, limit: u64) -> bool {
+    // Telegram's URL fetch has a smaller limit than multipart upload.
+    !session
+        && !source.story()
+        && item.video
+        && item.dimensions.is_some()
+        && item
+            .mp4_bytes
+            .is_some_and(|n| n > 0 && n <= limit.min(20_000_000))
+        && cdn(&item.url)
+        && !item.url.starts_with("https://cdn.storysaver.org/")
+        && !item.url.starts_with("https://p-w.insnoop.com/")
+}
 impl App {
     pub async fn tg(&self, method: &str, body: Value) -> Result<Value> {
         call(&self.http, &self.telegram, method, body).await
@@ -214,6 +227,17 @@ impl App {
             Err(e) => Err(e),
         }
     }
+    async fn send_video_url(&self, url: &str, fields: &Value) -> Result<Option<Value>> {
+        let mut body = fields.clone();
+        body["video"] = json!(url);
+        match self.tg("sendVideo", body).await {
+            Ok(sent) => Ok(Some(sent)),
+            // A rejected URL can still work when streamed with the CDN referer.
+            // Timeouts are ambiguous: never send another copy on those.
+            Err(e) if matches!(e.downcast_ref(), Some(Rejected(400, _))) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     async fn upload(&self, j: &Job, s: &Source, r: &Resolved, index: usize) -> Result<()> {
         let mut it = r.items[index].clone();
         if !it.valid() {
@@ -241,11 +265,28 @@ impl App {
             self.cfg.file_ttl
         };
         let key = self.cache_key(s, &it);
+        // Let the first upload populate the Telegram file_id for concurrent requests.
+        let _upload_guard = if ttl > 0 {
+            Some(self.resolving.lock_for(&key).lock_owned().await)
+        } else {
+            None
+        };
+        if !it.valid() {
+            return Err(Problem::Expired.into());
+        }
         if self.cached(&key, ttl, method, kind, &fields).await? {
             return Ok(());
         }
+        if can_send_url(&it, s, r.session, self.cfg.size)
+            && let Some(sent) = self.send_video_url(&it.url, &fields).await?
+        {
+            if let Some(id) = id_of(&sent, kind) {
+                self.put_file(&key, &id, kind, ttl).await;
+            }
+            return Ok(());
+        }
         for attempt in 0..=self.cfg.retries {
-            let response = match self.cdn_response(&it.url, None).await {
+            let response = match self.media_response(&it, None).await {
                 Ok(r) => r,
                 Err(Problem::Expired) if attempt == 0 && self.cfg.retries > 0 => {
                     self.metadata.remove(&s.link());
@@ -319,13 +360,21 @@ impl App {
             .await;
             return false;
         }
-        self.edit(j.chat, j.status, &self.text("checking").await)
-            .await;
         let res: Result<()> = async {
-            let src = self.canonical_source(&Source::parse(&j.source)?).await?;
-            let r = self
-                .resolve(&src, self.cfg.private_admin(j.user, j.chat))
-                .await?;
+            let source = Source::parse(&j.source)?;
+            let resolve = async {
+                let src = self.canonical_source(&source).await?;
+                let media = self
+                    .resolve(&src, self.cfg.private_admin(j.user, j.chat))
+                    .await?;
+                Ok::<_, Problem>((src, media))
+            };
+            let checking = async {
+                self.edit(j.chat, j.status, &self.text("checking").await)
+                    .await;
+            };
+            let (resolved, ()) = tokio::join!(resolve, checking);
+            let (src, r) = resolved?;
             if j.audio && (j.chat != j.user || !r.items.iter().any(|it| it.video)) {
                 return Err(Problem::Audio.into());
             }
@@ -367,6 +416,55 @@ impl App {
 #[cfg(test)]
 mod video_aspect_tests {
     use super::*;
+
+    #[test]
+    fn url_delivery_requires_a_small_verified_public_post() {
+        let reel = Source::post("reel", "B7").unwrap();
+        let story = Source::parse("https://instagram.com/stories/user/123/").unwrap();
+        let mut video = item(
+            &json!({"video_url":"https://a.cdninstagram.com/v.mp4"}),
+            "reel",
+        )
+        .unwrap();
+        video.dimensions = Some((720, 1280));
+        let max = 50 << 20;
+        assert!(!can_send_url(&video, &reel, false, max));
+        video.mp4_bytes = Some(20_000_000);
+        assert!(can_send_url(&video, &reel, false, max));
+        assert!(!can_send_url(&video, &reel, true, max));
+        assert!(!can_send_url(&video, &story, false, max));
+        assert!(!can_send_url(&video, &reel, false, 1 << 20));
+        video.mp4_bytes = Some(20_000_001);
+        assert!(!can_send_url(&video, &reel, false, max));
+    }
+
+    #[tokio::test]
+    async fn only_explicit_url_rejection_allows_a_second_send() {
+        use axum::{Json, Router, routing::post};
+        let telegram = crate::regressions::server(Router::new().route(
+            "/sendVideo",
+            post(async |Json(body): Json<Value>| {
+                Json(json!({"ok":false, "error_code":body["chat_id"]}))
+            }),
+        ))
+        .await;
+        let mut app = crate::regressions::app();
+        std::sync::Arc::get_mut(&mut app.0).unwrap().telegram = telegram;
+        let url = "https://example.cdninstagram.com/v.mp4";
+        assert!(
+            app.send_video_url(url, &json!({"chat_id":400}))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for code in [403, 429, 500] {
+            assert!(
+                app.send_video_url(url, &json!({"chat_id":code}))
+                    .await
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn telegram_gets_explicit_portrait_dimensions() {

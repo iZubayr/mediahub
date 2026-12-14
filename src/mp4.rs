@@ -1,9 +1,9 @@
 //! Read a bounded MP4 header. A truncated moov box is inconclusive, never proof of silence.
 use crate::{
     App,
-    media::{Fetch, Item, Problem, Source, cdn},
+    media::{Item, Source, cdn},
 };
-use reqwest::header;
+use reqwest::{StatusCode, header};
 use std::time::Duration;
 fn boxes<'a>(mut input: &'a [u8], tag: &'static [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
     std::iter::from_fn(move || {
@@ -30,6 +30,7 @@ fn boxes<'a>(mut input: &'a [u8], tag: &'static [u8; 4]) -> impl Iterator<Item =
 struct Tracks {
     audio: bool,
     dimensions: Option<(u32, u32)>,
+    mp4_bytes: Option<u64>,
 }
 fn tracks(input: &[u8]) -> Option<Tracks> {
     let moov = boxes(input, b"moov").next()?;
@@ -55,7 +56,44 @@ fn tracks(input: &[u8]) -> Option<Tracks> {
             _ => {}
         }
     }
-    (video || audio).then_some(Tracks { audio, dimensions })
+    video.then_some(Tracks {
+        audio,
+        dimensions,
+        mp4_bytes: None,
+    })
+}
+
+// The length of a 206 response describes only the probe, not the whole video.
+fn mp4_size(status: StatusCode, headers: &header::HeaderMap) -> Option<u64> {
+    let mime = headers
+        .get(header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .next()?;
+    if !mime.trim().eq_ignore_ascii_case("video/mp4") {
+        return None;
+    }
+    if status == StatusCode::OK {
+        return headers
+            .get(header::CONTENT_LENGTH)?
+            .to_str()
+            .ok()?
+            .parse()
+            .ok();
+    }
+    let range = headers.get(header::CONTENT_RANGE)?.to_str().ok()?;
+    let (last, total) = range.strip_prefix("bytes 0-")?.split_once('/')?;
+    let total = total.parse().ok()?;
+    (last.parse::<u64>().ok()? < total).then_some(total)
+}
+
+impl Tracks {
+    fn apply(self, item: &mut Item) {
+        item.audible = Some(self.audio);
+        item.dimensions = self.dimensions;
+        item.mp4_bytes = self.mp4_bytes;
+    }
 }
 impl App {
     async fn inspect_tracks(&self, url: &str) -> Option<Tracks> {
@@ -64,7 +102,8 @@ impl App {
             let mut bytes = Vec::new();
             while let Some(chunk) = r.chunk().await.ok()? {
                 bytes.extend_from_slice(&chunk[..chunk.len().min(262144 - bytes.len())]);
-                if let Some(v) = tracks(&bytes) {
+                if let Some(mut v) = tracks(&bytes) {
+                    v.mp4_bytes = mp4_size(r.status(), r.headers());
                     return Some(v);
                 }
                 if bytes.len() >= 262144 {
@@ -97,43 +136,57 @@ impl App {
         let meta = self.inspect_tracks(url).await?;
         meta.audio.then(|| (url.to_owned(), meta))
     }
-    pub async fn ensure_audio(&self, s: &Source, items: &mut [Item]) -> Fetch<()> {
+    pub async fn inspect_post_videos(&self, s: &Source, items: &mut [Item]) {
         let single = items.len() == 1;
-        for it in items.iter_mut().filter(|v| v.video) {
-            if let Some(meta) = self.inspect_tracks(&it.url).await {
-                it.audible = Some(meta.audio);
-                it.dimensions = meta.dimensions;
-            }
-            if it.audible != Some(false) {
-                continue;
-            }
-            for url in &it.alternatives {
-                if let Some(meta) = self.inspect_tracks(url).await.filter(|m| m.audio) {
-                    it.url = url.clone();
-                    it.audible = Some(true);
-                    it.dimensions = meta.dimensions;
-                    break;
-                }
-            }
-            if it.audible == Some(false)
-                && single
-                && self.cfg.recovery
-                && let Some((url, meta)) = self.recovery(s).await
-            {
-                it.url = url;
-                it.audible = Some(true);
-                it.dimensions = meta.dimensions;
-            }
-            if it.audible == Some(false) {
-                return Err(Problem::Audio);
+        // Probe a few carousel headers together, keeping each result in its original slot.
+        for batch in items.chunks_mut(3) {
+            let videos = batch.iter_mut().filter(|item| item.video);
+            futures_util::future::join_all(videos.map(|it| self.inspect_video(s, it, single)))
+                .await;
+        }
+    }
+    async fn inspect_video(&self, s: &Source, it: &mut Item, single: bool) {
+        if let Some(meta) = self.inspect_tracks(&it.url).await {
+            meta.apply(it);
+        }
+        if it.audible != Some(false) {
+            return;
+        }
+        for url in &it.alternatives {
+            if let Some(meta) = self.inspect_tracks(url).await.filter(|m| m.audio) {
+                it.url = url.clone();
+                meta.apply(it);
+                return;
             }
         }
-        Ok(())
+        if single
+            && self.cfg.recovery
+            && let Some((url, meta)) = self.recovery(s).await
+        {
+            it.url = url;
+            meta.apply(it);
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_response_reports_the_full_mp4_size_only() {
+        let mut headers = header::HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, "video/mp4".parse().unwrap());
+        headers.insert(header::CONTENT_LENGTH, "262144".parse().unwrap());
+        let partial = StatusCode::PARTIAL_CONTENT;
+        assert_eq!(mp4_size(partial, &headers), None);
+        assert_eq!(mp4_size(StatusCode::OK, &headers), Some(262144));
+        headers.insert(
+            header::CONTENT_RANGE,
+            "bytes 0-262143/30000000".parse().unwrap(),
+        );
+        assert_eq!(mp4_size(partial, &headers), Some(30_000_000));
+        headers.insert(header::CONTENT_TYPE, "image/jpeg".parse().unwrap());
+        assert_eq!(mp4_size(partial, &headers), None);
+    }
     fn atom(tag: &[u8], payload: &[u8]) -> Vec<u8> {
         [
             &((8 + payload.len()) as u32).to_be_bytes()[..],

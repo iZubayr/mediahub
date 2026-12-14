@@ -15,13 +15,13 @@ use axum::{
 use futures_util::TryStreamExt;
 use serde_json::json;
 
-async fn server(router: Router) -> String {
+pub(crate) async fn server(router: Router) -> String {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
     base
 }
-fn app() -> App {
+pub(crate) fn app() -> App {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .connect_lazy("postgres://localhost/unused")
         .unwrap();
@@ -157,12 +157,40 @@ fn access_errors_are_distinct() {
         ("This account is private", Problem::Private),
         ("Sign in to confirm your age", Problem::Age),
         ("HTTP 429", Problem::Limited),
+        (
+            "Requested content is not available, rate-limit reached or login required.",
+            Problem::Unavailable,
+        ),
+        (
+            "HTTP Error 429: Too Many Requests. Requested content is not available, rate-limit reached or login required.",
+            Problem::Limited,
+        ),
+        (
+            "This content isn't available to everyone: It can't be seen by certain audiences.",
+            Problem::Audience,
+        ),
         ("No video formats found", Problem::Missing),
         ("connection timed out", Problem::Timeout),
         ("login_required", Problem::Login),
     ] {
         assert_eq!(classify(text), expected)
     }
+}
+#[tokio::test]
+async fn silent_video_remains_available_when_audio_recovery_fails() {
+    let mut app = app();
+    std::sync::Arc::get_mut(&mut app.0).unwrap().cfg.recovery = false;
+    let source = Source::post("reel", "B7").unwrap();
+    let mut items = post_items(
+        &json!({"video_url":"https://a.cdninstagram.com/video.mp4","has_audio":false}),
+        &source,
+    )
+    .unwrap();
+    // Skip the network probe so this test uses only the extractor's available metadata.
+    items[0].url = "offline".into();
+    app.inspect_post_videos(&source, &mut items).await;
+    assert!(items[0].video);
+    assert_eq!(items[0].audible, Some(false));
 }
 #[test]
 fn callback_scope_and_caption_escaping() {
