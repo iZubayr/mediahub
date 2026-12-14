@@ -1,0 +1,121 @@
+name: Stage MediaHub Rust
+on:
+  push:
+    branches: [deploy/mediahub-rust-20261214]
+permissions:
+  contents: read
+concurrency:
+  group: mediahub-rust-staging
+  cancel-in-progress: false
+jobs:
+  stage:
+    runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: fixture
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture_only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fixture -d fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://fixture:fixture_only@127.0.0.1:5432/fixture
+      MEDIAHUB_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Build and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          img=mwader/static-ffmpeg@sha256:11a44711684c0b9f754c047dcd64235b8b52deab251bd0e0a86f22faa160749c
+          docker pull "$img"
+          container=$(docker create "$img")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/ffmpeg" release/ffmpeg
+          docker cp "$container:/ffprobe" release/ffprobe
+          chmod 755 release/ffmpeg release/ffprobe
+          export PATH="$PWD/release:$PATH"
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked -- --include-ignored
+          cargo build --release --locked
+          cp target/release/mediahub release/mediahub
+          bash install-yt-dlp.sh release
+          tar -C release -czf "mediahub-$GITHUB_SHA.tgz" mediahub ffmpeg ffprobe yt-dlp
+          sha256sum "mediahub-$GITHUB_SHA.tgz" > "mediahub-$GITHUB_SHA.tgz.sha256"
+      - name: Upload candidate to AlwaysData without switching the bot
+        uses: appleboy/scp-action@v1
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: mediahub-${{ github.sha }}.tgz,mediahub-${{ github.sha }}.tgz.sha256
+          target: /home/zubayr/mediahub/.runtime/
+      - name: Verify the native candidate and back up PostgreSQL
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          RELEASE: ${{ github.sha }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: RELEASE
+          command_timeout: 10m
+          script: |
+            bash -se <<'STAGE'
+            set -euo pipefail
+            umask 077
+            [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]]
+            root=/home/zubayr/mediahub
+            cd "$root"
+            [[ "$(git rev-parse HEAD)" == "e31c0e56dc5e66bd40b6c6dcd32f777a202d84d3" ]]
+            test -x .venv/bin/python
+            test -f app/webhook.py
+            command -v pg_dump >/dev/null
+            command -v pg_restore >/dev/null
+            pack="mediahub-$RELEASE.tgz"
+            (cd .runtime && sha256sum -c "$pack.sha256")
+            dest="$root/.runtime/rust-$RELEASE"
+            install -d -m 700 "$dest"
+            tar -xzf ".runtime/$pack" -C "$dest" -- mediahub ffmpeg ffprobe yt-dlp
+            chmod 700 "$dest/mediahub" "$dest/ffmpeg" "$dest/ffprobe" "$dest/yt-dlp"
+            cat > "$dest/start" <<'START'
+            #!/usr/bin/env bash
+            set -euo pipefail
+            here=$(cd -- "$(dirname -- "$0")" && pwd)
+            cd /home/zubayr/mediahub
+            export YT_DLP_BINARY="$here/yt-dlp" FFMPEG_BINARY="$here/ffmpeg" FFPROBE_BINARY="$here/ffprobe"
+            export INSTAGRAM_STORY_COOKIES_ENABLED=false INSTAGRAM_RESTRICTED_COOKIES_ENABLED=false
+            exec "$here/mediahub" "$@"
+            START
+            chmod 700 "$dest/start"
+            "$dest/start" check
+            MEDIAHUB_STAGE="$dest" .venv/bin/python - <<'PY'
+            import os, pathlib, subprocess
+            from dotenv import dotenv_values
+            from urllib.parse import urlsplit, unquote
+            target = pathlib.Path(os.environ["MEDIAHUB_STAGE"])
+            u = urlsplit(dotenv_values(".env")["DATABASE_URL"])
+            assert u.scheme in {"postgres", "postgresql"} and u.hostname and u.username and u.path
+            pg = dict(os.environ, PGHOST=u.hostname, PGPORT=str(u.port or 5432),
+                      PGUSER=unquote(u.username), PGPASSWORD=unquote(u.password or ""),
+                      PGDATABASE=unquote(u.path.lstrip("/")), PGCONNECT_TIMEOUT="10")
+            tmp = target / "pre-cutover.pg.tmp"
+            dump = target / "pre-cutover.pg"
+            subprocess.run(["pg_dump", "-w", "-Fc", "-f", str(tmp)], env=pg, check=True)
+            with subprocess.Popen(["pg_restore", "-f", os.devnull, str(tmp)], stdout=subprocess.DEVNULL) as check:
+                assert check.wait() == 0
+            tmp.chmod(0o600)
+            tmp.replace(dump)
+            print("Fresh private PostgreSQL backup passed archive integrity check.")
+            PY
+            "$root/.venv/bin/python" -m app.check_webhook >/dev/null
+            echo 'Native candidate staged. Existing Python service still healthy. No cutover performed.'
+            STAGE

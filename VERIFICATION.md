@@ -1,4 +1,37 @@
-# Kesh poygasi va DB log xarajatlari auditi — 2026-10-28
+# Rust versiyasini tekshirish — 2026-12-13
+
+## Anonim storis va auditoriya cheklovi — 2026-12-14
+
+InSnoop anonim provayderi orqali faol BBC News storisi aniq ID bilan
+tekshirildi. Media HTTP 200 qaytardi. `itcommunityuzb` profili ochiq,
+provayder 2026-12-14 dagi sinovda faol storis ro‘yxatini bo‘sh qaytardi.
+Bu natija boshqa vaqtda faol storis mavjudligini istisno qilmaydi.
+
+`DgZOY8Wt-LU` postiga Instagram auditoriya cheklovini qaytardi. Mustaqil
+servisdagi video manzili 360×640 JPEG muqovaga yo‘naltirdi. Haqiqiy video
+topilmagani uchun muqova media sifatida qabul qilinmadi. Avvalgi xabar
+cheklovni asossiz ravishda yosh cheklovi deb atagan. Endi xabar Instagram
+qaytargan auditoriya cheklovini bildiradi. Bu postning anonim yuklanishi
+tasdiqlanmagan.
+
+2026-12-14 dagi qo‘shimcha anonim sinovda `yt-dlp` 2026.12.12 ham shu
+auditoriya cheklovini qaytardi. Instagram embed sahifasi video manzilini
+bermadi. Instagramfix 360×640 JPEG muqovaga yo‘naltirdi. ig.tools esa
+xavfsizlik tekshiruvini talab qildi. Natijada ushbu post uchun tekshirilgan
+anonim video manbai topilmadi va botga tasdiqlanmagan fallback qo‘shilmadi.
+
+Kiri’dagi `cargo test --locked` 23 ta testdan muvaffaqiyatli o‘tdi.
+PostgreSQL talab qiladigan bitta test ushbu sinovda bajarilmadi.
+
+Windows x64, Rust 1.100.1, PostgreSQL 18 va FFmpeg bilan `cargo test --locked -- --include-ignored` 22 ta testni bajardi. Integratsion test alohida sxema va mahalliy Telegram API modeli bilan ishlaydi. `cargo clippy --locked --all-targets -- -D warnings` ham o‘tdi.
+
+Ochiq Reels sinovida `Da7QuGHMIRa` uchun yt-dlp 2026.06.09 umumiy login yoki limit xatosini qaytardi. 2026.08.19 da 12 ta format topildi. Rust dasturi audio trekli MP4 tanladi va CDN bo‘lak so‘roviga HTTP 206 qaytardi.
+
+Storis va yoshga oid ruxsat sinovlari mahalliy javoblar bilan bajarildi. Instagram hamda StorySaver ochiq storis so‘rovlarini chekladi. Haqiqiy sessiya, Telegram’ga jonli yuborish, Shazam/YouTube orqali to‘liq qo‘shiq yuborish va AlwaysData deploy tekshirilmadi. Docker Compose konfiguratsiyasi tekshirildi, Docker xizmati ishlamagani uchun image yig‘ilmadi.
+
+Quyidagi yozuvlar avvalgi versiya tarixi. Joriy buyruqlar [README](README.md) da.
+
+## Kesh poygasi va DB log xarajatlari auditi — 2026-10-28
 
 - Post/Reel, eski audio va story keshidan olingan `file_id` rad etilganda
   invalidation endi faqat aynan shu ID'ni o‘chiradi. Telegram javobini kutish

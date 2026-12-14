@@ -37,6 +37,16 @@ Media olishda Instagram va sozlangan public media provayderlari, qo‘shiq
 aniqlashda Shazam, to‘liq audio olishda YouTube, yuborishda Telegram qatnashadi.
 Ularning ma’lumot saqlash tartibi MediaHub tomonidan boshqarilmaydi.
 
+Rust versiyasida ochiq storis uchun standart so‘rov InSnoop’ga boradi va profil nomi unga yuboriladi. `STORY_ANONYMOUS_PROVIDER=instagram` tanlansa, so‘rov Instagram’ga boradi.
+`STORY_ANONYMOUS_PROVIDER=storysaver` tanlansa, profil nomi StorySaver’ga
+yuboriladi. `INSTAGRAM_AUDIO_RECOVERY_PROVIDER=instagramfix` yoqilsa,
+ovozsiz nusxa qaytgan yakka ochiq videoning kodi Instagramfix’ga berilishi mumkin.
+Storis va cheklangan post uchun admin sessiyalari alohida yoqiladi. Cookie
+qiymatlari faqat Instagram’ga beriladi. Sessiya orqali ochilgan media manzili
+va Telegram fayl ID’si umumiy keshga yozilmaydi. Audio aniqlash tugmasi
+bosilganda Shazam’ga ovozning raqamli izi, to‘liq qo‘shiq qidirilganda
+YouTube’ga nom va ijrochi beriladi.
+
 Joriy bazadan arxivni o‘chirish avval yuborilgan Telegram xabarlarini,
 oldingi eksportlarni, tarixiy server loglarini yoki hosting provayderining
 avtomatik zaxira nusxalarini avtomatik ravishda o‘chirmaydi. Operator eski

@@ -1,0 +1,272 @@
+use crate::{
+    App,
+    config::Config,
+    extract::bounded,
+    media::*,
+    state::client,
+    telegram::{escape, stream},
+    web,
+};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    routing::{get, post},
+};
+use futures_util::TryStreamExt;
+use serde_json::json;
+
+async fn server(router: Router) -> String {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+    base
+}
+fn app() -> App {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/unused")
+        .unwrap();
+    App::new(
+        Config::read().unwrap(),
+        pool,
+        client().unwrap(),
+        "http://localhost:0".into(),
+        "bot".into(),
+    )
+}
+#[test]
+fn provider_rejects_wrong_profile_closed_and_expired() {
+    let s = Source::parse("https://instagram.com/stories/Alex/12/").unwrap();
+    let mut data = json!({"user_info":{"username":"alex","is_private":false},"stories":[
+        {"id":"12_99","media_type":"video","source":"https://cdn.storysaver.org/test.mp4","taken_at_raw":"1700000000"},
+        {"id":"12_99","media_type":"image","source":"https://cdn.storysaver.org/other.jpg","taken_at_raw":"1700000000"}]});
+    let items = story_items(&data, &s, 1700000050).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].video);
+    assert_eq!(items[0].expires, Some(1700086400));
+    assert!(matches!(
+        story_items(&data, &s, 1700086400),
+        Err(Problem::Expired)
+    ));
+    data["user_info"]["is_private"] = json!(true);
+    assert!(matches!(
+        story_items(&data, &s, 1700000050),
+        Err(Problem::Private)
+    ));
+    data["user_info"] = json!({"username":"alex2","is_private":false});
+    assert!(story_items(&data, &s, 1700000050).is_err())
+}
+
+#[test]
+fn insnoop_public_stories_require_matching_account_and_valid_expiry() {
+    let s = Source::parse("https://instagram.com/stories/Alex/12/").unwrap();
+    let info = json!({"username":"alex","is_private":false});
+    let stories = json!([
+        {"id":"12","media_type":1,"image_url":"https://p-w.insnoop.com/test","taken_at":1700000000000_i64},
+        {"id":"13","media_type":2,"video_url":"https://x.fbcdn.net/test","taken_at":1700000000000_i64}
+    ]);
+    let result = insnoop_items(&info, &stories, &s, 1700000010).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].identity, "12");
+    assert!(matches!(
+        insnoop_items(&info, &stories, &s, 1700086400),
+        Err(Problem::Expired)
+    ));
+    assert!(
+        insnoop_items(
+            &json!({"username":"other","is_private":false}),
+            &stories,
+            &s,
+            1700000010
+        )
+        .is_err()
+    );
+    assert!(
+        insnoop_items(
+            &json!({"username":"alex","is_private":true}),
+            &stories,
+            &s,
+            1700000010
+        )
+        .is_err()
+    );
+    let bad = json!([{"id":"12","media_type":1,"image_url":"https://p-w.insnoop.com.evil.test/test","taken_at":1700000000000_i64}]);
+    assert!(insnoop_items(&info, &bad, &s, 1700000010).is_err());
+}
+#[test]
+fn story_explicit_expiry_is_stricter_than_24_hours() {
+    let s = Source::parse("https://instagram.com/stories/alex/").unwrap();
+    let data = json!({"user":{"username":"alex","is_private":false},"items":[
+        {"id":1,"taken_at":1700000000,"expiring_at":1700000001,"display_url":"https://x.cdninstagram.com/a"},
+        {"id":2,"taken_at":1700000000,"audience":"besties","display_url":"https://x.cdninstagram.com/b"},
+        {"id":3,"taken_at":1700000000,"display_url":"https://x.cdninstagram.com/c"}]});
+    let items = story_items(&data, &s, 1700000002).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].identity, "3")
+}
+#[test]
+fn unsafe_hosts_and_session_injection_are_refused() {
+    for value in [
+        "https://instagram.com@127.0.0.1/",
+        "http://x.fbcdn.net/img",
+        "https://x.fbcdn.net:8443/img",
+        "https://evil-cdninstagram.com",
+        "https://cdninstagram.com.evil.net/v.mp4",
+        "https://evil@cdninstagram.com/",
+    ] {
+        assert!(!cdn(value))
+    }
+    for value in [
+        "# ignored",
+        "other.net\tTRUE\t/\tTRUE\t0\tsessionid\tvalue",
+        ".instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tvalue;malformed",
+    ] {
+        assert!(crate::extract::cookies(value, 123).is_err())
+    }
+}
+#[test]
+fn mixed_album_preserves_order_and_never_uses_video_cover() {
+    let s = Source::parse("https://instagram.com/p/A/").unwrap();
+    let mut data = json!({"entries":[
+        {"id":"AA","thumbnail":"https://x.fbcdn.net/a.jpg","formats":[]},
+        {"id":"BB","thumbnail":"https://x.fbcdn.net/b.jpg","duration":10,"formats":[{"ext":"mp4","url":"https://x.fbcdn.net/b.mp4"}]}]});
+    let items = post_items(&data, &s).unwrap();
+    assert_eq!(items[0].kind(), "photo");
+    assert_eq!(items[1].kind(), "video");
+    data["entries"][1]["formats"] = json!([]);
+    assert!(post_items(&data, &s).is_err())
+}
+#[test]
+fn known_reel_id_and_user_prefix() {
+    let s = Source::parse("https://www.instagram.com/person/reel/B7/?igsh=xyz").unwrap();
+    assert_eq!(s.pk(), Some(123));
+    assert_eq!(s.link(), "https://www.instagram.com/reel/B7/");
+    assert_ne!(s.pk(), Source::post("reel", "b7").unwrap().pk());
+}
+
+#[test]
+fn share_link_is_accepted_only_on_instagram() {
+    let s = Source::parse("https://www.instagram.com/share/DzqXxpuAx").unwrap();
+    assert_eq!(s.kind, "share");
+    assert_eq!(s.code, "DzqXxpuAx");
+    assert!(Source::parse("https://instagram.com.evil.test/share/DzqXxpuAx").is_err());
+    assert!(Source::parse("https://www.instagram.com/share/DzqXxpuAx/extra").is_err());
+}
+#[test]
+fn access_errors_are_distinct() {
+    for (text, expected) in [
+        ("This account is private", Problem::Private),
+        ("Sign in to confirm your age", Problem::Age),
+        ("HTTP 429", Problem::Limited),
+        ("No video formats found", Problem::Missing),
+        ("connection timed out", Problem::Timeout),
+        ("login_required", Problem::Login),
+    ] {
+        assert_eq!(classify(text), expected)
+    }
+}
+#[test]
+fn callback_scope_and_caption_escaping() {
+    let s = Source::parse("https://instagram.com/stories/user/123/").unwrap();
+    assert!(crate::audio::buttons(&s, 0, true).is_null());
+    assert_eq!(escape("A&B <name>"), "A&amp;B &lt;name&gt;");
+    let cfg = Config::read().unwrap();
+    assert!(cfg.private_admin(43, 43));
+    assert!(!cfg.private_admin(43, -100000));
+    assert!(!cfg.private_admin(42, 42));
+    assert!(!cfg.restricted && !cfg.story_session)
+}
+#[tokio::test]
+async fn malformed_webhooks_never_hit_database() {
+    let a = app();
+    let base = server(web::router(a.clone())).await;
+    let post = || {
+        a.http
+            .post(format!("{base}/telegram/webhook"))
+            .header("x-telegram-bot-api-secret-token", &a.cfg.secret)
+    };
+    assert_eq!(post().body("{").send().await.unwrap().status(), 400);
+    assert_eq!(
+        post()
+            .json(&json!({"update_id":1}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        post()
+            .body(vec![0; a.cfg.body + 1])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    assert_eq!(
+        a.http
+            .get(format!("{base}/inline/media/forged/video.mp4"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        a.http
+            .get(format!("{base}/live"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+}
+#[tokio::test]
+async fn streaming_cap_applies_even_without_metadata() {
+    let origin = server(Router::new().route("/", get(async || "abcdefgh"))).await;
+    let c = client().unwrap();
+    let res = || c.get(&origin).send();
+    assert!(matches!(
+        bounded(res().await.unwrap(), 7).await,
+        Err(Problem::Size)
+    ));
+    assert!(
+        stream(res().await.unwrap(), 7)
+            .try_collect::<Vec<_>>()
+            .await
+            .is_err()
+    );
+    let b = stream(res().await.unwrap(), 8)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(b.concat(), b"abcdefgh");
+}
+#[tokio::test]
+async fn multipart_relay_delivers_bytes_and_metadata() {
+    use reqwest::{Body, multipart::Part};
+    let origin = server(Router::new().route("/", get(async || "MEDIA-CONTENT"))).await;
+    let telegram = server(Router::new().route(
+        "/sendVideo",
+        post(async |body: Bytes| {
+            let raw = String::from_utf8_lossy(&body);
+            assert!(
+                raw.contains("MEDIA-CONTENT")
+                    && raw.contains("name=\"video\"")
+                    && raw.contains("name=\"chat_id\"")
+            );
+            Json(json!({"ok":true,"result":{"video":{"file_id":"received"}}}))
+        }),
+    ))
+    .await;
+    let mut a = app();
+    std::sync::Arc::get_mut(&mut a.0).unwrap().telegram = telegram;
+    let response = a.http.get(&origin).send().await.unwrap();
+    let part = Part::stream(Body::wrap_stream(stream(response, 128))).file_name("video.mp4");
+    let v = a
+        .multipart("sendVideo", "video", part, &json!({"chat_id":42}))
+        .await
+        .unwrap();
+    assert_eq!(v["video"]["file_id"], "received");
+}
