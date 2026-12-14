@@ -1,7 +1,7 @@
-name: Stage corrected MediaHub Rust
+name: Stage compact MediaHub Rust
 on:
   push:
-    branches: [deploy/mediahub-rust-fixes-20261214]
+    branches: [deploy/mediahub-rust-compact-20261214]
 permissions:
   contents: read
 concurrency:
@@ -47,9 +47,25 @@ jobs:
           cargo test --locked -- --include-ignored
           cargo build --release --locked
           cp target/release/mediahub release/mediahub
-          bash install-yt-dlp.sh release
-          tar -C release -czf "mediahub-$GITHUB_SHA.tgz" mediahub ffmpeg ffprobe yt-dlp
+          tar -C release -czf "mediahub-$GITHUB_SHA.tgz" mediahub
           sha256sum "mediahub-$GITHUB_SHA.tgz" > "mediahub-$GITHUB_SHA.tgz.sha256"
+      - name: Clean only our redundant deployment transport archives
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            set -eu
+            cd /home/zubayr/mediahub/.runtime
+            base=rust-e3c723ef30ecccc76ce2e9026d3636de313e376c
+            test -x "$base/yt-dlp"
+            test -x "$base/ffmpeg"
+            test -x "$base/ffprobe"
+            test -s "$base/pre-cutover.pg"
+            rm -f -- mediahub-e3c723ef30ecccc76ce2e9026d3636de313e376c.tgz mediahub-e3c723ef30ecccc76ce2e9026d3636de313e376c.tgz.sha256
+            rm -f -- mediahub-8effac77bffe98b9de6c681d678f40b293090dd0.tgz mediahub-8effac77bffe98b9de6c681d678f40b293090dd0.tgz.sha256
+            quota -s 2>/dev/null || true
       - name: Upload candidate to AlwaysData without switching the bot
         uses: appleboy/scp-action@v1
         with:
@@ -84,8 +100,14 @@ jobs:
             (cd .runtime && sha256sum -c "$pack.sha256")
             dest="$root/.runtime/rust-$RELEASE"
             install -d -m 700 "$dest"
-            tar -xzf ".runtime/$pack" -C "$dest" -- mediahub ffmpeg ffprobe yt-dlp
-            chmod 700 "$dest/mediahub" "$dest/ffmpeg" "$dest/ffprobe" "$dest/yt-dlp"
+            tar -xzf ".runtime/$pack" -C "$dest" -- mediahub
+            chmod 700 "$dest/mediahub"
+            for tool in yt-dlp ffmpeg ffprobe; do
+                source="$root/.runtime/rust-e3c723ef30ecccc76ce2e9026d3636de313e376c/$tool"
+                test -x "$source"
+                ln -sfn -- "$source" "$dest/$tool"
+            done
+            rm -f -- ".runtime/$pack" ".runtime/$pack.sha256"
             cat > "$dest/start" <<'START'
             #!/usr/bin/env bash
             set -euo pipefail
