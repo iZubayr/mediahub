@@ -184,6 +184,7 @@ impl App {
 }
 /// Owned by a single job. Never put a socket or prefix in the metadata cache.
 pub(crate) struct Primed {
+    pub(crate) first_byte: std::time::Instant,
     prefix: Vec<u8>,
     response: reqwest::Response,
     total: u64,
@@ -303,6 +304,7 @@ impl App {
         .await
         .map_err(|_| Problem::Timeout)??;
         tokio::time::timeout(Duration::from_secs(8), async {
+            let first_byte = std::time::Instant::now();
             let mut prefix = Vec::new();
             while let Some(chunk) = next {
                 if (prefix.len() + chunk.len()) as u64 > total {
@@ -333,6 +335,7 @@ impl App {
                     facts.mp4_bytes = Some(total);
                     facts.apply(item);
                     return Ok(Some(Primed {
+                        first_byte,
                         prefix,
                         response,
                         total,
@@ -449,6 +452,7 @@ mod tests {
         for n in [5u64, 6, 7] {
             let response = reqwest::Response::from(axum::http::Response::new(b"def".to_vec()));
             let (_, body) = Primed {
+                first_byte: std::time::Instant::now(),
                 prefix: b"abc".to_vec(),
                 response,
                 total: n,

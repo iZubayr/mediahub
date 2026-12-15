@@ -72,6 +72,8 @@ pub struct Inner {
     pub telegram: String,
     pub username: String,
     pub inbox: Notify,
+    pub inbox_poll: AsyncMutex<()>,
+    pub job_poll: AsyncMutex<()>,
     pub jobs: Notify,
     pub metadata: Cache<Vec<Item>>,
     pub resolving: Locks,
@@ -102,6 +104,8 @@ impl App {
             telegram,
             username,
             inbox: Notify::new(),
+            inbox_poll: AsyncMutex::new(()),
+            job_poll: AsyncMutex::new(()),
             jobs: Notify::new(),
             metadata: Cache::new(64),
             resolving: Locks::default(),
@@ -118,22 +122,44 @@ impl App {
         }))
     }
     pub async fn setting(&self, key: &str) -> i32 {
-        if let Some(v) = self.settings.get(key) {
-            return v;
-        }
-        let default = self.cfg.defaults.get(key).copied().unwrap_or(1);
-        let v = sqlx::query_scalar::<_, i32>(
-            "SELECT setting_value FROM mediahub_runtime_settings WHERE setting_key=$1",
-        )
-        .bind(key)
-        .fetch_optional(&self.db)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(default);
-        let v = crate::ui::limit(key).map_or(v, |def| v.clamp(def.min_value, def.max_value));
-        self.settings.put(key.into(), v, 10);
-        v
+        self.load_settings([key]).await[0]
+    }
+    // A cold request needs all these limits. Keep each key's own expiry
+    // and admin invalidation, but acquire just one connection for misses.
+    pub(crate) async fn load_settings<const N: usize>(&self, keys: [&str; N]) -> [i32; N] {
+        let cached = keys.map(|key| self.settings.get(key));
+        let missing: Vec<_> = keys
+            .iter()
+            .zip(cached)
+            .filter_map(|(&k, v)| v.is_none().then_some(k))
+            .collect();
+        let result = if missing.is_empty() {
+            Ok(Vec::new())
+        } else {
+            sqlx::query_as::<_, (String, i32)>(
+                "SELECT setting_key, setting_value FROM mediahub_runtime_settings WHERE setting_key = ANY($1)"
+            ).bind(&missing).fetch_all(&self.db).await
+        };
+        let cacheable = result.is_ok();
+        let rows = result.unwrap_or_default();
+        std::array::from_fn(|i| {
+            let key = keys[i];
+            if let Some(v) = cached[i] {
+                return v;
+            }
+            let v = rows
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| *v)
+                .or_else(|| self.cfg.defaults.get(key).copied())
+                .unwrap_or(1);
+            let v = crate::ui::limit(key).map_or(v, |def| v.clamp(def.min_value, def.max_value));
+            // A transient database error must not prime other settings with defaults.
+            if cacheable {
+                self.settings.put(key.into(), v, 10);
+            }
+            v
+        })
     }
     pub async fn alert(&self, reason: &str) {
         if let Some(id) = self.cfg.alerts

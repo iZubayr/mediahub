@@ -67,6 +67,14 @@ async fn pipeline() -> Result<()> {
             if id == 3 { 503 } else { 200 }
         )
     }
+    assert_eq!(
+        web(link, 1)
+            .header(key, &app.cfg.secret)
+            .send()
+            .await?
+            .status(),
+        200
+    );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mediahub_webhook_updates")
         .fetch_one(&db)
         .await?;
@@ -168,6 +176,13 @@ async fn pipeline() -> Result<()> {
     app.handle(callback(43, "admin:dolimit:daily_download_limit"))
         .await?;
     app.handle(json!({"message":{"message_id":801,"from":{"id":43},"chat":{"id":43,"type":"private"},"text":"17"}})).await?;
+    app.settings.remove("requests_per_minute");
+    app.settings.remove("daily_download_limit");
+    let [minute, daily] = app
+        .load_settings(["requests_per_minute", "daily_download_limit"])
+        .await;
+    assert_eq!(minute, app.cfg.defaults["requests_per_minute"]);
+    assert_eq!(daily, 17);
     assert_eq!(app.setting("daily_download_limit").await, 17);
     {
         let records = sent.lock().unwrap();

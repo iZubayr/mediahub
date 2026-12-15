@@ -6,7 +6,7 @@ use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::{sync::atomic::Ordering, time::Duration};
-use tokio::time::{interval, sleep};
+use tokio::time::{interval, sleep, timeout};
 use uuid::Uuid;
 #[cfg(test)]
 #[path = "integration.rs"]
@@ -80,27 +80,44 @@ impl App {
             .bind(self.cfg.bot)
             .execute(&mut *tx)
             .await?;
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2)",
+        // Keep the advisory lock in a separate statement so the capacity
+        // check sees the preceding writer's commit. Duplicates must still
+        // receive a successful acknowledgement when the queue is full.
+        let inserted = sqlx::query(
+            "INSERT INTO mediahub_webhook_updates(bot_id,update_id,ordering_key,chat_id,payload)
+            SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM mediahub_webhook_updates
+            WHERE bot_id=$1 AND status IN ('queued','processing','interrupted'))<$6
+            ON CONFLICT (bot_id,update_id) DO NOTHING",
         )
         .bind(self.cfg.bot)
         .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !exists {
-            let n=sqlx::query("INSERT INTO mediahub_webhook_updates(bot_id,update_id,ordering_key,chat_id,payload) SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM mediahub_webhook_updates WHERE bot_id=$1 AND status IN ('queued','processing','interrupted'))<$6")
-                .bind(self.cfg.bot).bind(id).bind(key).bind(chat).bind(payload).bind(self.cfg.pending).execute(&mut *tx).await?;
-            if n.rows_affected() == 0 {
-                return Ok(false);
-            }
+        .bind(key)
+        .bind(chat)
+        .bind(payload)
+        .bind(self.cfg.pending)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if inserted == 0 && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2)",
+        ).bind(self.cfg.bot).bind(id).fetch_one(&mut *tx).await? {
+            return Ok(false);
         }
         tx.commit().await?;
-        self.inbox.notify_one();
+        if inserted != 0 {
+            self.inbox.notify_one();
+        }
         Ok(true)
     }
     pub async fn rate(&self, user: i64, count: i32) -> Result<Option<&'static str>> {
-        let minute = self.setting("requests_per_minute").await;
-        let daily = self.setting("daily_download_limit").await;
+        let [minute, daily, _, _] = self
+            .load_settings([
+                "requests_per_minute",
+                "daily_download_limit",
+                "max_queue_size",
+                "caption_link_enabled",
+            ])
+            .await;
         let (ok,day):(bool,bool)=sqlx::query_as("WITH m AS (
             INSERT INTO mediahub_rate_minute(user_id,bucket,count) VALUES ($1,$2,1)
             ON CONFLICT(user_id,bucket) DO UPDATE SET count=mediahub_rate_minute.count+1 RETURNING count<=$3 AS ok),
@@ -154,20 +171,31 @@ impl App {
             return Ok(false);
         };
         self.job_count.fetch_add(1, Ordering::Relaxed);
-        let mut tick = interval(Duration::from_secs(20));
-        tick.tick().await;
-        let task = self.deliver(&job);
-        tokio::pin!(task);
+        // Notifications coalesce. Let the next worker check for a backlog
+        // before this one spends time on the network.
+        self.jobs.notify_one();
         let started = now();
-        let ok = loop {
-            tokio::select! {
-                res=&mut task=>break res,
-                _=tick.tick()=>{
-                    let _=sqlx::query("UPDATE mediahub_jobs SET claimed_at=now() WHERE job_id=$1 AND status='processing'").bind(job.id).execute(&self.db).await;
-                    self.edit(job.chat,job.status,&self.text("still_uploading").await.replace("{elapsed_seconds}",&now().saturating_sub(started).to_string())).await;
-                }
-            }
-        };
+        let ok = with_heartbeat(self.deliver(&job), Duration::from_secs(20), || async {
+            let _ = sqlx::query(
+                "UPDATE mediahub_jobs SET claimed_at=now() WHERE job_id=$1 AND status='processing'",
+            )
+            .bind(job.id)
+            .execute(&self.db)
+            .await;
+            let _ = timeout(Duration::from_secs(2), async {
+                self.edit(
+                    job.chat,
+                    job.status,
+                    &self.text("still_uploading").await.replace(
+                        "{elapsed_seconds}",
+                        &now().saturating_sub(started).to_string(),
+                    ),
+                )
+                .await;
+            })
+            .await;
+        })
+        .await;
         self.job_count.fetch_sub(1, Ordering::Relaxed);
         let source: Option<i64> = sqlx::query_scalar("SELECT mediahub_finish_download($1,$2,$3)")
             .bind(job.id)
@@ -205,37 +233,34 @@ impl App {
                 Ok(())
             }
         };
-        tokio::pin!(task);
-        let mut tick = interval(Duration::from_secs(20));
-        tick.tick().await;
-        let res = loop {
-            tokio::select! {
-                res=&mut task=>break res,
-                _=tick.tick()=>{let _=sqlx::query("UPDATE mediahub_webhook_updates SET claimed_at=now() WHERE bot_id=$1 AND update_id=$2 AND status='processing'").bind(self.cfg.bot).bind(id).execute(&self.db).await;}
-            }
-        };
+        self.inbox.notify_one();
+        let res = with_heartbeat(task, Duration::from_secs(20), || async {
+            let _=sqlx::query("UPDATE mediahub_webhook_updates SET claimed_at=now() WHERE bot_id=$1 AND update_id=$2 AND status='processing'").bind(self.cfg.bot).bind(id).execute(&self.db).await;
+        }).await;
         self.update_count.fetch_sub(1, Ordering::Relaxed);
         let status = if res.is_ok() { "done" } else { "failed" };
         sqlx::query("UPDATE mediahub_webhook_updates SET status=$3,payload=NULL,finished_at=now() WHERE bot_id=$1 AND update_id=$2")
             .bind(self.cfg.bot).bind(id).bind(status).execute(&self.db).await?;
         if res.is_err() {
-            tracing::warn!(id, "update failed");
+            tracing::warn!("update failed");
             self.alert("So‘rovni qayta ishlashda xato").await
         }
-        self.inbox.notify_one();
         Ok(true)
     }
     pub async fn worker(self, media: bool) {
+        let (notify, poll) = if media {
+            (&self.jobs, &self.job_poll)
+        } else {
+            (&self.inbox, &self.inbox_poll)
+        };
         loop {
-            let notify = if media { &self.jobs } else { &self.inbox };
-            let wake = notify.notified();
             match if media {
                 self.process_job().await
             } else {
                 self.process_update().await
             } {
                 Ok(true) => continue,
-                Ok(false) => tokio::select! {_=wake=>{},_=sleep(self.cfg.poll)=>{}},
+                Ok(false) => idle_wait(notify, poll, self.cfg.poll).await,
                 Err(e) => {
                     tracing::warn!(
                         media,
@@ -265,5 +290,80 @@ impl App {
             }
             sleep(Duration::from_secs(30)).await
         }
+    }
+}
+
+// All workers listen for live submissions. Only one per queue needs to
+// query PostgreSQL periodically for recovered or externally queued work.
+async fn idle_wait(notify: &tokio::sync::Notify, poll: &tokio::sync::Mutex<()>, delay: Duration) {
+    tokio::select! {
+        _ = notify.notified() => (),
+        _ = async {
+            let _guard = poll.lock().await;
+            sleep(delay).await;
+        } => (),
+    }
+}
+
+// A slow lease refresh or status edit must never stop polling the upload.
+// Both futures are scoped here, including cancellation when work finishes.
+async fn with_heartbeat<T, F: Future<Output = ()>>(
+    work: impl Future<Output = T>,
+    period: Duration,
+    mut renew: impl FnMut() -> F,
+) -> T {
+    tokio::select! {
+        biased;
+        result = work => result,
+        never = async {
+            let mut tick = interval(period);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                renew().await;
+            }
+        } => never,
+    }
+}
+
+#[cfg(test)]
+mod scheduling {
+    use super::*;
+    use tokio::sync::{Mutex, Notify};
+
+    #[tokio::test]
+    async fn submission_wakes_a_waiter_even_when_poll_lock_is_held() {
+        let notify = Notify::new();
+        let poll = Mutex::new(());
+        let _guard = poll.lock().await;
+        notify.notify_one();
+        timeout(
+            Duration::from_secs(1),
+            idle_wait(&notify, &poll, Duration::from_secs(60)),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_heartbeat_cannot_hold_delivery_open() {
+        let editing = Notify::new();
+        let result = timeout(
+            Duration::from_secs(1),
+            with_heartbeat(
+                async {
+                    editing.notified().await;
+                    42
+                },
+                Duration::from_millis(1),
+                || async {
+                    editing.notify_one();
+                    std::future::pending().await
+                },
+            ),
+        )
+        .await;
+        assert_eq!(result.unwrap(), 42);
     }
 }

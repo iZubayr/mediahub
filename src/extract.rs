@@ -419,6 +419,7 @@ impl App {
             && items.iter().all(Item::valid)
         {
             return Ok(Resolved {
+                metadata_hit: true,
                 items,
                 session: false,
             });
@@ -463,6 +464,7 @@ impl App {
                     self.metadata.put(key, items.clone(), ttl)
                 }
                 return Ok(Resolved {
+                    metadata_hit: false,
                     items,
                     session: false,
                 });
@@ -488,6 +490,7 @@ impl App {
             native_post(&self.http, INSTAGRAM, s, Some(&cookie)).await
         }?;
         Ok(Resolved {
+            metadata_hit: false,
             items,
             session: true,
         })

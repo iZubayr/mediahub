@@ -6,7 +6,12 @@ use reqwest::{
     multipart::{Form, Part},
 };
 use serde_json::{Value, json};
-use std::{io, path::Path, time::Duration};
+use std::{
+    io,
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
 use tokio::{fs::File, time::sleep};
 use tokio_util::io::ReaderStream;
 
@@ -95,6 +100,54 @@ fn can_send_url(item: &Item, source: &Source, session: bool, limit: u64) -> bool
         && !item.url.starts_with("https://cdn.storysaver.org/")
         && !item.url.starts_with("https://p-w.insnoop.com/")
 }
+struct Delivery<'a> {
+    source: &'a Source,
+    media: &'a Resolved,
+    caption: &'a str,
+    started: Instant,
+    ready: Duration,
+}
+
+impl Delivery<'_> {
+    // Emit only fixed labels, counts and monotonic timing. Never include a
+    // post code, a chat identifier, a URL or a Telegram response body.
+    fn accepted(
+        &self,
+        index: usize,
+        route: &'static str,
+        first: Option<Instant>,
+        api: Option<Instant>,
+        bytes: Option<u64>,
+        url_rejected: bool,
+    ) {
+        if self.media.session {
+            return;
+        }
+        let end = Instant::now();
+        let source = match self.source.kind.as_str() {
+            "reel" => "reel",
+            "stories" => "story",
+            "tv" => "tv",
+            _ => "post",
+        };
+        tracing::info!(
+            source,
+            route,
+            item = index + 1,
+            count = self.media.items.len(),
+            format = self.media.items[index].kind(),
+            metadata_hit = self.media.metadata_hit,
+            url_rejected,
+            bytes,
+            ready_ms = self.ready.as_millis() as u64,
+            first_body_ms = first.map(|t| t.duration_since(self.started).as_millis() as u64),
+            api_ms = api.map(|t| end.duration_since(t).as_millis() as u64),
+            worker_ms = end.duration_since(self.started).as_millis() as u64,
+            "media accepted"
+        );
+    }
+}
+
 impl App {
     pub async fn tg(&self, method: &str, body: Value) -> Result<Value> {
         call(&self.http, &self.telegram, method, body).await
@@ -261,11 +314,11 @@ impl App {
     async fn upload(
         &self,
         j: &Job,
-        s: &Source,
-        r: &Resolved,
+        delivery: &Delivery<'_>,
         index: usize,
         mut primed: Option<crate::mp4::Primed>,
     ) -> Result<()> {
+        let (s, r) = (delivery.source, delivery.media);
         let mut it = r.items[index].clone();
         if !it.valid() {
             return Err(Problem::Expired.into());
@@ -273,7 +326,7 @@ impl App {
         let n = r.items.len();
         let kind = it.kind();
         let method = if it.video { "sendVideo" } else { "sendPhoto" };
-        let mut caption = self.caption(s).await;
+        let mut caption = delivery.caption.to_owned();
         if n > 1 {
             caption.push_str(&format!(" • {}/{n}", index + 1))
         }
@@ -302,19 +355,25 @@ impl App {
             return Err(Problem::Expired.into());
         }
         if self.cached(&key, ttl, method, kind, &fields).await? {
+            delivery.accepted(index, "file_id", None, None, None, false);
             return Ok(());
         }
-        if primed.is_none()
-            && can_send_url(&it, s, r.session, self.cfg.size)
-            && let Some(sent) = self.send_video_url(&it.url, &fields).await?
-        {
-            if let Some(id) = id_of(&sent, kind) {
-                self.put_file(&key, &id, kind, ttl).await;
+        let direct = primed.is_none() && can_send_url(&it, s, r.session, self.cfg.size);
+        if direct {
+            let api = Instant::now();
+            if let Some(sent) = self.send_video_url(&it.url, &fields).await? {
+                delivery.accepted(index, "url", None, Some(api), it.mp4_bytes, false);
+                if let Some(id) = id_of(&sent, kind) {
+                    self.put_file(&key, &id, kind, ttl).await;
+                }
+                return Ok(());
             }
-            return Ok(());
         }
         for attempt in 0..=self.cfg.retries {
+            let first = Arc::new(OnceLock::new());
+            let reused = primed.is_some();
             let (len, body) = if let Some(prepared) = primed.take() {
+                let _ = first.set(prepared.first_byte);
                 prepared.body()
             } else {
                 let response = match self.media_response(&it, None).await {
@@ -342,7 +401,13 @@ impl App {
                     Err(e) => return Err(e.into()),
                 };
                 let len = response.content_length();
-                let body = Body::wrap_stream(stream(response, self.cfg.size));
+                let stamp = first.clone();
+                let body =
+                    Body::wrap_stream(stream(response, self.cfg.size).inspect_ok(move |chunk| {
+                        if !chunk.is_empty() {
+                            stamp.get_or_init(Instant::now);
+                        }
+                    }));
                 (len, body)
             };
             let part = match len {
@@ -355,8 +420,17 @@ impl App {
             } else {
                 part.file_name("instagram.jpg").mime_str("image/jpeg")?
             };
+            let api = Instant::now();
             match self.multipart(method, kind, part, &fields).await {
                 Ok(msg) => {
+                    delivery.accepted(
+                        index,
+                        if reused { "primed" } else { "multipart" },
+                        first.get().copied(),
+                        Some(api),
+                        len,
+                        direct,
+                    );
                     if let Some(id) = id_of(&msg, kind) {
                         self.put_file(
                             &key,
@@ -407,26 +481,42 @@ impl App {
             .await;
             return false;
         }
+        let started = Instant::now();
         let res: Result<()> = async {
             let source = Source::parse(&j.source)?;
             let resolve = async {
                 let src = self.canonical_source(&source).await?;
                 let mut primed = None;
-                let media = self
-                    .resolve_inner(
-                        &src,
-                        self.cfg.private_admin(j.user, j.chat),
-                        (!j.audio).then_some(&mut primed),
-                    )
-                    .await?;
-                Ok::<_, Problem>((src, media, primed))
+                let lookup = self.resolve_inner(
+                    &src,
+                    self.cfg.private_admin(j.user, j.chat),
+                    (!j.audio).then_some(&mut primed),
+                );
+                // Caption settings are independent of source discovery. Take
+                // one snapshot for the entire carousel and preserve ordering.
+                let caption = async {
+                    if j.audio {
+                        String::new()
+                    } else {
+                        self.caption(&src).await
+                    }
+                };
+                let (media, caption) = tokio::try_join!(lookup, async { Ok(caption.await) })?;
+                Ok::<_, Problem>((src, media, primed, caption))
             };
             let checking = async {
                 self.edit(j.chat, j.status, &self.text("checking").await)
                     .await;
             };
             let resolved = Self::with_progress(resolve, checking).await;
-            let (src, r, mut primed) = resolved?;
+            let (src, r, mut primed, caption) = resolved?;
+            let delivery = Delivery {
+                source: &src,
+                media: &r,
+                caption: &caption,
+                started,
+                ready: started.elapsed(),
+            };
             if j.audio && (j.chat != j.user || !r.items.iter().any(|it| it.video)) {
                 return Err(Problem::Audio.into());
             }
@@ -445,7 +535,7 @@ impl App {
                         self.audio_for(j.chat, &src, i, false, j.status).await?
                     }
                 } else {
-                    Self::with_progress(self.upload(j, &src, &r, i, primed.take()), progress)
+                    Self::with_progress(self.upload(j, &delivery, i, primed.take()), progress)
                         .await?;
                 }
             }
@@ -455,7 +545,11 @@ impl App {
         if let Err(err) = res {
             let reason = err.downcast_ref::<Problem>().copied();
             let msg=reason.map(Problem::message).unwrap_or("Telegram fayl yuborilganini tasdiqlamadi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.");
-            tracing::warn!(?reason,job=%j.id,"delivery failed");
+            tracing::warn!(
+                ?reason,
+                worker_ms = started.elapsed().as_millis() as u64,
+                "delivery failed"
+            );
             self.edit(j.chat, j.status, msg).await;
             if matches!(reason, Some(Problem::Session | Problem::Tool) | None) {
                 self.alert(msg).await
@@ -472,6 +566,62 @@ impl App {
 #[cfg(test)]
 mod video_aspect_tests {
     use super::*;
+
+    #[test]
+    fn timings_exclude_identifiers_captions_and_private_sessions() {
+        use std::io::{Read, Seek};
+        let source = Source::post("reel", "sentinel_code").unwrap();
+        let video = item(
+            &json!({"video_url":"https://a.cdninstagram.com/sentinel_video.mp4"}),
+            "reel",
+        )
+        .unwrap();
+        let mut output = tempfile::tempfile().unwrap();
+        let logs = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(output.try_clone().unwrap()))
+            .finish();
+        tracing::subscriber::with_default(logs, || {
+            for session in [false, true] {
+                let media = Resolved {
+                    items: vec![video.clone()],
+                    session,
+                    metadata_hit: false,
+                };
+                let started = Instant::now();
+                let delivery = Delivery {
+                    source: &source,
+                    media: &media,
+                    caption: "sentinel_caption",
+                    started,
+                    ready: Duration::ZERO,
+                };
+                delivery.accepted(
+                    0,
+                    "multipart",
+                    Some(started),
+                    Some(started),
+                    Some(4096),
+                    true,
+                );
+            }
+        });
+        output.rewind().unwrap();
+        let mut text = String::new();
+        output.read_to_string(&mut text).unwrap();
+        assert_eq!(text.matches("media accepted").count(), 1);
+        for field in [
+            "first_body_ms=",
+            "worker_ms=",
+            "api_ms=",
+            "metadata_hit=false",
+            "bytes=4096",
+            "url_rejected=true",
+        ] {
+            assert!(text.contains(field), "missing timing field {field}");
+        }
+        assert!(!text.contains("sentinel"));
+    }
 
     #[test]
     fn url_delivery_requires_a_small_verified_public_post() {

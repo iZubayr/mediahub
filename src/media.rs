@@ -291,6 +291,7 @@ impl Item {
 }
 #[derive(Clone)]
 pub struct Resolved {
+    pub metadata_hit: bool,
     pub items: Vec<Item>,
     pub session: bool,
 }

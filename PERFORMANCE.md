@@ -23,6 +23,35 @@ Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
   `DOWNLOAD_TIMEOUT_SECONDS` qiymati ustun turadi. Keyingi MP4 sarlavha
   tekshiruvi uchun 8 soniyalik chegara bor.
 
+## Telegram orqali o‘lchash
+
+Maqsad — har bir odatiy keshlanmagan so‘rovda havolani yuborishdan boshlab
+video Telegram mijozida ijroga tayyor bo‘lguncha ko‘pi bilan 5 soniya.
+Har bir sinovning UTC vaqti, turi, formati, baytlar soni va natijasini yozing.
+Alohida guruhlarda p50, p95, eng uzoq vaqt, 5 soniyadan oshganlar, xatolar va
+javobsiz urinishlar sonini ko‘rsating. Albomda oxirgi faylni ham kuting.
+
+Rust ishchisi ochiq media uchun Telegram Bot API muvaffaqiyatli javob berganida
+har bir faylga bitta `media accepted` hodisasini yozadi. Unda havola, xabar
+matni, foydalanuvchi yoki chat raqami bo‘lmaydi.
+
+- `route=file_id` tayyor fayldan foydalangan. `metadata_hit=true` bo‘lsa,
+  manba maʼlumoti keshdan olingan. Ikkalasini ham yangi yuklashlardan ajrating.
+- `url` — faylni Telegram olgan. `primed` — tekshirilgan oqim davom ettirilgan.
+  `multipart` — server faylni uzatgan. `url_rejected=true` Telegram avval
+  URL so‘rovini rad etganini bildiradi. `bytes` faqat hajm maʼlum bo‘lsa yoziladi.
+- `ready_ms` manba va tagyozuv tayyor bo‘lgan vaqt. `first_body_ms` yuklashda
+  ishlatilgan to‘liq javobning birinchi bayti o‘qilgan vaqt. Bu maydon Telegram
+  faylni o‘zi olganda yoki keshdan yuborganda yo‘q.
+- `worker_ms` ishchi boshlaganidan Bot API javobigacha. `ready_ms` va
+  `first_body_ms` ham shu boshlanishga nisbatan. `api_ms` faqat yakuniy URL
+  yoki multipart so‘rovi davomiyligi. Oqim uzatishda bosqichlar bir vaqtda
+  kechadi, ularni qo‘shmang.
+
+Bu o‘lchovlar navbatda kutish va Telegram mijozida ijroga tayyor bo‘lish vaqtini
+qamramaydi. Alohida mijoz kuzatuvi kerak. Mijozda jo‘natish tasdiqlanmasa yoki
+bir nechta so‘rovni ishonchli ajratib bo‘lmasa, natijani tasdiqlanmagan deb belgilang.
+
 ## Mahalliy sinov
 
 Asosiy botning sozlamalarini ishlatmang. Python 3.12, Rust 2024 edition, FFmpeg,
