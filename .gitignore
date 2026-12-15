@@ -15,3 +15,5 @@ artifacts/
 cookies*.txt
 *.cookies
 nanohomezubayr.secretsmediahub-instagram-cookies.txt
+
+/target/

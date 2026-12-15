@@ -1,0 +1,55 @@
+# MediaHub tezligi va sinov tartibi
+
+Python uchun kirish nuqtasi `python -m app.webhook`. Rust kodi `src/` va `assets/` ichida.
+Rust versiyasi `897cae4` asosida tayyorlangan. Docker va joylashtirish skripti Python uchun qolgan.
+Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
+
+## Yuklash yo‘li
+
+- Python ochiq Reel va postlar uchun ko‘pi bilan ikkita bo‘sh anonim yt-dlp ulanishini saqlaydi.
+  Har bir ulanishdan bir paytda bitta ish foydalanadi. 10 daqiqa ishlatilmagan, xato bergan
+  yoki akkaunt cookie fayliga ega bo‘lgan ulanish qayta ishlatilmaydi. Yangi havola uchun
+  manba yana tekshiriladi. Story sessiyalari alohida qoladi.
+- Rust yuklash jarayonidagi yordamchi xabarni tahrirlash tugashini kutib qolmaydi.
+  Fayl yuborilganiga ishonch bo‘lmasa, avtomatik qayta yuborish yo‘q.
+- Ikkala dasturda `INSTAGRAM_STREAM_FIRST=false` standart qiymat. Sinovda `true`
+  qiymatini tanlasangiz, mos ochiq bitta MP4 uchun birinchi javobdagi baytlar
+  tekshiriladi va shu oqim davom ettiriladi. Fayl oxiridagi treklar uchun qo‘shimcha
+  chegaralangan so‘rov kerak bo‘lishi mumkin. Audio, Story va albomlar odatdagi
+  tekshiruvlardan o‘tadi. Ochiq oqim umumiy keshga yozilmaydi.
+- Rust versiyasida Telegram URL orqali faylni o‘zi olishi mumkin bo‘lgan holatlarda
+  oqim rejimi server trafikini ko‘paytirishi mumkin. Trafik va vaqtni alohida solishtiring.
+  Birinchi o‘qish uchun eng ko‘pi 25 soniya ajratiladi. Bundan kichik
+  `DOWNLOAD_TIMEOUT_SECONDS` qiymati ustun turadi. Keyingi MP4 sarlavha
+  tekshiruvi uchun 8 soniyalik chegara bor.
+
+## Mahalliy sinov
+
+Asosiy botning sozlamalarini ishlatmang. Python 3.12, Rust 2024 edition, FFmpeg,
+ffprobe va faqat sinovga ajratilgan PostgreSQL kerak. Python testlari uchun
+`TEST_DATABASE_URL` mahalliy `mediahub_test` bazasiga ishora qilishi kerak.
+Rust integratsiya testi uchun alohida mahalliy baza ishlating. Ikkala testni ketma-ket bajaring.
+
+```sh
+python -m pip install --pre -r requirements-dev.txt
+TEST_DATABASE_URL="$PYTHON_TEST_DSN" python -m pytest -q
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+TEST_DATABASE_URL="$RUST_TEST_DSN" cargo test --locked -- --include-ignored
+MEDIAHUB_REVISION="$(git rev-parse HEAD)" cargo build --locked --release
+```
+
+`target/release/mediahub check` sozlamalar, yt-dlp (kamida 2026.08.19), FFmpeg,
+ffprobe va vaqtinchalik papkani tekshiradi. `serve` Telegram buyruqlari va webhookni
+qayta o‘rnatadi, PostgreSQL sxemasini qo‘llaydi va ishchilarni ishga tushiradi.
+Sinov uchun alohida baza va sun’iy Telegram qabul qiluvchisidan foydalaning.
+Avvalgi Rust versiyasiga qaytishda ishlayotgan faylning SHA-256 qiymati va
+sozlamalarini oldindan saqlang. Dastur faylini almashtirish bazadagi yozuvlarni tiklamaydi.
+
+## Natijani talqin qilish
+
+Bir xil ochiq videolarni versiyalar orasida navbat bilan sinang. Har bir yangi havola
+uchun manba tekshiruvi, birinchi bayt, to‘liq fayl va Telegram javobi vaqtini
+alohida yozing. Takroriy havola va Telegram file_id keshi natijalarini ajrating.
+SHA-256, audio, o‘lchamlar va izohni tekshiring. Sun’iy qabul qiluvchiga yetib kelgan
+vaqt foydalanuvchi telefonida video ko‘ringan vaqtni bildirmaydi.

@@ -9,3 +9,5 @@ plan.md
 *cookies*.txt
 *.cookies
 secrets
+
+target/

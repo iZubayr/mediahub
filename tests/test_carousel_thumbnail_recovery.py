@@ -132,6 +132,11 @@ def test_ignore_no_formats_error_option_is_set() -> None:
     captured_options = {}
 
     class FakeYoutubeDL:
+        cookiejar = ()
+
+        def close(self):
+            pass
+
         def __init__(self, options, *, auto_init=False):
             captured_options.update(options)
 
@@ -163,6 +168,11 @@ def test_no_hardcoded_user_agent_in_extraction_options() -> None:
     captured_options = {}
 
     class FakeYoutubeDL:
+        cookiejar = ()
+
+        def close(self):
+            pass
+
         def __init__(self, options, *, auto_init=False):
             captured_options.update(options)
 

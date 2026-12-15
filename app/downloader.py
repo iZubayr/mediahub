@@ -293,7 +293,18 @@ class InstagramDownloader:
                 "media_recovered_from_thumbnails count=%s", recovered
             )
 
-        if self.metadata_only:
+        from .streaming import active_relay
+        relay = active_relay.get()
+        prepared = None
+        if (relay and not self.metadata_only and not partial and len(raw_entries) == 1
+                and not is_story_url(source_url)):
+            candidate = self._to_media_item(raw_entries[0], index=1)
+            if await relay.prepare(candidate):
+                candidate.has_audio = True
+                prepared = candidate
+        if prepared is not None:
+            items = [prepared]
+        elif self.metadata_only:
             # Inline verifies public visibility before reading a known good
             # Telegram file_id. CDN audio probes must not block that lookup.
             items = [self._to_media_item(entry, index=index) for index, entry in enumerate(raw_entries, 1)]
@@ -435,7 +446,15 @@ class InstagramDownloader:
             return item.has_audio
         if not item.filename.lower().endswith((".mp4", ".m4v", ".mov")):
             return item.has_audio
-        probed = probe_mp4_audio(item.url, item.headers)
+        from .streaming import active_relay
+        relay = active_relay.get()
+        seed = relay.probe_seed(item) if relay else None
+        if seed is not None:
+            probed = probe_mp4_audio(item.url, item.headers, seed=seed)
+            if probed is None:
+                raise UnsupportedMedia("MP4 audio ma’lumotlarini tekshirib bo‘lmadi.")
+        else:
+            probed = probe_mp4_audio(item.url, item.headers)
         return item.has_audio if probed is None else probed
 
     def _find_audible_item(
@@ -707,7 +726,7 @@ class InstagramDownloader:
         # HTTP connections. Lease it to one thread at a time; never put an
         # owner-authenticated client in this pool. Public visibility is still
         # checked for every uncached URL, using the same extractor as before.
-        if not self.metadata_only or self._cookie_file or not InstagramIE.suitable(source_url):
+        if self._cookie_file or not InstagramIE.suitable(source_url):
             with self._metadata_client(options, source_url) as client:
                 yield client
             return
@@ -720,7 +739,10 @@ class InstagramDownloader:
         reusable = False
         try:
             yield client
-            reusable = not getattr(client, '_mediahub_failed', False)
+            reusable = (
+                not getattr(client, "_mediahub_failed", False)
+                and not any(c.name == "sessionid" for c in client.cookiejar)
+            )
         finally:
             with self._metadata_session_lock:
                 keep = reusable and not self._metadata_sessions_closed and len(self._metadata_sessions) < 2

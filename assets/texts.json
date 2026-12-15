@@ -1,0 +1,330 @@
+[
+  {
+    "key": "start",
+    "label": "Salomlashuv (/start)",
+    "default": "Assalomu alaykum! Instagram’dagi ochiq Reel, post yoki storis havolasini yuboring. Bot video va rasmlarni shu chatga yuboradi.\n\nYordam: /help",
+    "help": "Foydalanuvchi /start yuborganda ko‘radigan birinchi xabar.",
+    "group": "general",
+    "group_label": "💬 Umumiy"
+  },
+  {
+    "key": "help",
+    "label": "Yordam (/help)",
+    "default": "Instagram’dagi ochiq Reel yoki post havolasini yuboring. Postda bir nechta rasm yoki video bo‘lsa, bot ularni ketma-ket yuboradi.\n\n🎧 Video audiosi: videoning o‘zidagi ovozni alohida fayl qilib olish.\n🎵 Qo‘shiqni topish: shaxsiy chatda videodagi qo‘shiqni aniqlash va topilsa, to‘liq audiosini olish.\n\nBoshqa chatga yuborish: o‘sha chatda botning @nomini, keyin Instagram havolasini yozing va natijani tanlang.\n\nLimit: daqiqasiga {requests_per_minute} ta so‘rov, kuniga {daily_download_limit} ta yuklash. Bitta xabardagi havolalar bitta so‘rov hisoblanadi.\n\nYopiq va kirish ruxsati talab qiladigan kontent yuklanmaydi.",
+    "help": "/help buyrug‘iga javob. {requests_per_minute} va {daily_download_limit} avtomatik almashtiriladi.",
+    "group": "general",
+    "group_label": "💬 Umumiy"
+  },
+  {
+    "key": "inline_help",
+    "label": "Inline rejim yordami",
+    "default": "Boshqa chatda @{bot_username} va Instagram havolasini yozing. Media yuborish uchun chiqqan natijani tanlang.",
+    "help": "Inline oynasidan botga o‘tilganda ko‘rinadi. {bot_username} avtomatik almashtiriladi.",
+    "group": "general",
+    "group_label": "💬 Umumiy"
+  },
+  {
+    "key": "invalid_link",
+    "label": "Havola noto‘g‘ri",
+    "default": "Instagram’dagi Reel, post yoki storis havolasini yuboring.",
+    "help": "Xabarda hech qanday URL topilmaganda ko‘rsatiladi.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "invalid_instagram_url",
+    "label": "Instagram havolasi emas",
+    "default": "Bu havola Instagram media havolasiga o‘xshamaydi. Reel, post yoki storis havolasini nusxalab, qayta yuboring.",
+    "help": "URL topildi, lekin Instagram media havolasi formatiga mos kelmasa.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "rate_limited",
+    "label": "Juda tez so‘rov",
+    "default": "So‘rovlar soni daqiqalik limitdan oshdi. Bir daqiqadan keyin qayta urinib ko‘ring.",
+    "help": "Daqiqalik so‘rov limitidan oshganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "daily_limit_reached",
+    "label": "Kunlik limit tugadi",
+    "default": "Bu so‘rov uchun bugungi yuklash limiti yetmaydi.",
+    "help": "Kunlik yuklash limitidan oshganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "queued",
+    "label": "Navbatga qo‘shildi",
+    "default": "⏳ So‘rov qabul qilindi. Navbatni kuting.",
+    "help": "So‘rov qabul qilingandan keyin, yuklash boshlanmasdan oldin.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "too_many_active",
+    "label": "Faol yuklashlar ko‘p",
+    "default": "Bir nechta yuklash davom etyapti. Ulardan biri tugagach, qayta urinib ko‘ring.",
+    "help": "Foydalanuvchining faol job limiti to‘lganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "queue_full",
+    "label": "Navbat to‘la",
+    "default": "Yuklash navbati to‘la. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "MAX_QUEUE_SIZE ga yetganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "server_busy",
+    "label": "Server band (umumiy)",
+    "default": "Bot vaqtincha band. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Kutilmagan baza xatosi yuz berganda (rate-limit tekshiruvida).",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "server_busy_enqueue",
+    "label": "Server band (navbatga qo‘shishda)",
+    "default": "Bot vaqtincha band. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Kutilmagan baza xatosi yuz berganda (navbatga qo‘shishda).",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "enqueue_uncertain",
+    "label": "Navbatga qo‘shilganini tasdiqlab bo‘lmadi",
+    "default": "⏳ So‘rov navbatga tushganini tasdiqlay olmadik. Hozircha havolani qayta yubormay, javobni kuting.",
+    "help": "Baza ulanishi uzilib, ish saqlangan yoki saqlanmaganini aniqlab bo‘lmaganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "unexpected_error",
+    "label": "Kutilmagan xato",
+    "default": "So‘rovni qabul qila olmadik. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Yuqoridagilarning hech biriga to‘g‘ri kelmagan xatolarda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "unexpected_download_error",
+    "label": "Kutilmagan yuklash xatosi",
+    "default": "Faylni yubora olmadik. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Worker’da media yuklashda tasniflanmagan xato yuz berganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "checking",
+    "label": "Tekshirilmoqda",
+    "default": "🔎 Havola tekshirilyapti…",
+    "help": "Worker Instagram’dan ma’lumot olishni boshlaganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "uploading",
+    "label": "Yuklanmoqda",
+    "default": "⬆️ Fayl yuborilyapti: {index}/{total}",
+    "help": "Har bir media fayl yuborilayotganda. {index} va {total} avtomatik.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "still_uploading",
+    "label": "Hali ham yuklanmoqda (heartbeat)",
+    "default": "⏳ Fayl hali yuborilyapti ({elapsed_seconds} soniya).",
+    "help": "Yuklash 20 soniyadan ortiq davom etsa, foydalanuvchi \"bot qotib qoldi\" deb o‘ylamasligi uchun har 20 soniyada qayta yuboriladigan eslatma. {elapsed_seconds} avtomatik.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "done",
+    "label": "Tayyor",
+    "default": "✅ Tayyor. Fayllar yuborildi.",
+    "help": "Barcha media yuborilib, holat xabarini Telegram o‘chirishga ruxsat bermaganda ko‘rsatiladigan zaxira matn.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "partial_carousel",
+    "label": "Qisman carousel",
+    "default": "⚠️ Postdan faqat bitta rasm olinib yuborildi.",
+    "help": "Carousel postdan faqat 1 ta rasm olib bo‘lganda.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "media_caption",
+    "label": "Media fayl tagyozuvi (caption)",
+    "default": "MediaHub orqali yuklandi",
+    "help": "Havoladan pastda chiqadigan oddiy matn. Bir nechta fayl bo‘lsa (carousel) oxiriga « • 1/3 » kabi raqam avtomatik qo‘shiladi.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "media_caption_link_text",
+    "label": "Caption’dagi havola matni",
+    "default": "Instagram’dagi manba",
+    "help": "Caption’ning eng tepasida, original Instagram havolasiga yashiringan link sifatida chiqadigan matn (masalan «Video havolasi» yoki «Manba»). Bosilganda foydalanuvchi original postga o‘tadi.",
+    "group": "downloads",
+    "group_label": "📥 Video va yuklash"
+  },
+  {
+    "key": "force_sub_prompt",
+    "label": "Majburiy obuna talabi",
+    "default": "Botdan foydalanish uchun quyidagi kanallarga obuna bo‘ling, keyin «Tekshirish»ni bosing.",
+    "help": "Foydalanuvchi kerakli kanal(lar)ga obuna bo‘lmaganda ko‘rsatiladi.",
+    "group": "subscription",
+    "group_label": "📡 Majburiy obuna"
+  },
+  {
+    "key": "force_sub_confirmed",
+    "label": "Obuna tasdiqlandi",
+    "default": "✅ Obuna tasdiqlandi. Instagram havolasini yuborishingiz mumkin.",
+    "help": "«Tekshirish» tugmasi bosilib, obuna tasdiqlanganda.",
+    "group": "subscription",
+    "group_label": "📡 Majburiy obuna"
+  },
+  {
+    "key": "music_searching",
+    "label": "Qo‘shiq qidirilmoqda",
+    "default": "🎵 Qo‘shiq aniqlanyapti…",
+    "help": "Qo‘shiqni aniqlash boshlanganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_not_found",
+    "label": "Qo‘shiq aniqlanmadi",
+    "default": "Qo‘shiq aniqlanmadi. Ovoz qisqa yoki yetarlicha aniq bo‘lmasligi mumkin.",
+    "help": "Videodagi qo‘shiq aniqlanmaganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_found",
+    "label": "Topilgan qo‘shiq",
+    "default": "🎵 <b>{title}</b> · {artist}",
+    "help": "{title} — qo‘shiq nomi, {artist} — ijrochi. Ikkalasi xavfsiz almashtiriladi.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_preparing",
+    "label": "Topildi, audio tayyorlanmoqda",
+    "default": "🎵 <b>{title}</b> · {artist}\nAudio tayyorlanyapti…",
+    "help": "Qo‘shiq aniqlangach. {title} va {artist} avtomatik.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_error",
+    "label": "Qo‘shiqni aniqlash xatosi",
+    "default": "Qo‘shiqni aniqlay olmadik. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Moslashtirilmasa standart aniq xato sababi ko‘rsatiladi. {detail} bilan shu sababni matnga qo‘shish mumkin.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_no_audio",
+    "label": "Videoda ovoz yo‘q",
+    "default": "Bu videoda qo‘shiqni aniqlash uchun ovoz topilmadi.",
+    "help": "Videodan tanish uchun ovoz olinmaganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_timeout",
+    "label": "Qo‘shiq qidirish vaqti tugadi",
+    "default": "Qo‘shiqni aniqlash uzoq cho‘zildi. Keyinroq qayta urinib ko‘ring.",
+    "help": "Tanish xizmati vaqtida javob bermaganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_busy",
+    "label": "Qo‘shiq xizmati band",
+    "default": "Qo‘shiqni aniqlash xizmati band. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Server yoki aniqlash xizmati band bo‘lganda. {detail} standart sababni qo‘shadi.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_cancelled",
+    "label": "Qo‘shiq qidirish to‘xtatildi",
+    "default": "Qo‘shiq qidiruvi to‘xtatildi.",
+    "help": "Qidirish bekor qilinganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "full_music_searching",
+    "label": "To‘liq audio qidirilmoqda",
+    "default": "🎵 Qo‘shiqning to‘liq audiosi qidirilyapti…",
+    "help": "Qo‘shiqning to‘liq audiosi tayyorlanayotganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "full_music_not_found",
+    "label": "YouTube’da to‘liq audio topilmadi",
+    "default": "Qo‘shiq aniqlandi, lekin YouTube’da mos audio topilmadi.",
+    "help": "Qo‘shiq tanilgan, ammo YouTube’da mos to‘liq audio topilmaganda. «Qo‘shiq aniqlanmadi» boshqa xabarni o‘zgartiradi.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "full_music_error",
+    "label": "To‘liq qo‘shiq yuklash xatosi",
+    "default": "Qo‘shiqning to‘liq audiosini yubora olmadik. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Moslashtirilmasa standart aniq sabab saqlanadi. {detail} bilan sababni qo‘shish mumkin.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "music_source_unavailable",
+    "label": "YouTube vaqtincha chekladi",
+    "default": "YouTube vaqtincha javob bermayapti. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "YouTube umumiy cheklov qaytarganda.",
+    "group": "music",
+    "group_label": "🎵 Qo‘shiq"
+  },
+  {
+    "key": "post_audio_preparing",
+    "label": "Video audiosi ajratilmoqda",
+    "default": "🎧 Videodan ovoz ajratilyapti…",
+    "help": "Video audiosi tugmasi bosilganda.",
+    "group": "post_audio",
+    "group_label": "🎧 Video audiosi"
+  },
+  {
+    "key": "post_audio_error",
+    "label": "Video audiosini olish xatosi",
+    "default": "Videodan ovoz ajrata olmadik. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Moslashtirilmasa standart sabab saqlanadi. {detail} bilan sababni qo‘shish mumkin.",
+    "group": "post_audio",
+    "group_label": "🎧 Video audiosi"
+  },
+  {
+    "key": "post_audio_busy",
+    "label": "Video audiosi xizmati band",
+    "default": "Audio navbati to‘la. Birozdan keyin qayta urinib ko‘ring.",
+    "help": "Video audiosi yoki server xotirasi band bo‘lganda.",
+    "group": "post_audio",
+    "group_label": "🎧 Video audiosi"
+  },
+  {
+    "key": "audio_cancelled",
+    "label": "Audio tayyorlash to‘xtatildi",
+    "default": "Audio tayyorlash to‘xtatildi.",
+    "help": "Audio tayyorlash bekor qilinganda.",
+    "group": "post_audio",
+    "group_label": "🎧 Video audiosi"
+  }
+]

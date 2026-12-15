@@ -1,5 +1,7 @@
 # MediaHub
 
+[Python va Rust versiyalari, tezlikni o‘lchash va xavfsiz sinov](PERFORMANCE.md)
+
 Qo‘shiqni tayyorlashda YouTube ishchi jarayoni parallel tayyorlash limiti 1
 bo‘lsa qisqa muddat qayta ishlatiladi. Bu qo‘shiq fayli keshi emas: har bir
 so‘rov yana haqiqiy qidirish/yuklash va yakuniy audio tekshiruvidan o‘tadi.

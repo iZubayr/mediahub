@@ -36,6 +36,14 @@ class _Box:
     end: int
 
 
+@dataclass(frozen=True, slots=True)
+class ProbeSeed:
+    prefix: bytes
+    total: int
+    etag: str | None
+    modified: str | None
+
+
 class _Reader:
     def __init__(
         self, client: httpx.Client, url: str, headers: Mapping[str, str] | None
@@ -51,6 +59,7 @@ class _Reader:
         self.can_seek = True
         self.windows: list[tuple[int, bytes]] = []
         self.boxes = 0
+        self.seed: ProbeSeed | None = None
 
     def remaining_time(self) -> float:
         remaining = self.deadline - monotonic()
@@ -121,6 +130,11 @@ class _Reader:
             }:
                 raise _Indeterminate
             length = self._length(response.headers.get("content-length"))
+            if self.seed is not None:
+                if (response.status_code != 206
+                        or response.headers.get("etag") != self.seed.etag
+                        or response.headers.get("last-modified") != self.seed.modified):
+                    raise _Indeterminate
             if response.status_code == 206:
                 match = _CONTENT_RANGE.fullmatch(response.headers.get("content-range", ""))
                 if match is None:
@@ -251,7 +265,7 @@ def _inspect(reader: _Reader) -> bool | None:
 
 
 def probe_mp4_audio(
-    url: str, headers: Mapping[str, str] | None = None
+    url: str, headers: Mapping[str, str] | None = None, *, seed: ProbeSeed | None = None
 ) -> bool | None:
     """Return whether an MP4 has an audio track, or ``None`` if unknown.
 
@@ -262,6 +276,42 @@ def probe_mp4_audio(
     """
     try:
         with httpx.Client(verify=http_ssl_context()) as client:
-            return _inspect(_Reader(client, url, headers))
+            reader = _Reader(client, url, headers)
+            if seed is not None:
+                if not 0 < len(seed.prefix) <= min(seed.total, MAX_PROBE_BYTES):
+                    return None
+                reader.total = seed.total
+                reader.seed = seed
+                reader.windows.append((0, seed.prefix))
+                reader.bytes_read = len(seed.prefix)
+            return _inspect(reader)
     except (_Indeterminate, httpx.HTTPError, ValueError, TypeError, OverflowError):
         return None
+
+
+def audible_prefix(data: bytes) -> bool:
+    """Require complete movie metadata and both tracks within a bounded prefix."""
+    if not 16 <= len(data) <= 262144 or data[4:8] != b"ftyp":
+        return False
+    reader = _Reader(None, "", None)
+    reader.windows = [(0, data)]
+    reader.can_seek = False
+    offset = 0
+    try:
+        while offset < len(data):
+            box = reader.box(offset, None)
+            if box.end > len(data):
+                return False
+            if box.kind == b"moov":
+                tracks = [_track_handler(reader, child) for child in _children(reader, box)
+                          if child.kind == b"trak"]
+                return tracks.count(b"vide") == 1 and b"soun" in tracks
+            if box.kind not in {b"ftyp", b"free", b"skip", b"wide"}:
+                return False
+            if box.kind == b"ftyp" and (offset or box.end - box.payload < 8
+                                       or (box.end - box.payload) % 4):
+                return False
+            offset = box.end
+    except _Indeterminate:
+        pass
+    return False

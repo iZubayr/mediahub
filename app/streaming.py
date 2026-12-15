@@ -2,6 +2,9 @@
 
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING
+from contextvars import ContextVar
+from urllib.parse import urlsplit
+import asyncio
 
 import httpx
 from aiogram import Bot
@@ -34,8 +37,19 @@ class StreamingInputFile(InputFile):
         self.source_error: MediaHubError | None = None
         self.bytes_sent = 0
         self.follow_redirects = follow_redirects
+        self._prepared = None
+        self._priming = False
+        self._source_headers = None
 
     async def read(self, bot: Bot) -> AsyncGenerator[bytes, None]:
+        if self._prepared is not None:
+            chunks, remaining = self._prepared
+            self._prepared = None
+            for chunk in chunks:
+                yield chunk
+            async for chunk in remaining:
+                yield chunk
+            return
         self.source_error = None
         self.bytes_sent = 0
         try:
@@ -48,6 +62,10 @@ class StreamingInputFile(InputFile):
             options = {} if self.follow_redirects is None else {"follow_redirects": self.follow_redirects}
             async with self.client.stream("GET", self.item.url, headers=headers, **options) as response:
                 response.raise_for_status()
+                if self._priming:
+                    if (response.status_code != 200 or "content-length" not in response.headers
+                            or response.headers.get("content-type","").split(";")[0].strip().lower() != "video/mp4"):
+                        raise UnsupportedMedia("MP4 sarlavhasi noto‘g‘ri.")
                 content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
                 if content_type.startswith("text/") or content_type in {"application/json", "application/xhtml+xml"}:
                     raise UnsupportedMedia("Instagram media o‘rniga xato sahifasini qaytardi. Qayta urinib ko‘ring.")
@@ -64,6 +82,9 @@ class StreamingInputFile(InputFile):
                 expected = int(length) if length is not None else None
                 if expected is not None and expected > self.settings.max_media_size_bytes:
                     raise self._too_large()
+                if self._priming:
+                    self._source_headers = (expected, response.headers.get("etag"),
+                                            response.headers.get("last-modified"))
                 async for chunk in response.aiter_raw(chunk_size=self.chunk_size):
                     received = self.bytes_sent + len(chunk)
                     if received > self.settings.max_media_size_bytes:
@@ -91,3 +112,75 @@ class StreamingInputFile(InputFile):
 
     def _too_large(self) -> MediaTooLarge:
         return MediaTooLarge(f"Media fayl {self.settings.max_media_size_mb} MB limitidan katta. Fayl yuborilmadi.")
+
+
+class Relay:
+    """A worker-owned stream. Shared metadata and cache entries never own sockets."""
+    def __init__(self, settings, client):
+        self.settings, self.client = settings, client
+        self.remaining = self.file = None
+        self.closed = False
+
+    async def prepare(self, item):
+        from .mp4_audio import audible_prefix
+        u = urlsplit(item.url)
+        if (self.closed or self.remaining or item.media_type != "video"
+                or u.scheme != "https" or u.netloc != u.hostname
+                or not (u.hostname or "").endswith((".cdninstagram.com", ".fbcdn.net"))
+                or not item.filename.lower().endswith(".mp4")
+                or any(k.lower() in {"cookie", "authorization", "range"} for k in item.headers)):
+            return False
+        file = StreamingInputFile(item, self.settings, self.client, follow_redirects=False)
+        file._priming = True
+        remaining = file.read(None)
+        chunks = []
+        try:
+            # A slow first read is part of the real file transfer. Bound it
+            # separately from subsequent prefix inspection and never retry it.
+            limit = getattr(self.settings, "download_timeout_seconds", 120)
+            loop = asyncio.get_running_loop()
+            end = loop.time() + limit
+            async with asyncio.timeout(min(25, limit)) as budget:
+                async for chunk in remaining:
+                    if not chunks:
+                        budget.reschedule(min(end, loop.time() + 8))
+                    chunks.append(chunk)
+                    if len(chunks) == 1 and chunk[4:8] != b"ftyp":
+                        raise UnsupportedMedia("MP4 sarlavhasi noto‘g‘ri.")
+                    verified = audible_prefix(b"".join(chunks))
+                    if verified or file.bytes_sent >= 262144 or file.bytes_sent == file._source_headers[0]:
+                        if self.closed:
+                            return False
+                        file._prepared = (chunks, remaining)
+                        self.remaining, self.file = remaining, file
+                        # An inconclusive prefix still goes through the ordinary
+                        # range probe and alternate selection. Reuse only the
+                        # exact URL if it is subsequently selected.
+                        return verified
+        finally:
+            if self.remaining is not remaining:
+                await remaining.aclose()
+        return False
+
+    def probe_seed(self, item):
+        """Reuse the exact selected body only. Alternate URLs start independent probes."""
+        from .mp4_audio import ProbeSeed
+        file = self.file
+        if (self.closed or file is None or file.item.url != item.url
+                or file.item.headers != item.headers or not file._prepared):
+            return None
+        return ProbeSeed(b"".join(file._prepared[0]), *file._source_headers)
+
+    def take(self, item):
+        if self.file and self.file.item.url == item.url and self.file.item.headers == item.headers:
+            file, self.file = self.file, None
+            return file
+        return None
+
+    async def close(self):
+        self.closed = True
+        if self.remaining:
+            await self.remaining.aclose()
+
+
+active_relay: ContextVar[Relay | None] = ContextVar("active_relay", default=None)

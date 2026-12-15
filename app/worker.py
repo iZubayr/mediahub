@@ -31,7 +31,7 @@ from .music_ui import music_markup
 from .media_transport import MediaTransport, media_client, transport_for
 from .queue import DownloadQueue
 from .runtime_settings import get_bool
-from .streaming import StreamingInputFile
+from .streaming import StreamingInputFile, Relay, active_relay
 from .texts import TEXT_DEFS_BY_KEY, get_text
 from .worker_state import WorkerActivityTracker
 from .validation import STORY_PATH, is_story_url, validate_instagram_url
@@ -326,7 +326,9 @@ async def send_item(
         async with asyncio.timeout(settings.upload_timeout_seconds):
             async with media_client(transport_for(downloader), timeout) as client:
                 for attempt in range(settings.retry_attempts + 1):
-                    direct_file = StreamingInputFile(item, settings, client)
+                    relay = active_relay.get()
+                    prepared = relay.take(item) if relay and not attempt else None
+                    direct_file = prepared or StreamingInputFile(item, settings, client)
                     upload_started = perf_counter()
                     logger.info("stream_upload_started job_id=%s index=%s type=%s attempt=%s", job.job_id, index, item.media_type, attempt + 1)
                     try:
@@ -519,6 +521,8 @@ async def process_job(
     cover_task = asyncio.create_task(bot_audio_cover(bot)) if job.audio_only else None
     job_started = perf_counter()
     lease_task = asyncio.create_task(_keep_job_alive(queue, job))
+    relay = None
+    token = None
     try:
         if job.interrupted:
             raise UnsupportedMedia(
@@ -593,6 +597,10 @@ async def process_job(
 
         if not cache_hit:
             if result is None:
+                if (not story and not job.audio_only and getattr(settings, "stream_first", False) is True
+                        and transport_for(downloader) is not None):
+                    relay = Relay(settings, downloader.transport.client)
+                    token = active_relay.set(relay)
                 resolve_started = perf_counter()
                 if story and job.user_id not in settings.admin_id_set:
                     # Public mode must never borrow the owner's cookie session,
@@ -650,6 +658,9 @@ async def process_job(
         icon = "ℹ️" if isinstance(error, MediaNotFound) else "❌"
         await update_status(bot, job, f"{icon} {message}")
     finally:
+        if relay is not None:
+            active_relay.reset(token)
+            await asyncio.gather(relay.close(), return_exceptions=True)
         if cover_task is not None:
             cover_task.cancel()
             await asyncio.gather(cover_task, return_exceptions=True)

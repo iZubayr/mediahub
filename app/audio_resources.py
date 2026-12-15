@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import re
+import os
+from itertools import islice
 import asyncio
 from collections import deque
 
@@ -95,37 +97,68 @@ def _process_memory():
     return rss, pss
 
 
+def _child_index():
+    """Bounded same-user PPID lookup on Linux without CONFIG_PROC_CHILDREN."""
+    index = {}
+    try:
+        with os.scandir("/proc") as entries:
+            for entry in islice(entries, 1024):
+                if not entry.name.isdecimal():
+                    continue
+                try:
+                    if entry.stat(follow_symlinks=False).st_uid != os.getuid():
+                        continue
+                    # Only the numeric parent ID from stat. Never read cmdline or environ.
+                    fields = Path(entry.path, "stat").read_bytes().rsplit(b") ", 1)[-1].split()
+                    if len(fields) >= 2 and fields[1].isdigit():
+                        index.setdefault(fields[1].decode(), []).append(entry.name)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return index
+
+
 def _children_memory(*, include_pss=True):
     """Count live descendants, including children launched from worker threads."""
-    pending, seen = ["self"], set()
+    pending, seen = [str(os.getpid())], set()
     rss = pss = 0
+    index = None
     while pending and len(seen) < 128:
         parent = pending.pop()
+        children = []
         try:
             tasks = list(Path(f"/proc/{parent}/task").glob("*/children"))
         except OSError:
             continue
-        for task in tasks:
-            try:
-                children = task.read_text().split()
-            except OSError:
-                continue
-            for child in children:
-                if not child.isdecimal() or child in seen:
-                    continue
-                seen.add(child)
-                pending.append(child)
+        if not tasks:
+            if index is None:
+                index = _child_index()
+            children = index.get(parent, ())
+        else:
+            for task in tasks:
                 try:
-                    status = Path(f"/proc/{child}/status").read_text()
-                    match = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", status)
-                    rss += int(match[1]) * 1024 if match else 0
-                    if include_pss:
-                        data = Path(f"/proc/{child}/smaps_rollup").read_text()
-                        match = re.search(r"(?m)^Pss:\s+(\d+)\s+kB", data)
-                        pss += int(match[1]) * 1024 if match else 0
+                    children.extend(task.read_text().split())
                 except OSError:
-                    # An exiting child can disappear between these reads.
-                    pass
+                    continue
+        for child in children:
+            if len(seen) >= 128:
+                break
+            if not child.isdecimal() or child in seen:
+                continue
+            seen.add(child)
+            pending.append(child)
+            try:
+                status = Path(f"/proc/{child}/status").read_text()
+                match = re.search(r"(?m)^VmRSS:\s+(\d+)\s+kB", status)
+                rss += int(match[1]) * 1024 if match else 0
+                if include_pss:
+                    data = Path(f"/proc/{child}/smaps_rollup").read_text()
+                    match = re.search(r"(?m)^Pss:\s+(\d+)\s+kB", data)
+                    pss += int(match[1]) * 1024 if match else 0
+            except OSError:
+                # An exiting child can disappear between these reads.
+                pass
     return rss, pss
 
 

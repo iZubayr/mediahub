@@ -245,10 +245,11 @@ def test_instaloader_nonfatal_errors_do_not_print_raw_sensitive_diagnostics(caps
 
 
 @pytest.mark.asyncio
-async def test_inline_reuses_only_exclusive_healthy_anonymous_sessions(monkeypatch):
+@pytest.mark.parametrize("metadata_only", [True, False])
+async def test_inline_reuses_only_exclusive_healthy_anonymous_sessions(monkeypatch, metadata_only):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=True)
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=metadata_only)
     clients = []
     def create(*args):
         client = MagicMock()
@@ -275,9 +276,10 @@ async def test_inline_reuses_only_exclusive_healthy_anonymous_sessions(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_failed_or_expired_anonymous_session_is_discarded(monkeypatch):
+@pytest.mark.parametrize("metadata_only", [True, False])
+async def test_failed_or_expired_anonymous_session_is_discarded(monkeypatch, metadata_only):
     import app.downloader as module
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=True)
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=metadata_only)
     clients = []
     def create(*args):
         client = MagicMock()
@@ -300,8 +302,9 @@ async def test_failed_or_expired_anonymous_session_is_discarded(monkeypatch):
     await downloader.close()
 
 
-def test_owner_session_is_never_reused_by_inline_pool(monkeypatch):
-    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=True)
+@pytest.mark.parametrize("metadata_only", [True, False])
+def test_owner_session_is_never_reused_by_inline_pool(monkeypatch, metadata_only):
+    downloader = InstagramDownloader(Settings(INSTAGRAM_COOKIES_FILE=''), metadata_only=metadata_only)
     downloader._cookie_file = 'owner-session'
     factory = MagicMock()
     monkeypatch.setattr(downloader, '_metadata_client', factory)
@@ -404,3 +407,16 @@ async def test_login_redirect_from_open_graph_never_sends_the_login_page_image()
         pytest.raises(PrivateMedia, match="login talab qilinmoqda"),
     ):
         await downloader.resolve(url)
+
+
+def test_anonymous_worker_closes_client_if_account_cookie_appears(monkeypatch):
+    from types import SimpleNamespace
+    downloader = InstagramDownloader(Settings(_env_file=None, INSTAGRAM_COOKIES_FILE=""))
+    client = MagicMock()
+    client._mediahub_failed = False
+    client.cookiejar = [SimpleNamespace(name="sessionid")]
+    monkeypatch.setattr(downloader, "_metadata_client", lambda *_: client)
+    with downloader._extraction_client({}, "https://www.instagram.com/p/Example/"):
+        pass
+    assert not downloader._metadata_sessions
+    client.close.assert_called_once()

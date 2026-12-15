@@ -1,0 +1,150 @@
+use crate::{
+    config::Config,
+    inline::Ticket,
+    media::{Item, now},
+};
+use anyhow::Result;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak, atomic::AtomicUsize},
+    time::Duration,
+};
+use tokio::sync::{Mutex as AsyncMutex, Notify, Semaphore};
+
+pub fn hash(key: impl AsRef<[u8]>) -> String {
+    hex::encode(Sha256::digest(key))
+}
+pub struct Cache<V>(Mutex<HashMap<String, (u64, V)>>, usize);
+impl<V: Clone> Cache<V> {
+    pub fn new(cap: usize) -> Self {
+        Self(Mutex::default(), cap)
+    }
+    pub fn get(&self, k: &str) -> Option<V> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(k)
+            .filter(|e| e.0 > now())
+            .map(|e| e.1.clone())
+    }
+    pub fn put(&self, k: String, v: V, ttl: u64) {
+        let mut map = self.0.lock().unwrap();
+        map.retain(|_, entry| entry.0 > now());
+        if map.len() >= self.1
+            && let Some(first) = map.iter().min_by_key(|v| v.1.0).map(|e| e.0.clone())
+        {
+            map.remove(&first);
+        }
+        map.insert(k, (now() + ttl, v));
+    }
+    pub fn remove(&self, k: &str) {
+        self.0.lock().unwrap().remove(k);
+    }
+}
+#[derive(Default)]
+pub struct Locks(Mutex<HashMap<String, Weak<AsyncMutex<()>>>>);
+impl Locks {
+    pub fn lock_for(&self, key: &str) -> Arc<AsyncMutex<()>> {
+        let mut map = self.0.lock().unwrap();
+        map.retain(|_, v| v.strong_count() > 0);
+        if let Some(l) = map.get(key).and_then(Weak::upgrade) {
+            return l;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        map.insert(key.into(), Arc::downgrade(&lock));
+        lock
+    }
+}
+#[derive(Clone)]
+pub struct App(pub Arc<Inner>);
+impl std::ops::Deref for App {
+    type Target = Inner;
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+pub struct Inner {
+    pub cfg: Config,
+    pub db: PgPool,
+    pub http: reqwest::Client,
+    pub telegram: String,
+    pub username: String,
+    pub inbox: Notify,
+    pub jobs: Notify,
+    pub metadata: Cache<Vec<Item>>,
+    pub resolving: Locks,
+    pub pending: Cache<String>,
+    pub tickets: Cache<Ticket>,
+    pub extractors: Semaphore,
+    pub relays: Arc<Semaphore>,
+    pub job_count: AtomicUsize,
+    pub update_count: AtomicUsize,
+    pub audio: crate::audio::Queue,
+    pub messages: Cache<String>,
+    pub settings: Cache<i32>,
+    pub alerts: Cache<bool>,
+}
+impl App {
+    pub fn new(
+        cfg: Config,
+        db: PgPool,
+        http: reqwest::Client,
+        telegram: String,
+        username: String,
+    ) -> Self {
+        let slots = cfg.workers.clamp(1, 3);
+        Self(Arc::new(Inner {
+            cfg,
+            db,
+            http,
+            telegram,
+            username,
+            inbox: Notify::new(),
+            jobs: Notify::new(),
+            metadata: Cache::new(64),
+            resolving: Locks::default(),
+            pending: Cache::new(512),
+            tickets: Cache::new(512),
+            extractors: Semaphore::new(slots),
+            relays: Arc::new(Semaphore::new(2)),
+            job_count: AtomicUsize::new(0),
+            update_count: AtomicUsize::new(0),
+            audio: Default::default(),
+            messages: Cache::new(100),
+            settings: Cache::new(16),
+            alerts: Cache::new(32),
+        }))
+    }
+    pub async fn setting(&self, key: &str) -> i32 {
+        if let Some(v) = self.settings.get(key) {
+            return v;
+        }
+        let default = self.cfg.defaults.get(key).copied().unwrap_or(1);
+        let v = sqlx::query_scalar::<_, i32>(
+            "SELECT setting_value FROM mediahub_runtime_settings WHERE setting_key=$1",
+        )
+        .bind(key)
+        .fetch_optional(&self.db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(default);
+        let v = crate::ui::limit(key).map_or(v, |def| v.clamp(def.min_value, def.max_value));
+        self.settings.put(key.into(), v, 10);
+        v
+    }
+    pub async fn alert(&self, reason: &str) {
+        if let Some(id) = self.cfg.alerts
+            && self.alerts.get(reason).is_none()
+        {
+            self.alerts.put(reason.into(), true, 300);
+            let _ = self.say(id, &format!("⚠️ MediaHub — {reason}")).await;
+        }
+    }
+}
+pub fn client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build()?)
+}

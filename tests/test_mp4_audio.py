@@ -305,3 +305,24 @@ def test_real_generated_mp4_headers(tmp_path, has_audio, faststart):
         **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
     )
     assert probe_with(Source(target.read_bytes())) is has_audio
+
+
+@pytest.mark.parametrize("audio", [True, False])
+@pytest.mark.parametrize("changed", ["none", "etag", "size", "ignored"])
+def test_tail_probe_reuses_held_prefix_and_rejects_changed_body(audio, changed):
+    data = mp4(*([b"vide", b"soun"] if audio else [b"vide"]), tail=True)
+    source = Source(data, ignore_range=changed == "ignored")
+    seed = mp4_audio.ProbeSeed(data[:65536], len(data) + (changed == "size"), '"v1"', None)
+
+    def handler(request):
+        response = source(request)
+        response.headers["etag"] = '"v2"' if changed == "etag" else '"v1"'
+        return response
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    with patch.object(mp4_audio.httpx, "Client", return_value=client):
+        result = mp4_audio.probe_mp4_audio("https://example.invalid/v.mp4", seed=seed)
+    assert result is (audio if changed == "none" else None)
+    assert len(source.requests) == 1
+    assert not source.requests[0].headers["range"].startswith("bytes=0-")
+    assert source.downloaded < 65536

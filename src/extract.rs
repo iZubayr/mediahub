@@ -1,0 +1,664 @@
+use crate::{App, media::*};
+use anyhow::{Context, Result, ensure};
+use reqwest::{Client, Response, header};
+use serde_json::{Value, json};
+use std::{
+    path::Path,
+    process::Stdio,
+    time::{Duration, Instant},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, BufWriter},
+    process::Command,
+    time::timeout,
+};
+use uuid::Uuid;
+
+pub async fn bounded(mut r: Response, max: usize) -> Fetch<Vec<u8>> {
+    if r.content_length().is_some_and(|v| v > max as u64) {
+        return Err(Problem::Size);
+    }
+    let mut bytes = Vec::new();
+    while let Some(buf) = r.chunk().await.map_err(|_| Problem::Unavailable)? {
+        if bytes.len() + buf.len() > max {
+            return Err(Problem::Size);
+        }
+        bytes.extend_from_slice(&buf);
+    }
+    Ok(bytes)
+}
+pub async fn execute(cmd: &mut Command, seconds: u64, cap: usize) -> Fetch<Vec<u8>> {
+    // Never inherit the bot's credentials or read user-level downloader config.
+    for (k, _) in std::env::vars_os() {
+        let n = k.to_string_lossy();
+        if n.starts_with("TELEGRAM_")
+            || n.starts_with("ALWAYSDATA_")
+            || n.contains("COOKIE")
+            || n == "DATABASE_URL"
+        {
+            cmd.env_remove(k);
+        }
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| Problem::Tool)?;
+    let mut out = child.stdout.take().unwrap().take(cap as u64 + 1);
+    let mut err = child.stderr.take().unwrap().take(65537);
+    let mut bytes = Vec::new();
+    let mut errors = Vec::new();
+    timeout(Duration::from_secs(seconds), async {
+        // If either pipe exceeds its cap, stop immediately. Waiting for
+        // the other pipe can deadlock a child blocked on a full buffer.
+        tokio::try_join!(
+            async {
+                let len = out
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|_| Problem::Tool)?;
+                if len > cap {
+                    return Err(Problem::Size);
+                }
+                Ok(())
+            },
+            async {
+                let len = err
+                    .read_to_end(&mut errors)
+                    .await
+                    .map_err(|_| Problem::Tool)?;
+                if len > 65536 {
+                    return Err(Problem::Size);
+                }
+                Ok(())
+            }
+        )?;
+        if !child.wait().await.map_err(|_| Problem::Tool)?.success() {
+            return Err(classify(&String::from_utf8_lossy(&errors)));
+        }
+        Ok(bytes)
+    })
+    .await
+    .map_err(|_| Problem::Timeout)?
+}
+pub fn downloader(binary: &str) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.args([
+        "--ignore-config",
+        "--no-plugin-dirs",
+        "--no-cache-dir",
+        "--no-progress",
+        "--socket-timeout",
+        "12",
+        "--retries",
+        "1",
+        "--extractor-retries",
+        "1",
+        "--no-warnings",
+    ]);
+    cmd
+}
+pub fn cookies(raw: &str, time: u64) -> Fetch<String> {
+    let mut pairs = Vec::new();
+    let mut session = false;
+    for line in raw.lines() {
+        let fields: Vec<_> = line.trim_start_matches("#HttpOnly_").split('\t').collect();
+        let [domain, _, path, _, exp, name, value] = fields.as_slice() else {
+            continue;
+        };
+        if !matches!(
+            domain.trim_start_matches('.').to_ascii_lowercase().as_str(),
+            "instagram.com" | "www.instagram.com"
+        ) || *path != "/"
+            || !matches!(
+                *name,
+                "sessionid" | "csrftoken" | "ds_user_id" | "mid" | "ig_did" | "rur" | "datr"
+            )
+            || value.is_empty()
+            || !value.bytes().all(|b| b.is_ascii_graphic() && b != b';')
+            || !exp.parse::<u64>().is_ok_and(|n| n == 0 || n > time)
+        {
+            continue;
+        }
+        if *name == "sessionid" {
+            session = true
+        }
+        pairs.push(format!("{name}={value}"));
+    }
+    if !session {
+        return Err(Problem::Session);
+    }
+    Ok(pairs.join("; "))
+}
+const INSTAGRAM: &str = "https://www.instagram.com/api/v1";
+async fn api(client: &Client, base: &str, path: &str, cookie: Option<&str>) -> Fetch<Value> {
+    let mut req = client
+        .get(format!("{base}/{path}"))
+        .header("X-IG-App-ID", "936619743392459")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header(header::REFERER, "https://www.instagram.com/")
+        .timeout(Duration::from_secs(12));
+    if let Some(c) = cookie {
+        req = req.header(header::COOKIE, c)
+    }
+    let r = req.send().await.map_err(|_| Problem::Unavailable)?;
+    let status = r.status().as_u16();
+    if status == 429 {
+        return Err(Problem::Limited);
+    }
+    if status == 404 {
+        return Err(Problem::Missing);
+    }
+    let bytes = bounded(r, 4 << 20).await?;
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    if status != 200 || v.is_null() || v["status"] == "fail" {
+        let issue = classify(&format!(
+            "{} {} {}",
+            v["message"], v["error_type"], v["challenge"]
+        ));
+        return Err(match (status, issue, cookie.is_some()) {
+            (_, Problem::Age, _) => Problem::Age,
+            (_, Problem::Audience, _) => Problem::Audience,
+            (_, Problem::Login, true) | (301..=303 | 401 | 403, _, true) => Problem::Session,
+            (301..=303 | 401 | 403, _, false) => Problem::Login,
+            _ => issue,
+        });
+    }
+    Ok(v)
+}
+async fn instagram_story(
+    client: &Client,
+    base: &str,
+    s: &Source,
+    cookie: Option<&str>,
+) -> Fetch<Vec<Item>> {
+    if let Some(id) = &s.id
+        && cookie.is_some()
+    {
+        match api(client, base, &format!("media/{id}/info/"), cookie).await {
+            Ok(info) => {
+                let entry = &info["items"][0];
+                if entry["product_type"] == "story" || entry["expiring_at"].is_number() {
+                    return story_items(&json!({"user":entry["user"],"items":[entry]}), s, now());
+                }
+            }
+            Err(e @ (Problem::Session | Problem::Age | Problem::Private | Problem::Limited)) => {
+                return Err(e);
+            }
+            _ => {}
+        }
+    }
+    let data = api(
+        client,
+        base,
+        &format!("users/web_profile_info/?username={}", s.code),
+        cookie,
+    )
+    .await?;
+    let profile = &data["data"]["user"];
+    if !profile["username"]
+        .as_str()
+        .is_some_and(|u| u.eq_ignore_ascii_case(&s.code))
+    {
+        return Err(Problem::Missing);
+    }
+    if profile["is_private"] != false {
+        return Err(Problem::Private);
+    }
+    let id = media_id(profile);
+    if !numeric(&id) {
+        return Err(Problem::Missing);
+    }
+    let reels = api(
+        client,
+        base,
+        &format!("feed/reels_media/?reel_ids={id}"),
+        cookie,
+    )
+    .await?;
+    let mut reel = reels["reels"][&id].clone();
+    if reel.is_null() {
+        return Err(if cookie.is_none() {
+            Problem::Login
+        } else {
+            Problem::Expired
+        });
+    }
+    if reel["user"].is_null() {
+        reel["user"] = profile.clone()
+    } else if reel["user"].is_object() && reel["user"]["is_private"].is_null() {
+        reel["user"]["is_private"] = json!(false)
+    }
+    story_items(&reel, s, now())
+}
+async fn provider(client: &Client, s: &Source) -> Fetch<Vec<Item>> {
+    let r=client.post("https://storysaver.org/api/v1/web/profile").timeout(Duration::from_secs(15))
+        .header(header::REFERER,"https://storysaver.org/").header(header::ORIGIN,"https://storysaver.org")
+        .json(&json!({"username":s.code,"visitor_id":Uuid::new_v4().to_string(),"user_info":true,"user_stories":true,"user_highlights":false,"user_posts":false}))
+        .send().await.map_err(|_|Problem::Unavailable)?;
+    if matches!(r.status().as_u16(), 403 | 429) {
+        return Err(Problem::StoryProvider);
+    }
+    if !r.status().is_success() {
+        return Err(Problem::Unavailable);
+    }
+    let data =
+        serde_json::from_slice(&bounded(r, 2 << 20).await?).map_err(|_| Problem::Unavailable)?;
+    story_items(&data, s, now())
+}
+
+async fn insnoop(client: &Client, s: &Source) -> Fetch<Vec<Item>> {
+    let response = client
+        .get(format!("https://insnoop.com/api/info/{}", s.code))
+        .query(&[("type", "username"), ("esf", "true")])
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|_| Problem::StoryProvider)?;
+    if !response.status().is_success() {
+        return Err(Problem::StoryProvider);
+    }
+    let data: Value = serde_json::from_slice(&bounded(response, 512 * 1024).await?)
+        .map_err(|_| Problem::StoryProvider)?;
+    let info = &data["info"];
+    if !info["username"]
+        .as_str()
+        .is_some_and(|u| u.eq_ignore_ascii_case(&s.code))
+    {
+        return Err(Problem::Missing);
+    }
+    if info["is_private"] != false {
+        return Err(Problem::Private);
+    }
+    if info["isBlocked"] != false {
+        return Err(Problem::StoryProvider);
+    }
+    let pk = scalar(&info["pk"]);
+    let request = info["storyRequestID"]
+        .as_str()
+        .filter(|s| s.len() <= 128 && crate::config::identifier(s))
+        .ok_or(Problem::StoryProvider)?;
+    if !numeric(&pk) {
+        return Err(Problem::StoryProvider);
+    }
+    let response = client
+        .post(format!("https://insnoop.com/api/stories/{}", s.code))
+        .header(header::ORIGIN, "https://insnoop.com")
+        .header(header::REFERER, "https://insnoop.com/")
+        .timeout(Duration::from_secs(15))
+        .json(&json!({"token":"","pk":pk,"storyRequestID":request}))
+        .send()
+        .await
+        .map_err(|_| Problem::StoryProvider)?;
+    if !response.status().is_success() {
+        return Err(Problem::StoryProvider);
+    }
+    let stories: Value = serde_json::from_slice(&bounded(response, 2 * 1024 * 1024).await?)
+        .map_err(|_| Problem::StoryProvider)?;
+    if stories["code"] != 1 {
+        return Err(Problem::StoryProvider);
+    }
+    insnoop_items(info, &stories["data"], s, now())
+}
+
+async fn native_post(
+    client: &Client,
+    base: &str,
+    s: &Source,
+    cookie: Option<&str>,
+) -> Fetch<Vec<Item>> {
+    let pk = s.pk().ok_or(Problem::Missing)?;
+    let data = api(client, base, &format!("media/{pk}/info/"), cookie).await?;
+    let item = &data["items"][0];
+    if media_id(item) != pk.to_string() {
+        return Err(Problem::Missing);
+    }
+    if cookie.is_some() && item["user"]["is_private"] != false {
+        return Err(Problem::Private);
+    }
+    post_items(item, s)
+}
+async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
+    let mut cmd = downloader(&app.cfg.ytdlp);
+    cmd.args([
+        "--no-cookies",
+        "--no-cookies-from-browser",
+        "--use-extractors",
+        "Instagram",
+        "--ignore-no-formats-error",
+        "--no-check-formats",
+        "--dump-single-json",
+        "--skip-download",
+        "--",
+    ])
+    .arg(s.link());
+    let extracted = execute(&mut cmd, app.cfg.download.min(45), 8 << 20)
+        .await
+        .and_then(|b| {
+            let v: Value = serde_json::from_slice(&b).map_err(|_| Problem::Missing)?;
+            if v["age_limit"].as_u64().unwrap_or(0) >= 18 {
+                return Err(Problem::Age);
+            }
+            post_items(&v, s)
+        });
+    let problem = match extracted {
+        Ok(items) => return Ok(items),
+        Err(e @ (Problem::Age | Problem::Audience | Problem::Private | Problem::Limited)) => {
+            return Err(e);
+        }
+        Err(e) => e,
+    };
+    match native_post(&app.http, INSTAGRAM, s, None).await {
+        Ok(v) => Ok(v),
+        Err(e @ (Problem::Age | Problem::Audience | Problem::Private | Problem::Limited)) => Err(e),
+        Err(e) if matches!(problem, Problem::Unavailable | Problem::Missing) => Err(e),
+        _ => Err(problem),
+    }
+}
+fn can_retry(story: bool, permitted: bool, issue: Problem) -> bool {
+    permitted
+        && (matches!(issue, Problem::Login | Problem::Age | Problem::Audience)
+            || (story
+                && matches!(
+                    issue,
+                    Problem::Unavailable
+                        | Problem::Expired
+                        | Problem::Missing
+                        | Problem::StoryProvider
+                )))
+}
+impl App {
+    pub async fn canonical_source(&self, source: &Source) -> Fetch<Source> {
+        if source.kind != "share" {
+            return Ok(source.clone());
+        }
+        let response = self
+            .http
+            .head(source.link())
+            .header(header::USER_AGENT, "curl/8.0")
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|_| Problem::Unavailable)?;
+        if !response.status().is_redirection() {
+            return Err(Problem::Missing);
+        }
+        let location = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or(Problem::Missing)?;
+        let target = Source::parse(location)?;
+        if target.kind == "share" || target.story() {
+            return Err(Problem::Invalid);
+        }
+        Ok(target)
+    }
+    pub async fn resolve(&self, s: &Source, private_admin: bool) -> Fetch<Resolved> {
+        self.resolve_inner(s, private_admin, None).await
+    }
+
+    pub(crate) async fn resolve_inner(
+        &self,
+        s: &Source,
+        private_admin: bool,
+        relay: Option<&mut Option<crate::mp4::Primed>>,
+    ) -> Fetch<Resolved> {
+        // Only anonymous successes enter this cache, shared by inline and ordinary requests.
+        let ttl = if s.story() {
+            self.cfg.story_ttl
+        } else {
+            self.cfg.resolve_ttl
+        };
+        let key = s.link();
+        let lock = self.resolving.lock_for(&key);
+        let _guard = lock.lock().await;
+        if let Some(items) = self.metadata.get(&key)
+            && items.iter().all(Item::valid)
+        {
+            return Ok(Resolved {
+                items,
+                session: false,
+            });
+        }
+        let _slot = self
+            .extractors
+            .acquire()
+            .await
+            .map_err(|_| Problem::Unavailable)?;
+        let result = if s.story() {
+            match self.cfg.provider.as_str() {
+                "insnoop" => insnoop(&self.http, s).await,
+                "storysaver" => provider(&self.http, s).await,
+                "instagram" if private_admin && self.cfg.story_session => Err(Problem::Login),
+                "instagram" => instagram_story(&self.http, INSTAGRAM, s, None).await,
+                _ => Err(Problem::Login),
+            }
+        } else {
+            public_post(self, s).await
+        };
+        let problem = match result {
+            Ok(mut items) => {
+                if !s.story() {
+                    let mut prepared = false;
+                    if let (Some(slot), [item]) = (relay, items.as_mut_slice())
+                        && self.cfg.stream_first
+                        && item.video
+                        && item.valid()
+                        && item.audible != Some(false)
+                        && !item.url.starts_with("https://cdn.storysaver.org/")
+                        && !item.url.starts_with("https://p-w.insnoop.com/")
+                        && !self.has_video_cache(s, item).await
+                    {
+                        *slot = self.prime(item).await?;
+                        prepared = slot.is_some();
+                    }
+                    if !prepared {
+                        self.inspect_post_videos(s, &mut items).await;
+                    }
+                }
+                if ttl > 0 {
+                    self.metadata.put(key, items.clone(), ttl)
+                }
+                return Ok(Resolved {
+                    items,
+                    session: false,
+                });
+            }
+            Err(e) => e,
+        };
+        let allowed = private_admin
+            && if s.story() {
+                self.cfg.story_session
+            } else {
+                self.cfg.restricted
+            };
+        if !can_retry(s.story(), allowed, problem) {
+            return Err(problem);
+        }
+        let raw = tokio::fs::read_to_string(&self.cfg.cookie)
+            .await
+            .map_err(|_| Problem::Session)?;
+        let cookie = cookies(&raw, now())?;
+        let items = if s.story() {
+            instagram_story(&self.http, INSTAGRAM, s, Some(&cookie)).await
+        } else {
+            native_post(&self.http, INSTAGRAM, s, Some(&cookie)).await
+        }?;
+        Ok(Resolved {
+            items,
+            session: true,
+        })
+    }
+    pub async fn download_videos(&self, src: &Source, dir: &Path) -> Result<()> {
+        let started = Instant::now();
+        let resolved = self.resolve(src, false).await?;
+        let resolve_ms = started.elapsed().as_millis();
+        ensure!(
+            resolved.items.iter().any(|item| item.video),
+            "Bu havolada video topilmadi."
+        );
+        tokio::fs::create_dir_all(dir).await?;
+        for (index, item) in resolved.items.iter().enumerate().filter(|(_, it)| it.video) {
+            let path = dir.join(format!("instagram-{}-{}.mp4", src.code, index + 1));
+            if path.try_exists()? {
+                println!(
+                    "Fayl mavjud. Yangi nusxa uchun boshqa papkani tanlang — {}",
+                    path.display()
+                );
+                continue;
+            }
+            let temp = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+            let download = Instant::now();
+            let bytes = self.save_media(item, &temp).await?;
+            let mut header = [0; 8];
+            tokio::fs::File::open(&temp)
+                .await?
+                .read_exact(&mut header)
+                .await?;
+            ensure!(&header[4..] == b"ftyp", "MP4 fayli topilmadi.");
+            temp.persist_noclobber(&path)
+                .context("Videoni saqlab bo‘lmadi")?;
+            println!(
+                "{}",
+                json!({
+                    "file":path,"bytes":bytes,"resolve_ms":resolve_ms,
+                    "download_ms":download.elapsed().as_millis(),"total_ms":started.elapsed().as_millis()
+                })
+            );
+        }
+        Ok(())
+    }
+    pub async fn save_media(&self, it: &Item, path: &Path) -> Result<u64> {
+        let mut response = self.media_response(it, None).await?;
+        let mut file = BufWriter::with_capacity(128 * 1024, tokio::fs::File::create(path).await?);
+        let mut n = 0;
+        while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
+            n += bytes.len() as u64;
+            ensure!(n <= self.cfg.size, Problem::Size);
+            file.write_all(&bytes).await?;
+        }
+        ensure!(
+            n > 0 && it.mp4_bytes.is_none_or(|size| size == n),
+            Problem::Missing
+        );
+        file.flush().await?;
+        Ok(n)
+    }
+    pub async fn media_response(&self, item: &Item, range: Option<&str>) -> Fetch<Response> {
+        let response = self.cdn_response(&item.url, range).await?;
+        if item.video
+            && response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|s| s.to_str().ok())
+                .is_some_and(|s| s.starts_with("image/"))
+        {
+            return Err(Problem::Missing);
+        }
+        if range.is_none() && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(Problem::Unavailable);
+        }
+        Ok(response)
+    }
+    pub async fn cdn_response(&self, url: &str, range: Option<&str>) -> Fetch<Response> {
+        if !cdn(url) {
+            return Err(Problem::Invalid);
+        }
+        let referer = if url.starts_with("https://p-w.insnoop.com/") {
+            "https://insnoop.com/"
+        } else if url.starts_with("https://cdn.storysaver.org/") {
+            "https://storysaver.org/"
+        } else {
+            "https://www.instagram.com/"
+        };
+        let mut r = self
+            .http
+            .get(url)
+            .timeout(Duration::from_secs(self.cfg.download))
+            .header(header::REFERER, referer)
+            .header(header::ACCEPT_ENCODING, "identity");
+        if let Some(range) = range {
+            r = r.header(header::RANGE, range)
+        }
+        let response = r.send().await.map_err(|_| Problem::Unavailable)?;
+        match response.status().as_u16() {
+            200 | 206 => {}
+            403 | 404 | 410 => return Err(Problem::Expired),
+            429 => return Err(Problem::Limited),
+            _ => return Err(Problem::Unavailable),
+        }
+        if response.content_length().is_some_and(|n| n > self.cfg.size) {
+            return Err(Problem::Size);
+        }
+        if response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|s| s.to_str().ok())
+            .is_some_and(|s| s.starts_with("text/") || s.contains("json"))
+        {
+            return Err(Problem::Missing);
+        }
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn authenticated_media_requires_eligible_session_and_correct_owner() {
+        use axum::{Json, Router, http::HeaderMap, routing::get};
+        let router=Router::new().route("/media/123/info/",get(async |headers:HeaderMap|{
+            if headers.get("cookie").and_then(|h|h.to_str().ok())!=Some("sessionid=fixture"){
+                return Json(json!({"status":"fail","message":"Restricted Video: confirm your age"}))
+            }
+            Json(json!({"items":[{"id":"123_99","user":{"username":"fixture","is_private":false},"video_versions":[{"url":"https://a.fbcdn.net/movie.mp4"}]}]}))
+        })).route("/media/456/info/", get(async ||Json(json!({"items":[{"pk":"456","product_type":"story","user":{"username":"fixture","is_private":false},"taken_at":now()-5,"image_versions2":{"candidates":[{"url":"https://a.cdninstagram.com/slide.jpg"}]}}]}))));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = crate::state::client().unwrap();
+        let post = Source::parse("https://instagram.com/reel/B7/").unwrap();
+        assert!(matches!(
+            native_post(&client, &base, &post, None).await,
+            Err(Problem::Age)
+        ));
+        let cookie = Some("sessionid=fixture");
+        let found = native_post(&client, &base, &post, cookie).await.unwrap();
+        assert_eq!(found[0].url, "https://a.fbcdn.net/movie.mp4");
+        let mut story = Source::parse("https://instagram.com/stories/fixture/456/").unwrap();
+        let slide = instagram_story(&client, &base, &story, cookie)
+            .await
+            .unwrap();
+        assert_eq!(slide[0].identity, "456");
+        assert!(!slide[0].video);
+        story.code = "different".into();
+        assert!(
+            instagram_story(&client, &base, &story, cookie)
+                .await
+                .is_err()
+        );
+    }
+    #[test]
+    fn session_cookie_is_scoped_and_expires() {
+        let src = "#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tfixture\ninstagram.com.evil\tTRUE\t/\tTRUE\t0\tmid\tbad\n.instagram.com\tTRUE\t/\tTRUE\t5\tcsrftoken\told";
+        assert_eq!(cookies(src, 10).unwrap(), "sessionid=fixture");
+        assert_eq!(
+            cookies(&src.replace("0\tsessionid", "9\tsessionid"), 10),
+            Err(Problem::Session)
+        );
+    }
+    #[test]
+    fn never_retry_private_or_unpermitted() {
+        for issue in [Problem::Private, Problem::Limited, Problem::Missing] {
+            assert!(!can_retry(false, true, issue))
+        }
+        assert!(!can_retry(false, false, Problem::Age));
+        assert!(can_retry(false, true, Problem::Age));
+        assert!(can_retry(true, true, Problem::Expired));
+        assert!(!can_retry(true, false, Problem::Expired))
+    }
+}
