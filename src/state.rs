@@ -97,6 +97,16 @@ impl App {
         telegram: String,
         username: String,
     ) -> Self {
+        Self::with_worker(cfg, db, http, telegram, username, Default::default())
+    }
+    pub fn with_worker(
+        cfg: Config,
+        db: PgPool,
+        http: reqwest::Client,
+        telegram: String,
+        username: String,
+        public_worker: crate::public_worker::Pool,
+    ) -> Self {
         let slots = cfg.workers.clamp(1, 3);
         Self(Arc::new(Inner {
             cfg,
@@ -112,7 +122,7 @@ impl App {
             resolving: Locks::default(),
             pending: Cache::new(512),
             tickets: Cache::new(512),
-            public_worker: Default::default(),
+            public_worker,
             extractors: Semaphore::new(slots),
             relays: Arc::new(Semaphore::new(2)),
             job_count: AtomicUsize::new(0),

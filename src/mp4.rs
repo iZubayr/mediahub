@@ -161,13 +161,23 @@ impl App {
         meta.audio.then(|| (url.to_owned(), meta))
     }
     pub async fn inspect_post_videos(&self, s: &Source, items: &mut [Item]) {
+        self.inspect_videos(s, items, false).await;
+    }
+    pub(crate) async fn inspect_download_videos(&self, s: &Source, items: &mut [Item]) {
+        self.inspect_videos(s, items, true).await;
+    }
+    async fn inspect_videos(&self, s: &Source, items: &mut [Item], download_only: bool) {
         let single = items.len() == 1;
         // Return a probe slot as soon as a video finishes. A slow header
         // should not stall the next batch, and photos need no slots.
         use futures_util::{StreamExt, stream};
-        stream::iter(items.iter_mut().filter(|it| it.video))
-            .for_each_concurrent(3, |it| self.inspect_video(s, it, single))
-            .await;
+        stream::iter(
+            items
+                .iter_mut()
+                .filter(|it| it.video && (!download_only || self.can_replace_audio(it, single))),
+        )
+        .for_each_concurrent(3, |it| self.inspect_video(s, it, single))
+        .await;
     }
     async fn inspect_video(&self, s: &Source, it: &mut Item, single: bool) {
         if let Some(meta) = self.inspect_tracks(&it.url).await {
@@ -309,8 +319,11 @@ impl App {
         }
         Ok(tracks(&data))
     }
+    fn can_replace_audio(&self, item: &Item, single: bool) -> bool {
+        !item.alternatives.is_empty() || (single && self.cfg.recovery)
+    }
     pub(crate) fn needs_audio_search(&self, item: &Item) -> bool {
-        item.audible == Some(false) && (!item.alternatives.is_empty() || self.cfg.recovery)
+        item.audible == Some(false) && self.can_replace_audio(item, true)
     }
     pub(crate) async fn prepare_stream(
         &self,
@@ -422,6 +435,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn local_download_keeps_every_possible_audio_replacement() {
+        let mut app = crate::regressions::app();
+        let mut it = crate::media::item(
+            &serde_json::json!({"video_url":"https://a.cdninstagram.com/one.mp4"}),
+            "reel",
+        )
+        .unwrap();
+        assert!(!app.can_replace_audio(&it, true));
+        it.alternatives
+            .push("https://a.cdninstagram.com/two.mp4".into());
+        assert!(app.can_replace_audio(&it, true));
+        assert!(app.can_replace_audio(&it, false));
+        it.alternatives.clear();
+        std::sync::Arc::get_mut(&mut app.0).unwrap().cfg.recovery = true;
+        assert!(app.can_replace_audio(&it, true));
+        assert!(!app.can_replace_audio(&it, false));
+    }
+
     #[test]
     fn partial_response_reports_the_full_mp4_size_only() {
         let mut headers = header::HeaderMap::new();

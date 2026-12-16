@@ -586,14 +586,29 @@ impl App {
     }
     pub async fn download_videos(&self, src: &Source, dir: &Path) -> Result<()> {
         let started = Instant::now();
-        let resolved = self.resolve(src, false).await?;
+        // The standalone command never sends by URL or needs Telegram
+        // dimensions. Still inspect when tracks can change the chosen file.
+        // Never cache uninspected items or skip anonymous access checks.
+        let (items, metadata_ms) = if src.story() {
+            (self.resolve(src, false).await?.items, None)
+        } else {
+            let _slot = self
+                .extractors
+                .acquire()
+                .await
+                .map_err(|_| Problem::Unavailable)?;
+            let mut items = public_post(self, src).await?;
+            let metadata_ms = started.elapsed().as_millis();
+            self.inspect_download_videos(src, &mut items).await;
+            (items, Some(metadata_ms))
+        };
         let resolve_ms = started.elapsed().as_millis();
         ensure!(
-            resolved.items.iter().any(|item| item.video),
+            items.iter().any(|item| item.video),
             "Bu havolada video topilmadi."
         );
         tokio::fs::create_dir_all(dir).await?;
-        for (index, item) in resolved.items.iter().enumerate().filter(|(_, it)| it.video) {
+        for (index, item) in items.iter().enumerate().filter(|(_, it)| it.video) {
             let path = dir.join(format!("instagram-{}-{}.mp4", src.code, index + 1));
             if path.try_exists()? {
                 println!(
@@ -604,7 +619,7 @@ impl App {
             }
             let temp = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
             let download = Instant::now();
-            let bytes = self.save_media(item, &temp).await?;
+            let (bytes, first) = self.save_media(item, &temp).await?;
             let mut header = [0; 8];
             tokio::fs::File::open(&temp)
                 .await?
@@ -617,27 +632,48 @@ impl App {
                 "{}",
                 json!({
                     "file":path,"bytes":bytes,"resolve_ms":resolve_ms,
+                    "metadata_ms":metadata_ms,"first_body_ms":first.duration_since(started).as_millis(),
                     "download_ms":download.elapsed().as_millis(),"total_ms":started.elapsed().as_millis()
                 })
             );
         }
         Ok(())
     }
-    pub async fn save_media(&self, it: &Item, path: &Path) -> Result<u64> {
-        let mut response = self.media_response(it, None).await?;
+    pub async fn save_media(&self, it: &Item, path: &Path) -> Result<(u64, Instant)> {
+        let response = self.media_response(it, None).await?;
+        self.save_response(it, response, path).await
+    }
+
+    async fn save_response(
+        &self,
+        it: &Item,
+        mut response: Response,
+        path: &Path,
+    ) -> Result<(u64, Instant)> {
+        ensure!(
+            response.status() == reqwest::StatusCode::OK
+                && !response.headers().contains_key(header::CONTENT_RANGE),
+            Problem::Unavailable
+        );
+        let expected = response.content_length();
+        let mut first = None;
         let mut file = BufWriter::with_capacity(128 * 1024, tokio::fs::File::create(path).await?);
         let mut n = 0;
         while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
+            if bytes.is_empty() {
+                continue;
+            }
+            first.get_or_insert_with(Instant::now);
             n += bytes.len() as u64;
             ensure!(n <= self.cfg.size, Problem::Size);
             file.write_all(&bytes).await?;
         }
         ensure!(
-            n > 0 && it.mp4_bytes.is_none_or(|size| size == n),
+            expected.is_none_or(|size| size == n) && it.mp4_bytes.is_none_or(|size| size == n),
             Problem::Missing
         );
         file.flush().await?;
-        Ok(n)
+        Ok((n, first.ok_or(Problem::Missing)?))
     }
     pub async fn media_response(&self, item: &Item, range: Option<&str>) -> Fetch<Response> {
         let response = self.cdn_response(&item.url, range).await?;
@@ -700,6 +736,60 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn download_reads_one_complete_response_and_rejects_partial_or_oversized_media() {
+        use axum::{Router, routing::get};
+        const DATA: &[u8] = b"0000ftypisom0000";
+        let base = crate::regressions::server(
+            Router::new()
+                .route("/file", get(async || DATA))
+                .route("/empty", get(async || ""))
+                .route(
+                    "/partial",
+                    get(async || ([(header::CONTENT_RANGE, "bytes 0-15/64")], DATA)),
+                ),
+        )
+        .await;
+        let mut app = crate::regressions::app();
+        let mut it = item(
+            &json!({"video_url":"https://a.cdninstagram.com/v.mp4"}),
+            "reel",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("video.mp4");
+        let client = crate::state::client().unwrap();
+        let fetch = |name: &str| client.get(format!("{base}/{name}")).send();
+        let start = Instant::now();
+        let (n, first) = app
+            .save_response(&it, fetch("file").await.unwrap(), &path)
+            .await
+            .unwrap();
+        assert!(first >= start && first <= Instant::now());
+        assert_eq!(n as usize, DATA.len());
+        assert_eq!(std::fs::read(&path).unwrap(), DATA);
+        for name in ["partial", "empty"] {
+            assert!(
+                app.save_response(&it, fetch(name).await.unwrap(), &path)
+                    .await
+                    .is_err()
+            );
+        }
+        it.mp4_bytes = Some(64);
+        assert!(
+            app.save_response(&it, fetch("file").await.unwrap(), &path)
+                .await
+                .is_err()
+        );
+        it.mp4_bytes = None;
+        std::sync::Arc::get_mut(&mut app.0).unwrap().cfg.size = 8;
+        let err = app
+            .save_response(&it, fetch("file").await.unwrap(), &path)
+            .await
+            .unwrap_err();
+        assert_eq!(err.downcast_ref::<Problem>(), Some(&Problem::Size));
+    }
+
     #[tokio::test]
     async fn authenticated_media_requires_eligible_session_and_correct_owner() {
         use axum::{Json, Router, http::HeaderMap, routing::get};

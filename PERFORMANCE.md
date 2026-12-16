@@ -164,3 +164,60 @@ va akkaunt orqali olingan natijalar bu usulda almashilmaydi.
 izohda saqlanadi. Telegram fayl keshi kalitlari o‘zgarmaydi. CDN fayl
 muddati o‘tganini bildirsa, takroriy tekshiruv oldidan ikkala manzilning
 metadata keshi tozalanadi. Birinchi so‘rov tezligini alohida o‘lchang.
+
+## Bot ishga tushgandan keyingi birinchi so‘rov
+
+`INSTAGRAM_PUBLIC_PYTHON` yoqilganda `serve` ishga tushish tekshiruvidan
+o‘tgan yordamchi jarayonni birinchi post uchun saqlaydi. Hali hech qanday
+havola tekshirilmagan bo‘ladi. Jarayon 120 soniya bo‘sh qolsa yopiladi.
+Alohida `check` buyrug‘i tugaganda jarayon ham yopiladi.
+
+Jurnalda `process_ready=true` yordamchi oldindan ishga tushganini,
+`reused=true` esa avvalgi postni ham shu jarayon tekshirganini bildiradi.
+Bu qiymatlar TCP ulanishi saqlanganini yoki post keshdan olinganini
+tasdiqlamaydi. Telegram fayl keshi va metadata keshini alohida hisoblang.
+
+## Videoni kompyuterga yuklash
+
+`./mediahub download "$URL" "$DIR"` ochiq post yoki Reel uchun manbani
+qayta tekshiradi. Boshqa ovozli nusxa tanlash imkoni bo‘lmasa, dastur
+avval MP4 boshini alohida so‘ramay, faylni bitta GET orqali saqlaydi.
+Muqobil nusxalar bo‘lsa, treklar avvalgidek tekshiriladi. Bu o‘zgarish
+botning Telegram URL va oqim orasidagi tanloviga taʼsir qilmaydi.
+
+JSON natijasidagi vaqtlar millisoniyada. Boshlanish nuqtasi kanonik
+havola olinganidan keyin, manba tekshiruvidan oldin.
+
+- `metadata_ms` ochiq postdan media manzillari olinguncha o‘tgan vaqt.
+  Story uchun bu qiymat `null`.
+- `resolve_ms` zarur bo‘lsa treklarni tekshirishni ham qamrab oladi.
+- `first_body_ms` saqlanayotgan faylning birinchi bayti o‘qilguncha,
+  `total_ms` esa fayl saqlanguncha o‘tgan vaqt. Albomda ikkala vaqt
+  oldingi fayllarga ketgan vaqtni ham o‘z ichiga oladi.
+- `download_ms` faqat joriy faylni olish va saqlash davomiyligi.
+
+### Mahalliy taqqoslash
+
+Python `e31c0e5`, Rust `e9ee24e` va yangilangan Rust bir kompyuterda,
+keshsiz va navbati almashtirib tekshirildi. Mahalliy tarmoqda bitta
+500 118 baytli H.264/AAC video, sunʼiy 30 ms metadata kutishi va har
+bir HTTP javobi oldidan 80 ms kutish ishlatildi. Har bir holat 4 marta
+o‘lchandi. Jadvalda medianalar yaxlitlangan. Python oqimi xotiraga
+o‘qildi, Rust faylga saqladi. Har bir nusxaning baytlari tekshirildi.
+
+| MP4 sarlavhasi | Versiya | CDN so‘rovlari | Metadata, ms | To‘liq GET birinchi bayti, ms | Yakun, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Boshida | Python | 2 | 31 | 208 | 397 |
+| Boshida | Rust e9ee24e | 2 | 33 | 199 | 354 |
+| Boshida | Rust yangilangan | 1 | 32 | 115 | 269 |
+| Oxirida | Python | 3 | 31 | 302 | 465 |
+| Oxirida | Rust e9ee24e | 2 | 33 | 199 | 354 |
+| Oxirida | Rust yangilangan | 1 | 32 | 116 | 269 |
+
+Alohida sinovda botning metadata va Telegram fayl keshlari o‘chirildi.
+Mahalliy sinov manbasi bilan birinchi post uchun yordamchi jarayonni
+ishga tushirishga ketgan vaqt 4 ta sinovda 213–291 ms edi. Tekshiruvdan
+o‘tgan jarayon ishlatilganda bu vaqt 4 ta sinovda 0 ms bo‘ldi.
+Jarayonni tayyorlash xarajati bot ishga tushgan paytda qoladi.
+Ushbu sinovlar Instagram’dan jonli yuklash yoki Telegram’da ijro
+boshlanish vaqtini o‘lchamaydi.

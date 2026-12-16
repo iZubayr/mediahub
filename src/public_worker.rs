@@ -75,13 +75,33 @@ impl Worker {
         Ok((tag, buf, init))
     }
 }
-pub async fn check(python: &str, cli: &Command) -> Fetch<()> {
-    tokio::time::timeout(Duration::from_secs(15), Worker::start(python, cli))
-        .await
-        .map_err(|_| Problem::Timeout)??;
-    Ok(())
-}
 impl Pool {
+    // Keep the child that passed the startup check. No URL is written and
+    // no Instagram connection is opened until a real request leases it.
+    pub async fn checked(python: &str, cli: &Command) -> Fetch<Self> {
+        let worker = tokio::time::timeout(Duration::from_secs(15), Worker::start(python, cli))
+            .await
+            .map_err(|_| Problem::Timeout)??;
+        let pool = Self::default();
+        pool.park(&mut *pool.0.lock().await, worker);
+        Ok(pool)
+    }
+
+    fn park(&self, slot: &mut Option<Worker>, mut w: Worker) {
+        w.last = Instant::now();
+        *slot = Some(w);
+        let weak = Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep(IDLE).await;
+            if let Some(pool) = weak.upgrade() {
+                let mut slot = pool.lock().await;
+                if slot.as_ref().is_some_and(|w| w.last.elapsed() >= IDLE) {
+                    slot.take();
+                }
+            }
+        });
+    }
+
     // Contention uses the original CLI within the existing extractor semaphore.
     // Take ownership across awaits: cancellation or any failure drops the child.
     pub async fn try_post<T>(
@@ -98,7 +118,11 @@ impl Pool {
                     return Err(Problem::Invalid);
                 }
                 let start = Instant::now();
-                let mut w = match slot.take().filter(|w| w.last.elapsed() < IDLE) {
+                let mut idle = slot.take();
+                let ready = idle.as_mut().is_some_and(|w| {
+                    w.last.elapsed() < IDLE && matches!(w.child.try_wait(), Ok(None))
+                });
+                let mut w = match idle.filter(|_| ready) {
                     Some(w) => w,
                     None => Worker::start(python, cli).await?,
                 };
@@ -124,23 +148,13 @@ impl Pool {
                     startup_ms,
                     init_ms,
                     lookup_ms,
+                    process_ready = ready,
                     reused = w.uses > 0,
                     "anonymous extractor"
                 );
                 w.uses += 1;
                 if w.uses < 24 {
-                    w.last = Instant::now();
-                    *slot = Some(w);
-                    let weak = Arc::downgrade(&self.0);
-                    tokio::spawn(async move {
-                        tokio::time::sleep(IDLE).await;
-                        if let Some(pool) = weak.upgrade() {
-                            let mut slot = pool.lock().await;
-                            if slot.as_ref().is_some_and(|w| w.last.elapsed() >= IDLE) {
-                                slot.take();
-                            }
-                        }
-                    });
+                    self.park(&mut slot, w);
                 }
                 Ok(item)
             }
@@ -190,6 +204,44 @@ mod tests {
             uses: 0,
         });
         pool
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn checked_helper_serves_first_request_without_respawn() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("fixture");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf 'R\000\000\000\000\000\000\000\000'
+read -r line
+[ "$line" = "https://www.instagram.com/p/Test/" ] || exit 1
+printf 'V\000\000\000\001\000\000\000\000X'
+read -r line
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cmd = Command::new("unused");
+        let pool = Pool::checked(script.to_str().unwrap(), &cmd).await.unwrap();
+        assert_eq!(pool.0.lock().await.as_ref().unwrap().uses, 0);
+        assert_eq!(
+            pool.try_post("/no/second/process", &cmd, &source(), |b| Ok(b[0]))
+                .await,
+            Some(Ok(b'X'))
+        );
+        let mut guard = pool.0.lock().await;
+        let child = guard.as_mut().unwrap();
+        assert_eq!(child.uses, 1);
+        child.last = Instant::now() - IDLE;
+        drop(guard);
+        assert_eq!(
+            pool.try_post("/no/second/process", &cmd, &source(), |_| Ok(()))
+                .await,
+            Some(Err(Problem::Tool))
+        );
     }
 
     #[cfg(unix)]

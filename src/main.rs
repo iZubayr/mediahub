@@ -24,7 +24,7 @@ const REVISION: &str = match option_env!("MEDIAHUB_REVISION") {
     Some(s) => s,
     None => "local",
 };
-async fn check(c: &Config) -> Result<()> {
+async fn check(c: &Config) -> Result<public_worker::Pool> {
     for (bin, flag, name) in [
         (&c.ytdlp, "--version", "yt-dlp"),
         (&c.ffmpeg, "-version", "ffmpeg"),
@@ -48,11 +48,13 @@ async fn check(c: &Config) -> Result<()> {
         }
         println!("{v}");
     }
-    if !c.public_python.is_empty() {
-        public_worker::check(&c.public_python, &extract::public_command(&c.ytdlp))
+    let worker = if c.public_python.is_empty() {
+        public_worker::Pool::default()
+    } else {
+        public_worker::Pool::checked(&c.public_python, &extract::public_command(&c.ytdlp))
             .await
-            .context("anonymous yt-dlp worker")?;
-    }
+            .context("anonymous yt-dlp worker")?
+    };
     if c.restricted || c.story_session {
         ensure!(
             !c.admins.is_empty(),
@@ -65,7 +67,7 @@ async fn check(c: &Config) -> Result<()> {
     }
     tokio::fs::create_dir_all(&c.temp).await?;
     tempfile::tempdir_in(&c.temp)?;
-    Ok(())
+    Ok(worker)
 }
 async fn main_task() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -80,7 +82,7 @@ async fn main_task() -> Result<()> {
         Config::read()?
     };
     if mode == "check" {
-        return check(&c).await;
+        return check(&c).await.map(drop);
     }
     let http = state::client()?;
     if media_only {
@@ -162,7 +164,7 @@ async fn main_task() -> Result<()> {
         mode == "serve",
         "expected serve, check, download, probe, probe-bench, probe-cold or verify"
     );
-    check(&c).await?;
+    let checked_worker = check(&c).await?;
     let user = telegram::call(&http, &telegram, "getMe", json!({})).await?;
     ensure!(user["id"] == c.bot, "bot id mismatch");
     let name = user["username"]
@@ -171,7 +173,7 @@ async fn main_task() -> Result<()> {
         .to_owned();
     let listener = tokio::net::TcpListener::bind((c.host.as_str(), c.port)).await?;
     let pool = db::connect(&c).await?;
-    let app = App::new(c, pool, http, telegram, name);
+    let app = App::with_worker(c, pool, http, telegram, name, checked_worker);
     web::configure(&app).await?;
     let mut workers = JoinSet::new();
     for _ in 0..app.cfg.updates {
