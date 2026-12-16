@@ -135,3 +135,18 @@ MP4 sarlavhasini tarmoqdan olishni ham qamraydi. `resolve_ms` shu bosqichlar
 bilan birga umumiy tayyorlash vaqtidir. Agar o‘lchamlar yoki audio qiymati
 `null` bo‘lsa, treklar tasdiqlanmagan. Telegram natijasi uchun havola
 yuborilganidan video kadrlari almashguncha bir qurilmada alohida o‘lchang.
+
+## Bir videoning ikki xil havolasi
+
+Rust bir xil kodli `/p/` va `/reel/` havolalarida manbani bir marta
+tekshirishi mumkin. Bu faqat anonim tekshiruvdan o‘tgan yagona video
+uchun ishlaydi. Videoning identifikatori havola kodi yoki uning raqamli
+qiymatiga mos kelishi kerak. Ikkala havola bir vaqtda kelsa, ikkinchisi
+birinchi tekshiruv natijasini kutadi. Rasm, albom, kengaytirilgan havola
+va akkaunt orqali olingan natijalar bu usulda almashilmaydi.
+
+`INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS` muddati uzaytirilmaydi. Qiymat
+`0` bo‘lsa, har ikkala havola alohida tekshiriladi. Yuborilgan havola
+izohda saqlanadi. Telegram fayl keshi kalitlari o‘zgarmaydi. CDN fayl
+muddati o‘tganini bildirsa, takroriy tekshiruv oldidan ikkala manzilning
+metadata keshi tozalanadi. Birinchi so‘rov tezligini alohida o‘lchang.

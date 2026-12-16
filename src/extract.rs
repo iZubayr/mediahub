@@ -439,6 +439,44 @@ impl App {
         }
         Ok(target)
     }
+    // Instagram can publish a /p/ URL with a canonical /reel/ URL. Share
+    // only a verified single video, never a thumbnail, album or session.
+    fn video_alias(s: &Source) -> Option<String> {
+        let kind = match s.kind.as_str() {
+            "p" => "reel",
+            "reel" => "p",
+            _ => return None,
+        };
+        // Do not alias extended links, even with zero-valued leading digits.
+        if s.code.len() > 11 {
+            return None;
+        }
+        s.pk()?;
+        Some(Source::post(kind, &s.code).ok()?.link())
+    }
+
+    fn cached_media(&self, s: &Source, key: &str, alias: Option<&str>) -> Option<Vec<Item>> {
+        if let Some(items) = self.metadata.get(key) {
+            return items.iter().all(Item::valid).then_some(items);
+        }
+        // Read the original entry in place. A hit must not renew its TTL.
+        let items = self.metadata.get(alias?)?;
+        let [it] = items.as_slice() else {
+            return None;
+        };
+        (it.video
+            && it.valid()
+            && (it.identity == s.code || s.pk().is_some_and(|pk| it.identity == pk.to_string())))
+        .then_some(items)
+    }
+
+    pub(crate) fn invalidate_media(&self, s: &Source) {
+        self.metadata.remove(&s.link());
+        if let Some(alias) = Self::video_alias(s) {
+            self.metadata.remove(&alias);
+        }
+    }
+
     pub async fn resolve(&self, s: &Source, private_admin: bool) -> Fetch<Resolved> {
         self.resolve_inner(s, private_admin, None).await
     }
@@ -456,11 +494,13 @@ impl App {
             self.cfg.resolve_ttl
         };
         let key = s.link();
-        let lock = self.resolving.lock_for(&key);
+        let alias = if ttl > 0 { Self::video_alias(s) } else { None };
+        // Serialize concurrent cold aliases under the same lock while
+        // retaining each submitted link for captions and Telegram file IDs.
+        let lock_key = alias.as_deref().map_or(key.as_str(), |a| a.min(&key));
+        let lock = self.resolving.lock_for(lock_key);
         let _guard = lock.lock().await;
-        if let Some(items) = self.metadata.get(&key)
-            && items.iter().all(Item::valid)
-        {
+        if let Some(items) = self.cached_media(s, &key, alias.as_deref()) {
             return Ok(Resolved {
                 metadata_hit: true,
                 items,
@@ -694,6 +734,79 @@ mod tests {
                 .is_err()
         );
     }
+    #[tokio::test]
+    async fn single_public_video_reuses_alias_without_extending_lifetime() {
+        let app = crate::regressions::app();
+        let p = Source::post("p", "B7").unwrap();
+        let reel = Source::post("reel", "B7").unwrap();
+        for (first, next, id) in [(&p, &reel, "B7"), (&reel, &p, "123")] {
+            let mut video = item(
+                &json!({"id":id,"video_url":"https://a.cdninstagram.com/v.mp4"}),
+                "p",
+            )
+            .unwrap();
+            video.dimensions = Some((480, 854));
+            video.audible = Some(true);
+            app.metadata.put(first.link(), vec![video.clone()], 30);
+            let hit = app.resolve(next, false).await.unwrap();
+            assert!(hit.metadata_hit && !hit.session);
+            assert_eq!(hit.items[0].url, video.url);
+            assert_eq!(hit.items[0].dimensions, video.dimensions);
+            assert_eq!(hit.items[0].audible, video.audible);
+            assert!(app.metadata.get(&next.link()).is_none());
+            app.invalidate_media(next);
+            assert!(app.metadata.get(&first.link()).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn aliases_exclude_unverified_items_and_expired_entries() {
+        let app = crate::regressions::app();
+        let p = Source::post("p", "B7").unwrap();
+        let reel = Source::post("reel", "B7").unwrap();
+        let alias = App::video_alias(&reel).unwrap();
+        assert_eq!(alias, p.link());
+        let miss = || {
+            assert!(
+                app.cached_media(&reel, &reel.link(), Some(&alias))
+                    .is_none()
+            )
+        };
+        let mut video = item(
+            &json!({"id":"B7","video_url":"https://a.cdninstagram.com/v.mp4"}),
+            "p",
+        )
+        .unwrap();
+        app.metadata.put(p.link(), vec![video.clone()], 0);
+        miss();
+        app.metadata
+            .put(p.link(), vec![video.clone(), video.clone()], 30);
+        miss();
+        video.video = false;
+        app.metadata.put(p.link(), vec![video.clone()], 30);
+        miss();
+        video.video = true;
+        video.expires = Some(now());
+        app.metadata.put(p.link(), vec![video.clone()], 30);
+        miss();
+        video.expires = None;
+        for id in ["", "b7", "124"] {
+            video.identity = id.into();
+            app.metadata.put(p.link(), vec![video.clone()], 30);
+            miss();
+        }
+        for url in [
+            "stories/account/123",
+            "share/B7",
+            "tv/B7",
+            "p/ABCDEFGHIJKLMNOPQRST",
+            "reel/AAAAAAAAAAAB7",
+        ] {
+            let s = Source::parse(&format!("https://www.instagram.com/{url}/")).unwrap();
+            assert!(App::video_alias(&s).is_none());
+        }
+    }
+
     #[test]
     fn session_cookie_is_scoped_and_expires() {
         let src = "#HttpOnly_.instagram.com\tTRUE\t/\tTRUE\t0\tsessionid\tfixture\ninstagram.com.evil\tTRUE\t/\tTRUE\t0\tmid\tbad\n.instagram.com\tTRUE\t/\tTRUE\t5\tcsrftoken\told";

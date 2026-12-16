@@ -379,7 +379,7 @@ impl App {
                 let response = match self.media_response(&it, None).await {
                     Ok(r) => r,
                     Err(Problem::Expired) if attempt == 0 && self.cfg.retries > 0 => {
-                        self.metadata.remove(&s.link());
+                        self.invalidate_media(s);
                         let fresh = self
                             .resolve(s, self.cfg.private_admin(j.user, j.chat))
                             .await?;
