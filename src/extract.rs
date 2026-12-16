@@ -491,13 +491,12 @@ impl App {
                         && self.cfg.stream_first
                         && item.video
                         && item.valid()
-                        && item.audible != Some(false)
+                        && !self.needs_audio_search(item)
                         && !item.url.starts_with("https://cdn.storysaver.org/")
                         && !item.url.starts_with("https://p-w.insnoop.com/")
                         && !self.has_video_cache(s, item).await
                     {
-                        *slot = self.prime(item).await?;
-                        prepared = slot.is_some();
+                        prepared = self.prepare_stream(s, item, slot).await?;
                     }
                     if !prepared {
                         let started = Instant::now();

@@ -4,8 +4,11 @@ use crate::{
     App,
     media::{Item, Source, cdn},
 };
+use axum::body::Bytes;
 use reqwest::{StatusCode, header};
 use std::time::Duration;
+const HEADER_LIMIT: usize = 262144;
+
 fn boxes<'a>(mut input: &'a [u8], tag: &'static [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
     std::iter::from_fn(move || {
         loop {
@@ -115,12 +118,12 @@ impl App {
             let mut r = self.cdn_response(url, Some("bytes=0-262143")).await.ok()?;
             let mut bytes = Vec::new();
             while let Some(chunk) = r.chunk().await.ok()? {
-                bytes.extend_from_slice(&chunk[..chunk.len().min(262144 - bytes.len())]);
+                bytes.extend_from_slice(&chunk[..chunk.len().min(HEADER_LIMIT - bytes.len())]);
                 if let Some(mut v) = tracks(&bytes) {
                     v.mp4_bytes = mp4_size(r.status(), r.headers());
                     return Some(v);
                 }
-                if bytes.len() >= 262144 {
+                if bytes.len() >= HEADER_LIMIT {
                     break;
                 }
             }
@@ -152,12 +155,12 @@ impl App {
     }
     pub async fn inspect_post_videos(&self, s: &Source, items: &mut [Item]) {
         let single = items.len() == 1;
-        // Probe a few carousel headers together, keeping each result in its original slot.
-        for batch in items.chunks_mut(3) {
-            let videos = batch.iter_mut().filter(|item| item.video);
-            futures_util::future::join_all(videos.map(|it| self.inspect_video(s, it, single)))
-                .await;
-        }
+        // Return a probe slot as soon as a video finishes. A slow header
+        // should not stall the next batch, and photos need no slots.
+        use futures_util::{StreamExt, stream};
+        stream::iter(items.iter_mut().filter(|it| it.video))
+            .for_each_concurrent(3, |it| self.inspect_video(s, it, single))
+            .await;
     }
     async fn inspect_video(&self, s: &Source, it: &mut Item, single: bool) {
         if let Some(meta) = self.inspect_tracks(&it.url).await {
@@ -166,6 +169,9 @@ impl App {
         if it.audible != Some(false) {
             return;
         }
+        self.inspect_alternatives(s, it, single).await;
+    }
+    async fn inspect_alternatives(&self, s: &Source, it: &mut Item, single: bool) {
         // Only skip a duplicate after a conclusive silent track inspection.
         // A transient failure must not suppress a later successful retry.
         let mut silent = Vec::new();
@@ -195,16 +201,20 @@ impl App {
 pub(crate) struct Primed {
     pub(crate) first_byte: std::time::Instant,
     prefix: Vec<u8>,
+    overflow: Bytes,
     response: reqwest::Response,
     total: u64,
 }
 impl Primed {
     pub(crate) fn body(self) -> (Option<u64>, reqwest::Body) {
         use futures_util::StreamExt;
-        let remaining = self.total - self.prefix.len() as u64;
-        let first = futures_util::stream::once(async move {
-            Ok::<_, std::io::Error>(axum::body::Bytes::from(self.prefix))
-        });
+        let remaining = self.total - self.prefix.len() as u64 - self.overflow.len() as u64;
+        let first = futures_util::stream::iter(
+            [Bytes::from(self.prefix), self.overflow]
+                .into_iter()
+                .filter(|chunk| !chunk.is_empty())
+                .map(Ok::<_, std::io::Error>),
+        );
         let rest = futures_util::stream::try_unfold(
             (self.response, remaining),
             |(mut response, left)| async move {
@@ -287,12 +297,34 @@ impl App {
         }
         Ok(tracks(&data))
     }
-    pub(crate) async fn prime(&self, item: &mut Item) -> Fetch<Option<Primed>> {
+    pub(crate) fn needs_audio_search(&self, item: &Item) -> bool {
+        item.audible == Some(false) && (!item.alternatives.is_empty() || self.cfg.recovery)
+    }
+    pub(crate) async fn prepare_stream(
+        &self,
+        source: &Source,
+        item: &mut Item,
+        slot: &mut Option<Primed>,
+    ) -> Fetch<bool> {
+        let Some(stream) = self.prime(item).await? else {
+            return Ok(false);
+        };
+        if self.needs_audio_search(item) {
+            // A complete moov already established silence. Probe only the
+            // alternatives, never attach the old body to a replacement URL.
+            drop(stream);
+            self.inspect_alternatives(source, item, true).await;
+        } else {
+            *slot = Some(stream);
+        }
+        Ok(true)
+    }
+    async fn prime(&self, item: &mut Item) -> Fetch<Option<Primed>> {
         // The full GET is also our eventual upload source. Give it a
         // bounded first-byte window independent of the MP4 parsing budget.
         // reqwest still enforces the configured deadline over the whole GET.
         let start = Duration::from_secs(self.cfg.download.min(25));
-        let (mut response, total, mut next) = tokio::time::timeout(start, async {
+        let (response, total, next) = tokio::time::timeout(start, async {
             let mut response = self.media_response(item, None).await?;
             if response.status() != StatusCode::OK
                 || response.headers().contains_key(header::CONTENT_RANGE)
@@ -312,6 +344,15 @@ impl App {
         })
         .await
         .map_err(|_| Problem::Timeout)??;
+        self.read_prime(item, response, total, next).await
+    }
+    async fn read_prime(
+        &self,
+        item: &mut Item,
+        mut response: reqwest::Response,
+        total: u64,
+        mut next: Option<Bytes>,
+    ) -> Fetch<Option<Primed>> {
         tokio::time::timeout(Duration::from_secs(8), async {
             let first_byte = std::time::Instant::now();
             let mut prefix = Vec::new();
@@ -319,10 +360,10 @@ impl App {
                 if (prefix.len() + chunk.len()) as u64 > total {
                     return Err(Problem::Size);
                 }
-                if prefix.len() + chunk.len() > 262144 {
-                    return Ok(None);
-                }
-                prefix.extend_from_slice(&chunk);
+                // The network chunk may straddle our parsing limit. Keep
+                // the remainder as a zero-copy slice for the same upload.
+                let take = chunk.len().min(HEADER_LIMIT - prefix.len());
+                prefix.extend_from_slice(&chunk[..take]);
                 if prefix.len() >= 8 && &prefix[4..8] != b"ftyp" {
                     return Err(Problem::Missing);
                 }
@@ -338,7 +379,7 @@ impl App {
                     tracks(&prefix)
                 };
                 if let Some(mut facts) = found {
-                    if !facts.audio || facts.dimensions.is_none() {
+                    if facts.dimensions.is_none() {
                         return Ok(None);
                     }
                     facts.mp4_bytes = Some(total);
@@ -346,9 +387,13 @@ impl App {
                     return Ok(Some(Primed {
                         first_byte,
                         prefix,
+                        overflow: chunk.slice(take..),
                         response,
                         total,
                     }));
+                }
+                if prefix.len() == HEADER_LIMIT {
+                    return Ok(None);
                 }
                 next = response.chunk().await.map_err(|_| Problem::Unavailable)?;
             }
@@ -456,13 +501,107 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn large_chunk_keeps_tracks_and_replays_every_byte_once() {
+        use futures_util::TryStreamExt;
+        let app = crate::regressions::app();
+        let mut header = vec![0; 84];
+        header[76..80].copy_from_slice(&(720u32 << 16).to_be_bytes());
+        header[80..84].copy_from_slice(&(1280u32 << 16).to_be_bytes());
+        for audio in [false, true] {
+            let mut data = atom(b"ftyp", b"isom0000");
+            let mut movie = atom(
+                b"trak",
+                &[
+                    atom(b"tkhd", &header),
+                    atom(b"mdia", &atom(b"hdlr", b"12345678vide")),
+                ]
+                .concat(),
+            );
+            if audio {
+                movie.extend(atom(
+                    b"trak",
+                    &atom(b"mdia", &atom(b"hdlr", b"12345678soun")),
+                ));
+            }
+            data.extend(atom(b"moov", &movie));
+            data.resize(HEADER_LIMIT + 137, 19);
+            let mut item = crate::media::item(
+                &serde_json::json!({
+                    "video_url":"https://a.cdninstagram.com/v.mp4"
+                }),
+                "reel",
+            )
+            .unwrap();
+            let response = reqwest::Response::from(axum::http::Response::new(b"end".to_vec()));
+            let total = data.len() as u64 + 3;
+            let stream = app
+                .read_prime(
+                    &mut item,
+                    response,
+                    total,
+                    Some(Bytes::copy_from_slice(&data)),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stream.prefix.len(), HEADER_LIMIT);
+            assert_eq!(stream.overflow.len(), 137);
+            assert_eq!(item.dimensions, Some((720, 1280)));
+            assert_eq!(item.mp4_bytes, Some(total));
+            assert_eq!(item.audible, Some(audio));
+            assert!(!app.needs_audio_search(&item));
+            item.alternatives
+                .push("https://a.cdninstagram.com/alt.mp4".into());
+            assert_eq!(app.needs_audio_search(&item), !audio);
+            let (_, body) = stream.body();
+            let bytes = axum::body::Body::new(body)
+                .into_data_stream()
+                .try_collect::<Vec<_>>()
+                .await
+                .unwrap()
+                .concat();
+            data.extend(b"end");
+            assert_eq!(bytes, data);
+        }
+    }
+    #[tokio::test]
+    async fn oversized_inconclusive_header_does_not_change_metadata() {
+        let app = crate::regressions::app();
+        let mut data = atom(b"ftyp", b"isom0000");
+        data.extend(atom(b"moov", &vec![0; HEADER_LIMIT]));
+        let mut item = crate::media::item(
+            &serde_json::json!({
+                "video_url":"https://a.cdninstagram.com/v.mp4", "has_audio":true
+            }),
+            "reel",
+        )
+        .unwrap();
+        let response = reqwest::Response::from(axum::http::Response::new(Vec::<u8>::new()));
+        assert!(
+            app.read_prime(
+                &mut item,
+                response,
+                data.len() as u64,
+                Some(Bytes::from(data))
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(item.audible, Some(true));
+        assert_eq!(item.dimensions, None);
+        assert_eq!(item.mp4_bytes, None);
+    }
+
+    #[tokio::test]
     async fn primed_replay_exact_and_abort() {
         use futures_util::TryStreamExt;
         for n in [5u64, 6, 7] {
             let response = reqwest::Response::from(axum::http::Response::new(b"def".to_vec()));
             let (_, body) = Primed {
                 first_byte: std::time::Instant::now(),
-                prefix: b"abc".to_vec(),
+                prefix: b"ab".to_vec(),
+                overflow: Bytes::from_static(b"c"),
                 response,
                 total: n,
             }

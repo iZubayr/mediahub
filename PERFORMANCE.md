@@ -23,6 +23,25 @@ Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
   `DOWNLOAD_TIMEOUT_SECONDS` qiymati ustun turadi. Keyingi MP4 sarlavha
   tekshiruvi uchun 8 soniyalik chegara bor.
 
+Rust albomdagi videolar sarlavhasini bir paytda ko‘pi bilan uchtadan
+tekshiradi. Bitta tekshiruv tugashi bilan bo‘sh joyni keyingi video oladi.
+Rasm uchun joy band qilinmaydi. Yuborish tartibi o‘zgarmaydi.
+
+`INSTAGRAM_STREAM_FIRST=true` bo‘lsa, Rust MP4 boshidan ko‘pi bilan
+262 144 baytni tahlil qiladi. Tarmoqdan kattaroq bo‘lak kelsa, qolgan
+baytlar ham faylga aynan bir marta qo‘shiladi. O‘lchamlari aniqlangan
+ovozsiz video uchun audio qidirishning boshqa imkoni bo‘lmasa, shu oqim
+davom ettiriladi. Ovozsizligi oqimda tasdiqlangan va boshqa variant bor
+bo‘lsa, dastlabki oqim yopiladi va faqat muqobil manbalar tekshiriladi.
+To‘liq o‘qilmagan sarlavha ovoz yo‘qligiga dalil bo‘lmaydi.
+
+Taqqoslashda Telegram URLni qabul qilgan va rad etgan holatlarni ajrating.
+Sinov qabul qiluvchisida `Range` va to‘liq GET sonini, o‘lchamlarni, audio
+tugmasini, har bir MP4 xeshini va albomning oxirgi javobigacha vaqtni yozing.
+Ovozsiz video va 262 144 baytdan katta birinchi bo‘lakni ham tekshiring.
+`cargo test --locked mp4::tests` fayl chegarasi, treklar va baytlar tartibini
+tarmoqsiz tekshiradi.
+
 ## Telegram orqali o‘lchash
 
 Maqsad — har bir odatiy keshlanmagan so‘rovda havolani yuborishdan boshlab
