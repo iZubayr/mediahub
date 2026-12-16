@@ -82,3 +82,37 @@ uchun manba tekshiruvi, birinchi bayt, to‘liq fayl va Telegram javobi vaqtini
 alohida yozing. Takroriy havola va Telegram file_id keshi natijalarini ajrating.
 SHA-256, audio, o‘lchamlar va izohni tekshiring. Sun’iy qabul qiluvchiga yetib kelgan
 vaqt foydalanuvchi telefonida video ko‘ringan vaqtni bildirmaydi.
+
+## Rust orqali keshsiz ochiq postlarni o‘lchash
+
+`INSTAGRAM_PUBLIC_PYTHON` bo‘sh bo‘lsa, Rust avvalgidek har safar yt-dlp
+buyrug‘ini chaqiradi. Uni yoqish uchun `requirements.txt` o‘rnatilgan muhitdagi
+Python faylining mutlaq yo‘lini kiriting. `check` yordamchi jarayonni ishga
+tushirib, yt-dlp versiyasini tekshiradi (2026.08.19). Boshqa versiyada ushbu
+parametrni bo‘sh qoldiring. Ishga tushirishdan oldin server xotirasi yetarliligini
+ham tekshiring. Bir vaqtning o‘zida ikkita so‘rov kelsa, ikkinchisi odatiy
+yt-dlp buyrug‘idan foydalanishi mumkin.
+
+Bitta yordamchi jarayon anonim ulanishni saqlaydi. Har bir keshsiz so‘rovda
+postga kirish qayta tekshiriladi. Yordamchi 24 ta so‘rovdan keyin, 120 soniya
+ishlatilmaganda, xato yuz berganda yoki so‘rov bekor qilinganda yopiladi.
+Botning metadata va Telegram fayl keshlari muddati o‘zgarmaydi. O‘chirish uchun
+qiymatni bo‘shatib, yagona bot jarayonini qayta ishga tushiring.
+
+Bir xil ikkita ruxsatli ochiq post bilan sinang. `A` va `B` o‘zgaruvchilariga
+to‘liq Reel yoki post havolalarini bering. Keyingi juftlikda tartibni almashtiring.
+
+```sh
+export YT_DLP_BINARY="$VIRTUAL_ENV/bin/yt-dlp"
+INSTAGRAM_PUBLIC_PYTHON="" ./mediahub probe-cold "$A" "$B"
+INSTAGRAM_PUBLIC_PYTHON="$VIRTUAL_ENV/bin/python" ./mediahub probe-cold "$B" "$A"
+```
+
+`probe-cold` botni ishga tushirmaydi, bazaga ulanmaydi va metadata
+keshini ishlatmaydi. `cli_ms` tashqi buyruq vaqtini bildiradi. Yordamchi
+uchun `startup_ms` jarayonni tayyorlash, `init_ms` anonim ulanish o‘rnatish,
+`lookup_ms` postni tekshirish va natijani o‘qish vaqtidir. `inspect_ms`
+MP4 sarlavhasini tarmoqdan olishni ham qamraydi. `resolve_ms` shu bosqichlar
+bilan birga umumiy tayyorlash vaqtidir. Agar o‘lchamlar yoki audio qiymati
+`null` bo‘lsa, treklar tasdiqlanmagan. Telegram natijasi uchun havola
+yuborilganidan video kadrlari almashguncha bir qurilmada alohida o‘lchang.

@@ -166,11 +166,20 @@ impl App {
         if it.audible != Some(false) {
             return;
         }
+        // Only skip a duplicate after a conclusive silent track inspection.
+        // A transient failure must not suppress a later successful retry.
+        let mut silent = Vec::new();
         for url in &it.alternatives {
-            if let Some(meta) = self.inspect_tracks(url).await.filter(|m| m.audio) {
-                it.url = url.clone();
-                meta.apply(it);
-                return;
+            if silent.contains(&url) {
+                continue;
+            }
+            if let Some(meta) = self.inspect_tracks(url).await {
+                if meta.audio {
+                    it.url = url.clone();
+                    meta.apply(it);
+                    return;
+                }
+                silent.push(url);
             }
         }
         if single

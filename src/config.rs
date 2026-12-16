@@ -53,6 +53,7 @@ pub struct Config {
     pub ffmpeg: String,
     pub probe: String,
     pub ytdlp: String,
+    pub public_python: String,
     pub size: u64,
     pub download: u64,
     pub upload: u64,
@@ -111,6 +112,11 @@ impl Config {
         if std::path::Path::new(".env").exists() {
             dotenvy::from_path(".env").map_err(|_| anyhow::anyhow!("invalid .env"))?;
         }
+        let public_python = get("INSTAGRAM_PUBLIC_PYTHON", "");
+        ensure!(
+            public_python.is_empty() || std::path::Path::new(&public_python).is_absolute(),
+            "INSTAGRAM_PUBLIC_PYTHON must be absolute"
+        );
         let token = get("TELEGRAM_BOT_TOKEN", "");
         let database = get("DATABASE_URL", "");
         let secret = get("TELEGRAM_WEBHOOK_SECRET", "");
@@ -259,6 +265,7 @@ impl Config {
                 v if cfg!(windows) && v.starts_with('/') => "ffprobe".into(),
                 v => v,
             },
+            public_python,
             ytdlp: get(
                 "YT_DLP_BINARY",
                 if cfg!(windows) && std::path::Path::new("bin/windows/yt-dlp.exe").is_file() {

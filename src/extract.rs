@@ -320,8 +320,8 @@ async fn native_post(
     }
     post_items(item, s)
 }
-async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
-    let mut cmd = downloader(&app.cfg.ytdlp);
+pub(crate) fn public_command(binary: &str) -> Command {
+    let mut cmd = downloader(binary);
     cmd.args([
         "--no-cookies",
         "--no-cookies-from-browser",
@@ -332,17 +332,60 @@ async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
         "--dump-single-json",
         "--skip-download",
         "--",
-    ])
-    .arg(s.link());
-    let extracted = execute(&mut cmd, app.cfg.download.min(45), 8 << 20)
+    ]);
+    cmd
+}
+fn parse_public(b: &[u8], s: &Source) -> Fetch<Vec<Item>> {
+    let v: Value = serde_json::from_slice(b).map_err(|_| Problem::Missing)?;
+    for entry in std::iter::once(&v).chain(v["entries"].as_array().into_iter().flatten()) {
+        if entry["age_limit"].as_f64().unwrap_or_default() >= 18.0 {
+            return Err(Problem::Age);
+        }
+        if entry["availability"] == "private"
+            || entry["user"]["is_private"] == true
+            || entry["owner"]["is_private"] == true
+        {
+            return Err(Problem::Private);
+        }
+        if entry["availability"]
+            .as_str()
+            .is_some_and(|a| a != "public")
+        {
+            return Err(Problem::Audience);
+        }
+    }
+    post_items(&v, s)
+}
+async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
+    let mut cmd = public_command(&app.cfg.ytdlp);
+    let parse = |b: &[u8]| parse_public(b, s);
+    let seconds = app.cfg.download.min(45);
+    let pooled = if app.cfg.public_python.is_empty() {
+        None
+    } else {
+        timeout(
+            Duration::from_secs(seconds),
+            app.public_worker
+                .try_post(&app.cfg.public_python, &cmd, s, parse),
+        )
         .await
-        .and_then(|b| {
-            let v: Value = serde_json::from_slice(&b).map_err(|_| Problem::Missing)?;
-            if v["age_limit"].as_u64().unwrap_or(0) >= 18 {
-                return Err(Problem::Age);
-            }
-            post_items(&v, s)
-        });
+        .map_err(|_| Problem::Timeout)?
+    };
+    let extracted = match pooled {
+        Some(Err(e @ (Problem::Tool | Problem::Size | Problem::Invalid))) => return Err(e),
+        Some(result) => result,
+        None => {
+            let started = Instant::now();
+            let result = execute(cmd.arg(s.link()), seconds, 8 << 20)
+                .await
+                .and_then(|b| parse(&b));
+            tracing::info!(
+                cli_ms = started.elapsed().as_millis() as u64,
+                "anonymous extractor"
+            );
+            result
+        }
+    };
     let problem = match extracted {
         Ok(items) => return Ok(items),
         Err(e @ (Problem::Age | Problem::Audience | Problem::Private | Problem::Limited)) => {
@@ -457,7 +500,14 @@ impl App {
                         prepared = slot.is_some();
                     }
                     if !prepared {
+                        let started = Instant::now();
                         self.inspect_post_videos(s, &mut items).await;
+                        if items.iter().any(|it| it.video) {
+                            tracing::info!(
+                                inspect_ms = started.elapsed().as_millis() as u64,
+                                "public MP4 inspection"
+                            );
+                        }
                     }
                 }
                 if ttl > 0 {
@@ -653,6 +703,18 @@ mod tests {
             cookies(&src.replace("0\tsessionid", "9\tsessionid"), 10),
             Err(Problem::Session)
         );
+    }
+    #[test]
+    fn public_gate_checks_album_entries_before_picking_a_format() {
+        let src = Source::post("p", "Fixture").unwrap();
+        for (bad, expected) in [
+            (json!({"age_limit":18}), Problem::Age),
+            (json!({"availability":"needs_auth"}), Problem::Audience),
+            (json!({"owner":{"is_private":true}}), Problem::Private),
+        ] {
+            let bytes = serde_json::to_vec(&json!({"entries":[{},bad]})).unwrap();
+            assert_eq!(parse_public(&bytes, &src).err(), Some(expected));
+        }
     }
     #[test]
     fn never_retry_private_or_unpermitted() {

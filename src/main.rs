@@ -7,6 +7,7 @@ mod fingerprint;
 mod inline;
 mod media;
 mod mp4;
+mod public_worker;
 #[cfg(test)]
 mod regressions;
 mod state;
@@ -47,6 +48,11 @@ async fn check(c: &Config) -> Result<()> {
         }
         println!("{v}");
     }
+    if !c.public_python.is_empty() {
+        public_worker::check(&c.public_python, &extract::public_command(&c.ytdlp))
+            .await
+            .context("anonymous yt-dlp worker")?;
+    }
     if c.restricted || c.story_session {
         ensure!(
             !c.admins.is_empty(),
@@ -67,8 +73,8 @@ async fn main_task() -> Result<()> {
     if matches!(mode, "check-deploy" | "restart") {
         return deploy::restart(mode == "check-deploy").await;
     }
-    let media_only = matches!(mode, "probe" | "probe-bench" | "download");
-    let c = if media_only {
+    let media_only = matches!(mode, "probe" | "probe-bench" | "probe-cold" | "download");
+    let mut c = if media_only {
         Config::for_media()?
     } else {
         Config::read()?
@@ -90,6 +96,36 @@ async fn main_task() -> Result<()> {
         let src = media::Source::parse(link)?;
         let pool =
             sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?;
+        if mode == "probe-cold" {
+            // Keep the same HTTP client and extraction process, never item metadata.
+            c.resolve_ttl = 0;
+            let sources = args[2..]
+                .iter()
+                .map(|url| media::Source::parse(url))
+                .collect::<media::Fetch<Vec<_>>>()?;
+            ensure!(
+                sources
+                    .iter()
+                    .all(|s| matches!(s.kind.as_str(), "p" | "reel" | "tv")),
+                "expected public post URLs"
+            );
+            let app = App::new(c, pool, http, String::new(), String::new());
+            for (index, source) in sources.iter().enumerate() {
+                let start = std::time::Instant::now();
+                let result = app.resolve(source, false).await?;
+                ensure!(
+                    !result.metadata_hit && !result.session,
+                    "expected anonymous miss"
+                );
+                println!(
+                    "{}",
+                    json!({"sample": index + 1, "resolve_ms": start.elapsed().as_millis(),
+                    "items": result.items.iter().map(|it| json!({"kind":it.kind(), "audio":it.audible,
+                    "dimensions":it.dimensions, "mp4_bytes":it.mp4_bytes})).collect::<Vec<_>>() })
+                );
+            }
+            return Ok(());
+        }
         let app = App::new(c, pool, http, String::new(), String::new());
         let src = app.canonical_source(&src).await?;
         if mode == "download" {
@@ -124,7 +160,7 @@ async fn main_task() -> Result<()> {
     }
     ensure!(
         mode == "serve",
-        "expected serve, check, download, probe, probe-bench or verify"
+        "expected serve, check, download, probe, probe-bench, probe-cold or verify"
     );
     check(&c).await?;
     let user = telegram::call(&http, &telegram, "getMe", json!({})).await?;
@@ -198,8 +234,17 @@ fn log_targets() -> tracing_subscriber::filter::Targets {
 #[tokio::main(worker_threads = 2)]
 async fn main() {
     use tracing_subscriber::prelude::*;
+    // Keep machine-readable probe output free of operational tracing.
+    let filter = if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("probe" | "probe-bench" | "download")
+    ) {
+        log_targets().with_default(tracing_subscriber::filter::LevelFilter::WARN)
+    } else {
+        log_targets()
+    };
     tracing_subscriber::registry()
-        .with(log_targets())
+        .with(filter)
         .with(tracing_subscriber::fmt::layer().with_target(false))
         .init();
     if let Err(e) = main_task().await {
