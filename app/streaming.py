@@ -122,7 +122,7 @@ class Relay:
         self.closed = False
 
     async def prepare(self, item):
-        from .mp4_audio import audible_prefix
+        from .mp4_audio import MAX_PREFIX_BYTES, inspect_prefix
         u = urlsplit(item.url)
         if (self.closed or self.remaining or item.media_type != "video"
                 or u.scheme != "https" or u.netloc != u.hostname
@@ -147,8 +147,9 @@ class Relay:
                     chunks.append(chunk)
                     if len(chunks) == 1 and chunk[4:8] != b"ftyp":
                         raise UnsupportedMedia("MP4 sarlavhasi noto‘g‘ri.")
-                    verified = audible_prefix(b"".join(chunks))
-                    if verified or file.bytes_sent >= 262144 or file.bytes_sent == file._source_headers[0]:
+                    total = file._source_headers[0]
+                    decision = inspect_prefix(b"".join(chunks), total)
+                    if decision != "unknown" or file.bytes_sent >= MAX_PREFIX_BYTES or file.bytes_sent == total:
                         if self.closed:
                             return False
                         file._prepared = (chunks, remaining)
@@ -156,7 +157,7 @@ class Relay:
                         # An inconclusive prefix still goes through the ordinary
                         # range probe and alternate selection. Reuse only the
                         # exact URL if it is subsequently selected.
-                        return verified
+                        return decision == "audible"
         finally:
             if self.remaining is not remaining:
                 await remaining.aclose()

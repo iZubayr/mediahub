@@ -9,12 +9,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import re
 from time import monotonic
+from typing import Literal
 
 import httpx
 
 from .http_tls import http_ssl_context
 
 
+MAX_PREFIX_BYTES = 256 * 1024
 MAX_PROBE_BYTES = 512 * 1024
 MAX_PROBE_REQUESTS = 8
 PROBE_TIMEOUT_SECONDS = 8.0
@@ -289,10 +291,10 @@ def probe_mp4_audio(
         return None
 
 
-def audible_prefix(data: bytes) -> bool:
-    """Require complete movie metadata and both tracks within a bounded prefix."""
-    if not 16 <= len(data) <= 262144 or data[4:8] != b"ftyp":
-        return False
+def inspect_prefix(data: bytes, total: int) -> Literal["audible", "seek", "unknown"]:
+    """Only complete movie metadata can confirm audio. A seek still requires a validated probe."""
+    if not 16 <= len(data) <= MAX_PREFIX_BYTES or data[4:8] != b"ftyp":
+        return "unknown"
     reader = _Reader(None, "", None)
     reader.windows = [(0, data)]
     reader.can_seek = False
@@ -300,18 +302,28 @@ def audible_prefix(data: bytes) -> bool:
     try:
         while offset < len(data):
             box = reader.box(offset, None)
+            # No further prefix chunk can contain the movie header. Reuse
+            # the existing range reader and its size and validator checks.
+            if box.kind == b"mdat" and MAX_PREFIX_BYTES <= box.end <= total - 8:
+                return "seek"
             if box.end > len(data):
-                return False
+                return "unknown"
             if box.kind == b"moov":
                 tracks = [_track_handler(reader, child) for child in _children(reader, box)
                           if child.kind == b"trak"]
-                return tracks.count(b"vide") == 1 and b"soun" in tracks
+                if tracks.count(b"vide") == 1 and b"soun" in tracks:
+                    return "audible"
+                return "unknown"
             if box.kind not in {b"ftyp", b"free", b"skip", b"wide"}:
-                return False
+                return "unknown"
             if box.kind == b"ftyp" and (offset or box.end - box.payload < 8
                                        or (box.end - box.payload) % 4):
-                return False
+                return "unknown"
             offset = box.end
     except _Indeterminate:
         pass
-    return False
+    return "unknown"
+
+
+def audible_prefix(data: bytes) -> bool:
+    return inspect_prefix(data, len(data)) == "audible"

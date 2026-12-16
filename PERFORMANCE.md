@@ -23,6 +23,18 @@ Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
   `DOWNLOAD_TIMEOUT_SECONDS` qiymati ustun turadi. Keyingi MP4 sarlavha
   tekshiruvi uchun 8 soniyalik chegara bor.
 
+Rust odatiy rejimda MP4 boshini tekshirayotganda `mdat` bloki
+262 144 baytlik chegaragacha yoki undan keyingacha cho‘zilishini aniqlasa,
+shu joyda tekshiruvni tugatadi. Bu oraliqda `moov` uchun joy qolmaydi.
+Avvalgidek treklar nomaʼlum bo‘lib qoladi va kerak bo‘lsa bot videoni
+alohida GET orqali oqimda yuboradi. `moov` shu chegaraga sig‘ishi mumkin
+bo‘lsa, tekshiruv davom etadi. URL orqali yuborish shartlari o‘zgarmaydi.
+
+Python’da `INSTAGRAM_STREAM_FIRST=true` bo‘lsa, katta `mdat` oxirida
+yana kamida 8 bayt borligi aniqlangach, bot 262 144 bayt to‘planishini
+kutmaydi. Mavjud oqimni saqlab, odatdagi `Range` so‘rovi bilan treklarni
+tekshiradi. Tekshiruv natijasi nomaʼlum bo‘lsa, shu oqim yuborilmaydi.
+
 Rust albomdagi videolar sarlavhasini bir paytda ko‘pi bilan uchtadan
 tekshiradi. Bitta tekshiruv tugashi bilan bo‘sh joyni keyingi video oladi.
 Rasm uchun joy band qilinmaydi. Yuborish tartibi o‘zgarmaydi.
@@ -63,7 +75,9 @@ matni, foydalanuvchi yoki chat raqami bo‘lmaydi.
   ishlatilgan to‘liq javobning birinchi bayti o‘qilgan vaqt. Bu maydon Telegram
   faylni o‘zi olganda yoki keshdan yuborganda yo‘q.
 - `worker_ms` ishchi boshlaganidan Bot API javobigacha. `ready_ms` va
-  `first_body_ms` ham shu boshlanishga nisbatan. `api_ms` faqat yakuniy URL
+  `first_body_ms` ham shu boshlanishga nisbatan. `api_start_ms` yakuniy URL
+  yoki multipart so‘rovi qachon boshlanganini ko‘rsatadi. Birinchi video
+  bayti yetib kelgan vaqtni qabul qiluvchi o‘lchaydi. `api_ms` yakuniy URL
   yoki multipart so‘rovi davomiyligi. Oqim uzatishda bosqichlar bir vaqtda
   kechadi, ularni qo‘shmang.
 

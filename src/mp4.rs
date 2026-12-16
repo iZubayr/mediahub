@@ -112,22 +112,29 @@ impl Tracks {
         item.mp4_bytes = self.mp4_bytes;
     }
 }
+async fn probe_prefix(mut r: reqwest::Response) -> Option<Tracks> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = r.chunk().await.ok()? {
+        bytes.extend_from_slice(&chunk[..chunk.len().min(HEADER_LIMIT - bytes.len())]);
+        if let Some(mut v) = tracks(&bytes) {
+            v.mp4_bytes = mp4_size(r.status(), r.headers());
+            return Some(v);
+        }
+        // A top-level mdat filling the rest of the probe leaves no
+        // space for moov. Drop the range now so the normal streaming
+        // fallback can start. Unknown tracks are not proof of silence.
+        if bytes.len() >= HEADER_LIMIT || mdat_end(&bytes).is_some_and(|end| end >= HEADER_LIMIT) {
+            break;
+        }
+    }
+    None
+}
+
 impl App {
     async fn inspect_tracks(&self, url: &str) -> Option<Tracks> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            let mut r = self.cdn_response(url, Some("bytes=0-262143")).await.ok()?;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = r.chunk().await.ok()? {
-                bytes.extend_from_slice(&chunk[..chunk.len().min(HEADER_LIMIT - bytes.len())]);
-                if let Some(mut v) = tracks(&bytes) {
-                    v.mp4_bytes = mp4_size(r.status(), r.headers());
-                    return Some(v);
-                }
-                if bytes.len() >= HEADER_LIMIT {
-                    break;
-                }
-            }
-            None
+            let r = self.cdn_response(url, Some("bytes=0-262143")).await.ok()?;
+            probe_prefix(r).await
         })
         .await
         .ok()
@@ -240,7 +247,7 @@ impl Primed {
 }
 // Only seek to the end of a declared top-level mdat. Never scan arbitrary
 // payload for a moov signature, or trust unbounded sizes from the file.
-fn tail_start(prefix: &[u8], total: u64) -> Option<u64> {
+fn mdat_end(prefix: &[u8]) -> Option<usize> {
     let mut pos = 0usize;
     for _ in 0..32 {
         let size = u32::from_be_bytes(prefix.get(pos..pos + 4)?.try_into().ok()?);
@@ -253,9 +260,7 @@ fn tail_start(prefix: &[u8], total: u64) -> Option<u64> {
         }
         let next = pos.checked_add(size as usize)?;
         if tag == b"mdat" {
-            let start = next as u64;
-            let available = total.checked_sub(start)?;
-            return (next > prefix.len() && (8..=262144).contains(&available)).then_some(start);
+            return Some(next);
         }
         if !matches!(tag, b"ftyp" | b"free" | b"wide" | b"skip") {
             return None;
@@ -264,6 +269,13 @@ fn tail_start(prefix: &[u8], total: u64) -> Option<u64> {
     }
     None
 }
+fn tail_start(prefix: &[u8], total: u64) -> Option<u64> {
+    let next = mdat_end(prefix)?;
+    let start = next as u64;
+    let available = total.checked_sub(start)?;
+    (next > prefix.len() && (8..=HEADER_LIMIT as u64).contains(&available)).then_some(start)
+}
+
 impl App {
     async fn tail_tracks(
         &self,
@@ -467,6 +479,38 @@ mod tests {
             assert_eq!(meta.dimensions, Some((720, 1280)));
             assert!(!meta.audio);
         }
+    }
+
+    #[tokio::test]
+    async fn probe_stops_at_split_mdat_header_when_moov_cannot_fit() {
+        use futures_util::{StreamExt, stream};
+        let mut prefix = atom(b"ftyp", b"isom0000");
+        prefix.extend(atom(b"free", b""));
+        let size = (HEADER_LIMIT - prefix.len()) as u32;
+        prefix.extend(size.to_be_bytes());
+        prefix.extend(b"mda");
+        let chunks = stream::iter([Ok::<_, std::io::Error>(prefix), Ok(vec![b't'])]).chain(
+            stream::once(async { panic!("read unnecessary media payload") }),
+        );
+        let response = axum::http::Response::new(reqwest::Body::wrap_stream(chunks));
+        assert_eq!(probe_prefix(response.into()).await, None);
+    }
+
+    #[tokio::test]
+    async fn probe_keeps_reading_for_tail_metadata_within_budget() {
+        let mut prefix = atom(b"ftyp", b"isom0000");
+        prefix.extend(atom(b"mdat", b"moov inside samples"));
+        let track = atom(b"trak", &atom(b"mdia", &atom(b"hdlr", b"12345678vide")));
+        let tail = atom(b"moov", &track);
+        let body = reqwest::Body::wrap_stream(futures_util::stream::iter([
+            Ok::<_, std::io::Error>(prefix),
+            Ok(tail),
+        ]));
+        let response = axum::http::Response::new(body);
+        assert_eq!(
+            probe_prefix(response.into()).await.map(|t| t.audio),
+            Some(false)
+        );
     }
 
     #[test]

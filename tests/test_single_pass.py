@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 import httpx
 from app.streaming import Relay
+from app.config import STREAM_CHUNK_SIZE
 from app.mp4_audio import audible_prefix
 from app.downloader import MediaItem
 from app.errors import UnsupportedMedia
@@ -74,7 +75,11 @@ async def test_trailing_metadata_does_not_reopen_body():
     payload = box(b'ftyp', b'isom0000') + box(b'mdat', bytes(500000)) + movie([b'vide',b'soun'])[16:]
     class Tail(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield payload
+            yield payload[:STREAM_CHUNK_SIZE]
+            assert allow_rest, "read video samples before asking for trailing metadata"
+            yield payload[STREAM_CHUNK_SIZE:]
+
+    allow_rest = False
     calls = []
     def fetch(req):
         calls.append(1)
@@ -83,6 +88,9 @@ async def test_trailing_metadata_does_not_reopen_body():
         owner = Relay(SimpleNamespace(max_media_size_bytes=1000000),client)
         item = MediaItem("https://fixture.cdninstagram.com/v.mp4","v.mp4","video")
         assert not await owner.prepare(item)
+        seed = owner.probe_seed(item)
+        assert seed.prefix == payload[:STREAM_CHUNK_SIZE] and seed.total == len(payload)
+        allow_rest = True
         assert owner.take(MediaItem("https://fixture.cdninstagram.com/v2.mp4","v.mp4","video")) is None
         assert b"".join([part async for part in owner.take(item).read(None)]) == payload
         assert calls == [1]

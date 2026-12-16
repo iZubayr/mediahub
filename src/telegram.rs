@@ -141,6 +141,7 @@ impl Delivery<'_> {
             bytes,
             ready_ms = self.ready.as_millis() as u64,
             first_body_ms = first.map(|t| t.duration_since(self.started).as_millis() as u64),
+            api_start_ms = api.map(|t| t.duration_since(self.started).as_millis() as u64),
             api_ms = api.map(|t| end.duration_since(t).as_millis() as u64),
             worker_ms = end.duration_since(self.started).as_millis() as u64,
             "media accepted"
@@ -613,6 +614,7 @@ mod video_aspect_tests {
         for field in [
             "first_body_ms=",
             "worker_ms=",
+            "api_start_ms=",
             "api_ms=",
             "metadata_hit=false",
             "bytes=4096",
