@@ -72,6 +72,10 @@ async fn check(c: &Config) -> Result<public_worker::Pool> {
 async fn main_task() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let mode = args.get(1).map(String::as_str).unwrap_or("serve");
+    if mode == "revision" {
+        println!("{REVISION}");
+        return Ok(());
+    }
     if matches!(mode, "check-deploy" | "restart") {
         return deploy::restart(mode == "check-deploy").await;
     }

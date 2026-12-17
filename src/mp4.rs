@@ -392,7 +392,11 @@ impl App {
                 if prefix.len() >= 8 && &prefix[4..8] != b"ftyp" {
                     return Err(Problem::Missing);
                 }
-                let found = if let Some(start) = tail_start(&prefix, total) {
+                // A small file fits in this stream's existing probe budget.
+                // Keep reading it instead of fetching its tail a second time.
+                let found = if total > HEADER_LIMIT as u64
+                    && let Some(start) = tail_start(&prefix, total)
+                {
                     let tail = self
                         .tail_tracks(item, start, total, response.headers())
                         .await?;
@@ -543,6 +547,59 @@ mod tests {
             probe_prefix(response.into()).await.map(|t| t.audio),
             Some(false)
         );
+    }
+
+    #[tokio::test]
+    async fn small_tail_movie_reuses_the_original_response() {
+        use futures_util::TryStreamExt;
+        let app = crate::regressions::app();
+        let mut header = vec![0; 84];
+        header[76..80].copy_from_slice(&(720u32 << 16).to_be_bytes());
+        header[80..84].copy_from_slice(&(1280u32 << 16).to_be_bytes());
+        let video = atom(
+            b"trak",
+            &[
+                atom(b"tkhd", &header),
+                atom(b"mdia", &atom(b"hdlr", b"12345678vide")),
+            ]
+            .concat(),
+        );
+        let audio = atom(b"trak", &atom(b"mdia", &atom(b"hdlr", b"12345678soun")));
+        let movie = atom(b"moov", &[video, audio].concat());
+        let mut data = atom(b"ftyp", b"isom0000");
+        let payload = vec![0; HEADER_LIMIT - data.len() - 8 - movie.len()];
+        data.extend(atom(b"mdat", &payload));
+        data.extend(movie);
+        assert_eq!(data.len(), HEADER_LIMIT);
+
+        let mut item = crate::media::item(
+            &serde_json::json!({"video_url":"https://a.cdninstagram.com/v.mp4"}),
+            "reel",
+        )
+        .unwrap();
+        // No second request can succeed, even if the first chunk ends inside mdat.
+        item.url = "offline".into();
+        let response = axum::http::Response::new(data[32..].to_vec());
+        let stream = app
+            .read_prime(
+                &mut item,
+                response.into(),
+                data.len() as u64,
+                Some(Bytes::copy_from_slice(&data[..32])),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(item.dimensions, Some((720, 1280)));
+        assert_eq!(item.audible, Some(true));
+        let (length, body) = stream.body();
+        assert_eq!(length, Some(data.len() as u64));
+        let replay = axum::body::Body::new(body)
+            .into_data_stream()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(replay.concat(), data);
     }
 
     #[test]
