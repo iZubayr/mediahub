@@ -1,4 +1,63 @@
-# Kesh poygasi va DB log xarajatlari auditi — 2026-10-28
+# Rust versiyasini tekshirish
+
+## 2026-12-20 — Rust va Python sinovlari
+
+- Windows x64 va Linux x64 (WSL) tizimlarining har birida bir xil 1346 ta Rust testi o‘tdi. Ulardan 1312 tasi yangi, 34 tasi avvalgi sinovlar. To‘liq tekshiruvda hech bir test o‘tkazib yuborilmadi.
+- Rust 1.100.1 va PostgreSQL 18 bilan `cargo test --locked --offline -- --include-ignored` bajarildi. `cargo fmt --check` va `cargo clippy --locked --offline --all-targets -- -D warnings` ham ikkala tizimda o‘tdi.
+- Python `33a884f` nusxasini qayta tekshirishda Windows’da 1312 ta test o‘tdi. Windows o‘tkazib yuborgan ikki test Linux’da alohida o‘tdi.
+- [Batafsil hisobot](TESTS.md) sinovlar ro‘yxati, aniqlangan xatolar, mahalliy tezlik o‘lchovi va tekshirilmagan imkoniyatlarni tavsiflaydi. Serverdagi xizmat o‘zgartirilmadi.
+
+## 2026-12-14: deploydan keyingi regressiya sinovlari
+
+- AlwaysData'da Python `e31c0e5` qayta ishga tushirildi. PostgreSQL
+  zaxiradan qaytarilmadi; Rust tuzatishlari serverga yuborilmadi.
+- `Dd1GcxHMJyQ` Reel fayli H.264/AAC va 720×1280, lekin Telegram
+  eski xabarda 320×320 ko'rsatgan. Xuddi shu ochiq videoni asl o'lchami va
+  davomiyligi bilan bir marta alohida Telegram sinoviga yuborganda,
+  Telegram 720×1280 va 73 soniyani tasdiqladi. Rust o'lchamni mavjud
+  MP4 sarlavha tekshiruvidan oladi; yangi so'rov yoki transkod qo'shilmagan.
+- Admin menyusida callback va qiymat saqlanishi avvalgi xabarni yangilaydi.
+  Ajratilgan PostgreSQL va Telegram mo'ljallagichida 26 ta test o'tdi.
+- `probe-bench` sinovida yangi jarayonda manbani topish: yuborilgan Reel
+  8.014 s, ikkinchi ochiq Reel 5.529 s, share havolasi 6.740 s. Bir
+  jarayondagi takrorlarda manba keshi 1 ms dan kam, CDN'dan dastlabki
+  baytlar javobi alohida o'lchandi. Bu Telegramgacha vaqt emas.
+  Alohida Windows sinovida Telegram'ga 11.2 MiB yuklash 19.6 s bo'ldi.
+- StorySaver so'rovni rad etdi. InSnoop ochiq BBC News storislarini
+  qaytardi, `bookvlog_s` va `itcommunityuzb` uchun faol storis qaytmadi.
+
+## Anonim storis va auditoriya cheklovi — 2026-12-14
+
+InSnoop anonim provayderi orqali faol BBC News storisi aniq ID bilan
+tekshirildi. Media HTTP 200 qaytardi. `itcommunityuzb` profili ochiq,
+provayder 2026-12-14 dagi sinovda faol storis ro‘yxatini bo‘sh qaytardi.
+Bu natija boshqa vaqtda faol storis mavjudligini istisno qilmaydi.
+
+`DgZOY8Wt-LU` postiga Instagram auditoriya cheklovini qaytardi. Mustaqil
+servisdagi video manzili 360×640 JPEG muqovaga yo‘naltirdi. Haqiqiy video
+topilmagani uchun muqova media sifatida qabul qilinmadi. Avvalgi xabar
+cheklovni asossiz ravishda yosh cheklovi deb atagan. Endi xabar Instagram
+qaytargan auditoriya cheklovini bildiradi. Bu postning anonim yuklanishi
+tasdiqlanmagan.
+
+2026-12-14 dagi qo‘shimcha anonim sinovda `yt-dlp` 2026.12.12 ham shu
+auditoriya cheklovini qaytardi. Instagram embed sahifasi video manzilini
+bermadi. Instagramfix 360×640 JPEG muqovaga yo‘naltirdi. ig.tools esa
+xavfsizlik tekshiruvini talab qildi. Natijada ushbu post uchun tekshirilgan
+anonim video manbai topilmadi va botga tasdiqlanmagan fallback qo‘shilmadi.
+
+Kiri’dagi `cargo test --locked` 23 ta testdan muvaffaqiyatli o‘tdi.
+PostgreSQL talab qiladigan bitta test ushbu sinovda bajarilmadi.
+
+Windows x64, Rust 1.100.1, PostgreSQL 18 va FFmpeg bilan `cargo test --locked -- --include-ignored` 22 ta testni bajardi. Integratsion test alohida sxema va mahalliy Telegram API modeli bilan ishlaydi. `cargo clippy --locked --all-targets -- -D warnings` ham o‘tdi.
+
+Ochiq Reels sinovida `Da7QuGHMIRa` uchun yt-dlp 2026.06.09 umumiy login yoki limit xatosini qaytardi. 2026.08.19 da 12 ta format topildi. Rust dasturi audio trekli MP4 tanladi va CDN bo‘lak so‘roviga HTTP 206 qaytardi.
+
+Storis va yoshga oid ruxsat sinovlari mahalliy javoblar bilan bajarildi. Instagram hamda StorySaver ochiq storis so‘rovlarini chekladi. Haqiqiy sessiya, Telegram’ga jonli yuborish, Shazam/YouTube orqali to‘liq qo‘shiq yuborish va AlwaysData deploy tekshirilmadi. Docker Compose konfiguratsiyasi tekshirildi, Docker xizmati ishlamagani uchun image yig‘ilmadi.
+
+Quyidagi yozuvlar avvalgi versiya tarixi. Joriy buyruqlar [README](README.md) da.
+
+## Kesh poygasi va DB log xarajatlari auditi — 2026-10-28
 
 - Post/Reel, eski audio va story keshidan olingan `file_id` rad etilganda
   invalidation endi faqat aynan shu ID'ni o‘chiradi. Telegram javobini kutish

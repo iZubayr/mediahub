@@ -1,2 +1,0 @@
-"""MediaHub Telegram bot application."""
-
