@@ -52,3 +52,79 @@ jobs:
           cargo build --locked --release
           test "$(target/release/mediahub revision)" = "$GITHUB_SHA"
           sha256sum target/release/mediahub
+
+  inspect:
+    if: github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-speed-20261221' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Check site API access without changing settings
+        env:
+          AD_TOKEN: ${{ secrets.ALWAYSDATA_API_TOKEN }}
+          AD_ACCOUNT: ${{ secrets.ALWAYSDATA_ACCOUNT }}
+        run: |
+          python3 -I - <<'PY'
+          import urllib.request as u, urllib.error, os, base64, json, re
+          auth=os.environ["AD_TOKEN"].strip()+" account="+os.environ["AD_ACCOUNT"].strip()+":"
+          url="https://api.alwaysdata.com/v1/site/1072305/"
+          req=u.Request(url,headers={"Authorization":"Basic "+base64.b64encode(auth.encode()).decode()})
+          try:
+              with u.urlopen(req,timeout=15) as r: cfg=json.load(r)
+          except urllib.error.HTTPError as e:
+              print("AlwaysData site API status",e.code)
+              raise SystemExit(0)
+          assert cfg.get("id")==1072305
+          print("AlwaysData site API OK, user program",cfg.get("type")=="user_program","mediahub",cfg.get("working_directory")=="mediahub","enabled",not cfg.get("is_disabled"))
+          cmd=cfg.get("command","")
+          print("Launcher",cmd if re.fullmatch(r"(?:/home/zubayr/mediahub/|\./)(?:\.runtime/rust-[0-9a-f]{40}/start|bin/mediahub)(?: serve)?",cmd) else "unrecognized")
+          PY
+      - name: Check SSH connection and media runtime without any changes
+        env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "$DEPLOY_KEY" "$DEPLOY_HOST" "$DEPLOY_USER"
+          test "$DEPLOY_HOST" = "ssh-zubayr.alwaysdata.net"
+          test "$DEPLOY_USER" = "zubayr"
+          mkdir -m 700 "$RUNNER_TEMP/mediahub-ssh"
+          key="$RUNNER_TEMP/mediahub-ssh/id"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$key"
+          unset DEPLOY_KEY
+          printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
+          ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
+          remote="$DEPLOY_USER@$DEPLOY_HOST"
+          ssh "${ssh_opts[@]}" "$remote" 'bash -se' <<'READ_ONLY'
+          set -eu
+          cd /home/zubayr/mediahub
+          test "$PWD" = "$HOME/mediahub"
+          test -f .env
+          echo "MediaHub project found."
+          uname -m
+          getconf GNU_LIBC_VERSION
+          python3 -I - <<'PY'
+          from pathlib import Path as P
+          import os, re, subprocess, shutil
+          root=P.cwd()
+          for p in sorted(P("/proc").glob("[0-9]*/exe")):
+              try:
+                  if p.parent.stat().st_uid!=os.getuid(): continue
+                  target=os.readlink(p)
+              except OSError: continue
+              if re.fullmatch(r"/home/zubayr/mediahub/(?:[.a-zA-Z0-9_-]+/)*mediahub",target):
+                  print("running", P(target).relative_to(root))
+          for d in [root/".runtime",root/"bin",root/".runtime/rust-9e19c625b32a93d065189868edbb6ceff7fedcd5"]:
+              print(d.name, " ".join(x for x in ["start","mediahub","yt-dlp","ffmpeg","ffprobe"] if os.access(d/x,os.X_OK)))
+          for name in [".venv/bin/python",".runtime/instagram-worker/bin/python"]:
+              if not os.access(name,os.X_OK):continue
+              r=subprocess.run([name,"-I","-c","import sys,yt_dlp.version,curl_cffi; print(sys.version.split()[0],yt_dlp.version.__version__,curl_cffi.__version__)"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+              print(name,r.stdout.strip() if re.fullmatch("[0-9. ]+\n?",r.stdout) else "not ready")
+          print("RAM temp directory writable",os.access("/dev/shm",os.W_OK))
+          print("server has local deployment settings",P(".env.deploy").is_file())
+          print("server has git checkout",P(".git").exists())
+          print("PG tools available",all(shutil.which(x) for x in ["pg_dump","pg_restore"]))
+          PY
+          READ_ONLY
