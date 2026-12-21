@@ -1,64 +1,49 @@
-name: Rust CI
-
+name: Stage MediaHub after Rust CI
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
-
+    inputs:
+      operation:
+        type: choice
+        description: Choose the operation for this pinned release
+        options: [stage, prepare, verify, rollback]
+        default: verify
+        required: true
 permissions:
   contents: read
-
+  actions: read
 concurrency:
-  group: rust-ci-${{ github.ref }}
-  cancel-in-progress: true
-
+  group: mediahub-rust-staging
+  cancel-in-progress: false
 jobs:
-  check:
-    if: github.ref == 'refs/heads/main'
+  stage:
+    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-speed-20261221'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 9
     env:
-      MEDIAHUB_REVISION: ${{ github.sha }}
-      RUSTUP_TOOLCHAIN: 1.95.0
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: mediahub_test
-          POSTGRES_PASSWORD: mediahub_test_only
-          POSTGRES_DB: mediahub_test
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U mediahub_test -d mediahub_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+      CI_RUN: '50799638616'
+      REVISION: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
+      PREVIOUS: '9e19c625b32a93d065189868edbb6ceff7fedcd5'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Prepare Rust and FFmpeg
-        run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Run Rust tests including the isolated database pipeline
+      - name: Require the verified release commit
         env:
-          TEST_DATABASE_URL: postgresql://mediahub_test:mediahub_test_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/mediahub_test
-        run: cargo test --locked -- --include-ignored
-      - name: Build and verify the Rust binary
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cargo build --locked --release
-          test "$(target/release/mediahub revision)" = "$GITHUB_SHA"
-          sha256sum target/release/mediahub
-
-  inspect:
-    if: github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-speed-20261221' && github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
-    steps:
-      - name: Check SSH connection and media runtime without any changes
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" > "$RUNNER_TEMP/ci.json"
+          jq -e --arg sha "$REVISION" '.head_sha == $sha and .conclusion == "success" and .head_branch == "codex/mediahub-telegram-latency-20261221" and .path == ".github/workflows/deploy.yml" and .head_repository.full_name == "iZubayr/mediahub"' "$RUNNER_TEMP/ci.json"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
+          bash -n scripts/stage-mediahub.sh
+      - name: Retrieve only the binary and checksum from Rust CI
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.CI_RUN }}
+          name: mediahub-linux-${{ env.REVISION }}
+          path: release
+      - name: Stage and check without restarting
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
@@ -77,66 +62,55 @@ jobs:
           printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
           ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
           remote="$DEPLOY_USER@$DEPLOY_HOST"
-          ssh "${ssh_opts[@]}" "$remote" 'bash -se' <<'READ_ONLY'
-          set -eu
-          cd /home/zubayr/mediahub
-          test "$PWD" = "$HOME/mediahub"
-          test -f .env
-          echo "MediaHub project found."
-          uname -m
-          getconf GNU_LIBC_VERSION
-          python3 -I - <<'PY'
-          from pathlib import Path as P
-          import os, re, subprocess, shutil
-          root=P.cwd()
-          for p in sorted(P("/proc").glob("[0-9]*/exe")):
-              try:
-                  if p.parent.stat().st_uid!=os.getuid(): continue
-                  target=os.readlink(p)
-              except OSError: continue
-              if re.fullmatch(r"/home/zubayr/mediahub/(?:[.a-zA-Z0-9_-]+/)*mediahub",target):
-                  print("running", P(target).relative_to(root))
-          for d in [root/".runtime",root/"bin",root/".runtime/rust-9e19c625b32a93d065189868edbb6ceff7fedcd5"]:
-              print(d.name, " ".join(x for x in ["start","mediahub","yt-dlp","ffmpeg","ffprobe"] if os.access(d/x,os.X_OK)))
-          for name in [".venv/bin/python",".runtime/instagram-worker/bin/python"]:
-              if not os.access(name,os.X_OK):continue
-              r=subprocess.run([name,"-I","-c","import sys,yt_dlp.version,curl_cffi; print(sys.version.split()[0],yt_dlp.version.__version__,curl_cffi.__version__)"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
-              print(name,r.stdout.strip() if re.fullmatch("[0-9. ]+\n?",r.stdout) else "not ready")
-          print("RAM temp directory writable",os.access("/dev/shm",os.W_OK))
-          print("server has local deployment settings",P(".env.deploy").is_file())
-          print("server has git checkout",P(".git").exists())
-          print("PG tools available",all(shutil.which(x) for x in ["pg_dump","pg_restore"]))
-          PY
-          test -x .venv/bin/python
-          .venv/bin/python -I - <<'PY'
-          from dotenv import dotenv_values
-          from pathlib import Path as P
-          import requests,os,subprocess,re
-          settings=dotenv_values(".env.deploy")
-          token=settings.get("ALWAYSDATA_API_TOKEN","").strip()
-          account=settings.get("ALWAYSDATA_ACCOUNT","").strip()
-          url="https://api.alwaysdata.com/v1/site/1072305/"
-          if token and account=="zubayr":
-              try:
-                  r=requests.get(url,auth=(token+" account="+account,""),allow_redirects=False,timeout=15)
-                  print("Remote site API",r.status_code)
-                  if r.ok:
-                      c=r.json()
-                      print("Site verified",c.get("type")=="user_program" and c.get("working_directory")=="mediahub" and c.get("id")==1072305 and not c["is_disabled"])
-                      print("Launcher matches",c.get("command") in ["/home/zubayr/mediahub/.runtime/rust-9e19c625b32a93d065189868edbb6ceff7fedcd5/start serve","/home/zubayr/mediahub/.runtime/rust-9e19c625b32a93d065189868edbb6ceff7fedcd5/start"])
-              except Exception:
-                  print("Remote site API check unavailable")
-          else: print("Remote site access not configured for project")
-          sha="9e19c625b32a93d065189868edbb6ceff7fedcd5"
-          start=P(".runtime")/("rust-"+sha)/"start"
-          print("Launcher is regular file",start.is_file() and not start.is_symlink())
-          print("Launcher path relative", "dirname" in start.read_text() and '"$here/mediahub"' in start.read_text())
-          print("Launcher exports", sorted(set(re.findall(r'\b([A-Z_]{3,})=',start.read_text()))))
-          print("Relative tools available",all((start.parent/x).is_file() for x in ["mediahub","yt-dlp","ffmpeg","ffprobe"]))
-          print("Git revision matches",subprocess.run(["git","rev-parse","HEAD"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True).stdout.strip()==sha)
-          print("Worker venv ready",subprocess.run([".venv/bin/python","-I","-c","import yt_dlp, curl_cffi, dotenv"],capture_output=True).returncode==0)
-          cfg=dotenv_values(".env")
-          print("Webhook settings present",bool(all(cfg.get(k) for k in ["PUBLIC_BASE_URL","TELEGRAM_BOT_TOKEN","TELEGRAM_WEBHOOK_SECRET","DATABASE_URL"])))
-          print("Local site logs available", (P.home()/"admin/logs/sites").is_dir())
-          PY
-          READ_ONLY
+          cd release
+          test "$(ls -A | wc -l)" -eq 2
+          test -f mediahub && test ! -L mediahub
+          grep -Exq '[0-9a-f]{64}  mediahub' mediahub.sha256
+          test "$(wc -l <mediahub.sha256)" -eq 1
+          sha256sum -c mediahub.sha256
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          incoming="/home/zubayr/mediahub/.runtime/.stage-$run"
+          ssh "${ssh_opts[@]}" "$remote" "set -eu; umask 077; cd /home/zubayr/mediahub; test ! -L .runtime; mkdir -- '$incoming'"
+          scp -q "${ssh_opts[@]}" mediahub mediahub.sha256 "$remote:$incoming/"
+          ssh "${ssh_opts[@]}" "$remote" "bash -se -- '$REVISION' '$PREVIOUS' '$run'" < ../scripts/stage-mediahub.sh
+  launcher:
+    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-speed-20261221'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      OPERATION: ${{ inputs.operation }}
+      REVISION: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
+      PREVIOUS: '9e19c625b32a93d065189868edbb6ceff7fedcd5'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check the selected operation and revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$OPERATION" =~ ^(prepare|verify|rollback)$ ]]
+          if [[ "$OPERATION" != rollback ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
+          fi
+      - name: Manage the selected MediaHub launcher
+        env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "$DEPLOY_KEY" "$DEPLOY_HOST" "$DEPLOY_USER"
+          test "$DEPLOY_HOST" = "ssh-zubayr.alwaysdata.net"
+          test "$DEPLOY_USER" = "zubayr"
+          mkdir -m 700 "$RUNNER_TEMP/mediahub-ssh"
+          key="$RUNNER_TEMP/mediahub-ssh/id"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$key"
+          unset DEPLOY_KEY
+          printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
+          ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
+          remote="$DEPLOY_USER@$DEPLOY_HOST"
+          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$OPERATION' '$PREVIOUS' '$REVISION'" < scripts/select-mediahub.py
