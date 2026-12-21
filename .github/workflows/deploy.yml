@@ -58,26 +58,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     steps:
-      - name: Check site API access without changing settings
-        env:
-          AD_TOKEN: ${{ secrets.ALWAYSDATA_API_TOKEN }}
-          AD_ACCOUNT: ${{ secrets.ALWAYSDATA_ACCOUNT }}
-        run: |
-          python3 -I - <<'PY'
-          import urllib.request as u, urllib.error, os, base64, json, re
-          auth=os.environ["AD_TOKEN"].strip()+" account="+os.environ["AD_ACCOUNT"].strip()+":"
-          url="https://api.alwaysdata.com/v1/site/1072305/"
-          req=u.Request(url,headers={"Authorization":"Basic "+base64.b64encode(auth.encode()).decode()})
-          try:
-              with u.urlopen(req,timeout=15) as r: cfg=json.load(r)
-          except urllib.error.HTTPError as e:
-              print("AlwaysData site API status",e.code)
-              raise SystemExit(0)
-          assert cfg.get("id")==1072305
-          print("AlwaysData site API OK, user program",cfg.get("type")=="user_program","mediahub",cfg.get("working_directory")=="mediahub","enabled",not cfg.get("is_disabled"))
-          cmd=cfg.get("command","")
-          print("Launcher",cmd if re.fullmatch(r"(?:/home/zubayr/mediahub/|\./)(?:\.runtime/rust-[0-9a-f]{40}/start|bin/mediahub)(?: serve)?",cmd) else "unrecognized")
-          PY
       - name: Check SSH connection and media runtime without any changes
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -126,5 +106,37 @@ jobs:
           print("server has local deployment settings",P(".env.deploy").is_file())
           print("server has git checkout",P(".git").exists())
           print("PG tools available",all(shutil.which(x) for x in ["pg_dump","pg_restore"]))
+          PY
+          test -x .venv/bin/python
+          .venv/bin/python -I - <<'PY'
+          from dotenv import dotenv_values
+          from pathlib import Path as P
+          import requests,os,subprocess,re
+          settings=dotenv_values(".env.deploy")
+          token=settings.get("ALWAYSDATA_API_TOKEN","").strip()
+          account=settings.get("ALWAYSDATA_ACCOUNT","").strip()
+          url="https://api.alwaysdata.com/v1/site/1072305/"
+          if token and account=="zubayr":
+              try:
+                  r=requests.get(url,auth=(token+" account="+account,""),allow_redirects=False,timeout=15)
+                  print("Remote site API",r.status_code)
+                  if r.ok:
+                      c=r.json()
+                      print("Site verified",c.get("type")=="user_program" and c.get("working_directory")=="mediahub" and c.get("id")==1072305 and not c["is_disabled"])
+                      print("Launcher matches",c.get("command") in ["/home/zubayr/mediahub/.runtime/rust-9e19c625b32a93d065189868edbb6ceff7fedcd5/start serve","/home/zubayr/mediahub/.runtime/rust-9e19c625b32a93d065189868edbb6ceff7fedcd5/start"])
+              except Exception:
+                  print("Remote site API check unavailable")
+          else: print("Remote site access not configured for project")
+          sha="9e19c625b32a93d065189868edbb6ceff7fedcd5"
+          start=P(".runtime")/("rust-"+sha)/"start"
+          print("Launcher is regular file",start.is_file() and not start.is_symlink())
+          print("Launcher path relative", "dirname" in start.read_text() and '"$here/mediahub"' in start.read_text())
+          print("Launcher exports", sorted(set(re.findall(r'\b([A-Z_]{3,})=',start.read_text()))))
+          print("Relative tools available",all((start.parent/x).is_file() for x in ["mediahub","yt-dlp","ffmpeg","ffprobe"]))
+          print("Git revision matches",subprocess.run(["git","rev-parse","HEAD"],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True).stdout.strip()==sha)
+          print("Worker venv ready",subprocess.run([".venv/bin/python","-I","-c","import yt_dlp, curl_cffi, dotenv"],capture_output=True).returncode==0)
+          cfg=dotenv_values(".env")
+          print("Webhook settings present",bool(all(cfg.get(k) for k in ["PUBLIC_BASE_URL","TELEGRAM_BOT_TOKEN","TELEGRAM_WEBHOOK_SECRET","DATABASE_URL"])))
+          print("Local site logs available", (P.home()/"admin/logs/sites").is_dir())
           PY
           READ_ONLY
