@@ -1,5 +1,7 @@
 # MediaHub
 
+[Rust botini ishga tushirish va Telegramga yetkazish vaqtini o‘lchash](RUST_SPEED.md) · [Rust sinovlari](TESTS.md)
+
 [Python va Rust versiyalari, tezlikni o‘lchash va xavfsiz sinov](PERFORMANCE.md)
 
 Qo‘shiqni tayyorlashda YouTube ishchi jarayoni parallel tayyorlash limiti 1

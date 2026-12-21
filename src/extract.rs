@@ -14,6 +14,14 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "spec/transfer.rs"]
+mod transfer;
+
+#[cfg(test)]
+#[path = "spec/provider.rs"]
+mod provider;
+
 pub async fn bounded(mut r: Response, max: usize) -> Fetch<Vec<u8>> {
     if r.content_length().is_some_and(|v| v > max as u64) {
         return Err(Problem::Size);
@@ -357,28 +365,26 @@ fn parse_public(b: &[u8], s: &Source) -> Fetch<Vec<Item>> {
     post_items(&v, s)
 }
 async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
-    let mut cmd = public_command(&app.cfg.ytdlp);
     let parse = |b: &[u8]| parse_public(b, s);
     let seconds = app.cfg.download.min(45);
-    let pooled = if app.cfg.public_python.is_empty() {
-        None
-    } else {
-        timeout(
-            Duration::from_secs(seconds),
-            app.public_worker
-                .try_post(&app.cfg.public_python, &cmd, s, parse),
-        )
-        .await
-        .map_err(|_| Problem::Timeout)?
-    };
+    let pooled = timeout(
+        Duration::from_secs(seconds),
+        app.public_worker.try_post(s, parse),
+    )
+    .await
+    .map_err(|_| Problem::Timeout)?;
     let extracted = match pooled {
         Some(Err(e @ (Problem::Tool | Problem::Size | Problem::Invalid))) => return Err(e),
         Some(result) => result,
         None => {
             let started = Instant::now();
-            let result = execute(cmd.arg(s.link()), seconds, 8 << 20)
-                .await
-                .and_then(|b| parse(&b));
+            let result = execute(
+                public_command(&app.cfg.ytdlp).arg(s.link()),
+                seconds,
+                8 << 20,
+            )
+            .await
+            .and_then(|b| parse(&b));
             tracing::info!(
                 cli_ms = started.elapsed().as_millis() as u64,
                 "anonymous extractor"
@@ -441,7 +447,7 @@ impl App {
     }
     // Instagram can publish a /p/ URL with a canonical /reel/ URL. Share
     // only a verified single video, never a thumbnail, album or session.
-    fn video_alias(s: &Source) -> Option<String> {
+    pub(crate) fn video_alias(s: &Source) -> Option<String> {
         let kind = match s.kind.as_str() {
             "p" => "reel",
             "reel" => "p",
@@ -454,6 +460,10 @@ impl App {
         s.pk()?;
         Some(Source::post(kind, &s.code).ok()?.link())
     }
+    pub(crate) fn same_video(s: &Source, it: &Item) -> bool {
+        it.video
+            && (it.identity == s.code || s.pk().is_some_and(|pk| it.identity == pk.to_string()))
+    }
 
     fn cached_media(&self, s: &Source, key: &str, alias: Option<&str>) -> Option<Vec<Item>> {
         if let Some(items) = self.metadata.get(key) {
@@ -464,10 +474,7 @@ impl App {
         let [it] = items.as_slice() else {
             return None;
         };
-        (it.video
-            && it.valid()
-            && (it.identity == s.code || s.pk().is_some_and(|pk| it.identity == pk.to_string())))
-        .then_some(items)
+        (Self::same_video(s, it) && it.valid()).then_some(items)
     }
 
     pub(crate) fn invalidate_media(&self, s: &Source) {
@@ -496,7 +503,7 @@ impl App {
         let key = s.link();
         let alias = if ttl > 0 { Self::video_alias(s) } else { None };
         // Serialize concurrent cold aliases under the same lock while
-        // retaining each submitted link for captions and Telegram file IDs.
+        // retaining each submitted link for captions.
         let lock_key = alias.as_deref().map_or(key.as_str(), |a| a.min(&key));
         let lock = self.resolving.lock_for(lock_key);
         let _guard = lock.lock().await;
@@ -526,17 +533,28 @@ impl App {
         let problem = match result {
             Ok(mut items) => {
                 if !s.story() {
-                    let mut prepared = false;
-                    if let (Some(slot), [item]) = (relay, items.as_mut_slice())
+                    let mut prepared = if let [item] = items.as_mut_slice() {
+                        self.reuse_header(s, item)
+                    } else {
+                        false
+                    };
+                    if prepared {
+                        tracing::info!("reused verified MP4 header");
+                    } else if let (Some(slot), [item]) = (relay, items.as_mut_slice())
                         && self.cfg.stream_first
                         && item.video
                         && item.valid()
                         && !self.needs_audio_search(item)
-                        && !item.url.starts_with("https://cdn.storysaver.org/")
-                        && !item.url.starts_with("https://p-w.insnoop.com/")
+                        && cdn_origin(&item.url) == Some(Cdn::Instagram)
                         && !self.has_video_cache(s, item).await
                     {
+                        let start = Instant::now();
                         prepared = self.prepare_stream(s, item, slot).await?;
+                        tracing::info!(
+                            prime_ms = start.elapsed().as_millis() as u64,
+                            primed = slot.is_some(),
+                            "public MP4 stream"
+                        );
                     }
                     if !prepared {
                         let started = Instant::now();
@@ -677,30 +695,14 @@ impl App {
     }
     pub async fn media_response(&self, item: &Item, range: Option<&str>) -> Fetch<Response> {
         let response = self.cdn_response(&item.url, range).await?;
-        if item.video
-            && response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|s| s.to_str().ok())
-                .is_some_and(|s| s.starts_with("image/"))
-        {
-            return Err(Problem::Missing);
-        }
-        if range.is_none() && response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
-            return Err(Problem::Unavailable);
-        }
+        validate_media(&response, item.video, range.is_some())?;
         Ok(response)
     }
     pub async fn cdn_response(&self, url: &str, range: Option<&str>) -> Fetch<Response> {
-        if !cdn(url) {
-            return Err(Problem::Invalid);
-        }
-        let referer = if url.starts_with("https://p-w.insnoop.com/") {
-            "https://insnoop.com/"
-        } else if url.starts_with("https://cdn.storysaver.org/") {
-            "https://storysaver.org/"
-        } else {
-            "https://www.instagram.com/"
+        let referer = match cdn_origin(url).ok_or(Problem::Invalid)? {
+            Cdn::InSnoop => "https://insnoop.com/",
+            Cdn::StorySaver => "https://storysaver.org/",
+            Cdn::Instagram => "https://www.instagram.com/",
         };
         let mut r = self
             .http
@@ -712,25 +714,61 @@ impl App {
             r = r.header(header::RANGE, range)
         }
         let response = r.send().await.map_err(|_| Problem::Unavailable)?;
-        match response.status().as_u16() {
-            200 | 206 => {}
-            403 | 404 | 410 => return Err(Problem::Expired),
-            429 => return Err(Problem::Limited),
-            _ => return Err(Problem::Unavailable),
-        }
-        if response.content_length().is_some_and(|n| n > self.cfg.size) {
-            return Err(Problem::Size);
-        }
-        if response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|s| s.to_str().ok())
-            .is_some_and(|s| s.starts_with("text/") || s.contains("json"))
-        {
-            return Err(Problem::Missing);
-        }
+        validate_cdn(&response, self.cfg.size)?;
         Ok(response)
     }
+}
+
+fn validate_media(response: &Response, video: bool, partial: bool) -> Fetch<()> {
+    if video
+        && response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|s| s.as_bytes().get(..6))
+            .is_some_and(|s| s.eq_ignore_ascii_case(b"image/"))
+    {
+        return Err(Problem::Missing);
+    }
+    if !partial
+        && (response.status() == reqwest::StatusCode::PARTIAL_CONTENT
+            || response.headers().contains_key(header::CONTENT_RANGE))
+    {
+        return Err(Problem::Unavailable);
+    }
+    Ok(())
+}
+fn validate_cdn(response: &Response, size: u64) -> Fetch<()> {
+    match response.status().as_u16() {
+        200 | 206 => {}
+        403 | 404 | 410 => return Err(Problem::Expired),
+        429 => return Err(Problem::Limited),
+        _ => return Err(Problem::Unavailable),
+    }
+    if response.content_length().is_some_and(|n| n > size) {
+        return Err(Problem::Size);
+    }
+    if response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return Err(Problem::Unavailable);
+    }
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|s| s.to_str().ok())
+        .is_some_and(|s| {
+            let mime = s.to_ascii_lowercase();
+            mime.starts_with("text/")
+                || mime.contains("json")
+                || mime.contains("mpegurl")
+                || mime.starts_with("application/dash+xml")
+        })
+    {
+        return Err(Problem::Missing);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

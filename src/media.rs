@@ -190,7 +190,8 @@ impl Source {
                 })
             }
             [kind, code] => Self::post(kind, code),
-            [user, kind, code] if profile(user) => Self::post(kind, code),
+            // A malformed share URL must never turn its last component into a post ID.
+            [user, kind, code] if profile(user) && *user != "share" => Self::post(kind, code),
             _ => Err(Problem::Invalid),
         }
     }
@@ -256,18 +257,35 @@ pub fn media_id(v: &Value) -> String {
         .to_owned()
 }
 pub fn cdn(s: &str) -> bool {
-    let Ok(u) = Url::parse(s) else { return false };
-    let host = u.host_str().unwrap_or("");
-    u.scheme() == "https"
-        && u.port().is_none()
-        && u.username().is_empty()
-        && u.password().is_none()
-        && s.len() <= 16384
-        && (host == "cdn.storysaver.org"
-            || host == "p-w.insnoop.com"
-            || ["cdninstagram.com", "fbcdn.net"]
-                .iter()
-                .any(|d| host == *d || host.ends_with(&format!(".{d}"))))
+    cdn_origin(s).is_some()
+}
+#[derive(PartialEq, Eq)]
+pub enum Cdn {
+    Instagram,
+    StorySaver,
+    InSnoop,
+}
+pub fn cdn_origin(s: &str) -> Option<Cdn> {
+    if s.len() > 16384 {
+        return None;
+    }
+    let u = Url::parse(s).ok()?;
+    if u.scheme() != "https"
+        || u.port().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+    {
+        return None;
+    }
+    match u.host_str()? {
+        "cdn.storysaver.org" => Some(Cdn::StorySaver),
+        "p-w.insnoop.com" => Some(Cdn::InSnoop),
+        "cdninstagram.com" | "fbcdn.net" => Some(Cdn::Instagram),
+        host if host.ends_with(".cdninstagram.com") || host.ends_with(".fbcdn.net") => {
+            Some(Cdn::Instagram)
+        }
+        _ => None,
+    }
 }
 #[derive(Clone)]
 pub struct Item {
@@ -318,38 +336,70 @@ fn image(v: &Value) -> Option<String> {
         .or_else(|| addr(&v["thumbnail"]))
         .map(str::to_owned)
 }
+fn progressive<'a>(info: &Value, url: &'a Value) -> Option<&'a str> {
+    let url = addr(url)?;
+    let path = url.split(['?', '#']).next()?.to_ascii_lowercase();
+    if info["vcodec"] == "none"
+        || info["ext"]
+            .as_str()
+            .is_some_and(|ext| !matches!(ext, "mp4" | "mov" | "m4v"))
+        || info["protocol"]
+            .as_str()
+            .is_some_and(|p| !matches!(p, "http" | "https"))
+        || info["format_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("dash"))
+        || !array(&info["fragments"]).is_empty()
+        || [
+            ".m3u8", ".mpd", ".jpg", ".jpeg", ".png", ".webp", ".m4a", ".webm",
+        ]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+    {
+        return None;
+    }
+    Some(url)
+}
+
+fn audio_hint(info: &Value) -> Option<bool> {
+    info["has_audio"].as_bool().or_else(|| {
+        info["acodec"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .map(|v| v != "none")
+    })
+}
+
 pub fn item(v: &Value, kind: &str) -> Fetch<Item> {
     let thumb = image(v);
-    let sizes = array(&v["video_versions"])
+    let direct = progressive(v, &v["video_url"])
+        .or_else(|| v["ext"].as_str().and_then(|_| progressive(v, &v["url"])));
+    let mut options: Vec<_> = array(&v["video_versions"])
         .iter()
-        .chain(array(&v["formats"]));
-    let direct = addr(&v["video_url"]).or_else(|| {
-        addr(&v["url"]).filter(|_| {
-            v["vcodec"] != "none" && matches!(v["ext"].as_str(), Some("mp4" | "mov" | "m4v"))
-        })
-    });
-    let mut options: Vec<_> = sizes
-        .filter(|f| {
-            addr(&f["url"]).is_some()
-                && f["vcodec"] != "none"
-                && f["ext"] != "m4a"
-                && f["ext"] != "webm"
-                && f["protocol"]
-                    .as_str()
-                    .is_none_or(|p| matches!(p, "http" | "https"))
-                && !f["format_id"].as_str().unwrap_or("").starts_with("dash")
-        })
+        .chain(array(&v["formats"]))
+        .filter_map(|f| progressive(f, &f["url"]).map(|url| (f, url)))
+        .chain(direct.map(|url| (v, url)))
         .collect();
-    options.sort_by_key(|f| std::cmp::Reverse((f["acodec"] != "none", area(f))));
-    let best = options.first().copied();
-    let url = best.and_then(|f| addr(&f["url"])).or(direct);
-    let video = url.is_some();
-    let url = if let Some(url) = url {
-        url.to_owned()
+    options.sort_by_cached_key(|(f, _)| {
+        let rank = match audio_hint(f) {
+            Some(true) => 2,
+            None => 1,
+            Some(false) => 0,
+        };
+        std::cmp::Reverse((rank, area(f)))
+    });
+    let video = !options.is_empty();
+    let (url, audible) = if let Some(&(selected, url)) = options.first() {
+        (
+            url.to_owned(),
+            audio_hint(selected).or_else(|| v["has_audio"].as_bool()),
+        )
     } else {
         if matches!(kind, "reel" | "tv")
             || v["media_type"] == 2
             || v["is_video"] == true
+            || v["video_url"].is_string()
+            || !array(&v["video_versions"]).is_empty()
             || v["video_duration"].is_number()
             || v["duration"].as_f64().unwrap_or(0.) > 0.
             || array(&v["formats"])
@@ -358,24 +408,26 @@ pub fn item(v: &Value, kind: &str) -> Fetch<Item> {
         {
             return Err(Problem::Missing);
         }
-        thumb
+        let photo = thumb
             .clone()
             .or_else(|| {
                 addr(&v["url"])
-                    .filter(|_| v["vcodec"] == "none")
+                    .filter(|_| {
+                        v["vcodec"] == "none"
+                            && matches!(v["ext"].as_str(), Some("jpg" | "jpeg" | "png" | "webp"))
+                    })
                     .map(String::from)
             })
-            .ok_or(Problem::Missing)?
+            .ok_or(Problem::Missing)?;
+        (photo, None)
     };
-    let audible = v["has_audio"]
-        .as_bool()
-        .or_else(|| best.unwrap_or(v)["acodec"].as_str().map(|s| s != "none"));
+    let mut seen = HashSet::new();
     Ok(Item {
         alternatives: options
             .into_iter()
             .skip(1)
-            .filter_map(|f| addr(&f["url"]))
-            .filter(|u| *u != url)
+            .map(|(_, u)| u)
+            .filter(|u| *u != url && seen.insert(*u))
             .take(3)
             .map(str::to_owned)
             .collect(),
@@ -416,6 +468,30 @@ pub fn post_items(v: &Value, src: &Source) -> Fetch<Vec<Item>> {
     Ok(vec![item(v, &src.kind)?])
 }
 
+fn story_expiry(entry: &Value, src: &Source, time: u64) -> Option<u64> {
+    if entry["user"]["username"]
+        .as_str()
+        .is_some_and(|u| !u.eq_ignore_ascii_case(&src.code))
+        || entry["audience"] == "besties"
+        || entry["is_besties_media"] == true
+    {
+        return None;
+    }
+    let stamp = |key: &str| {
+        scalar(&entry[key])
+            .parse::<u64>()
+            .ok()
+            .map(|v| if v > 10_000_000_000 { v / 1000 } else { v })
+    };
+    let taken = stamp("taken_at")
+        .or_else(|| stamp("taken_at_raw"))
+        .or_else(|| stamp("timestamp"))?;
+    let expires = stamp("expiring_at")
+        .unwrap_or(u64::MAX)
+        .min(taken.saturating_add(86400));
+    (expires > time && taken <= time.saturating_add(300)).then_some(expires)
+}
+
 pub fn story_items(data: &Value, src: &Source, time: u64) -> Fetch<Vec<Item>> {
     let profile = data
         .get("user_info")
@@ -442,35 +518,13 @@ pub fn story_items(data: &Value, src: &Source, time: u64) -> Fetch<Vec<Item>> {
         if !numeric(&id) || src.id.as_ref().is_some_and(|i| *i != id) || seen.contains(&id) {
             continue;
         }
-        if s["user"]["username"]
-            .as_str()
-            .is_some_and(|u| !u.eq_ignore_ascii_case(&src.code))
-            || s["audience"] == "besties"
-            || s["is_besties_media"] == true
-        {
-            continue;
-        }
-        let stamp = |k: &str| {
-            scalar(&s[k])
-                .parse::<u64>()
-                .ok()
-                .map(|v| if v > 10_000_000_000 { v / 1000 } else { v })
-        };
-        let Some(taken) = stamp("taken_at")
-            .or_else(|| stamp("taken_at_raw"))
-            .or_else(|| stamp("timestamp"))
-        else {
+        let Some(expires) = story_expiry(s, src, time) else {
             continue;
         };
-        let expires = stamp("expiring_at")
-            .unwrap_or(u64::MAX)
-            .min(taken.saturating_add(86400));
-        if expires <= time || taken > time + 300 {
-            continue;
-        }
         let mut found = if data.get("user_info").is_some() {
-            let Some(url) =
-                addr(&s["source"]).filter(|u| u.starts_with("https://cdn.storysaver.org/"))
+            let Some(url) = s["source"]
+                .as_str()
+                .filter(|u| cdn_origin(u) == Some(Cdn::StorySaver))
             else {
                 continue;
             };
@@ -531,18 +585,9 @@ pub fn insnoop_items(info: &Value, stories: &Value, src: &Source, time: u64) -> 
         if src.id.as_ref().is_some_and(|wanted| *wanted != id) {
             continue;
         }
-        if !id.is_empty() && !seen.insert(id.clone()) {
+        let Some(expiry) = story_expiry(entry, src, time) else {
             continue;
-        }
-        let taken = scalar(&entry["taken_at"])
-            .parse::<u64>()
-            .ok()
-            .map(|t| if t > 10_000_000_000 { t / 1000 } else { t });
-        let Some(taken) = taken else { continue };
-        let expiry = taken.saturating_add(86400);
-        if expiry <= time || taken > time + 300 {
-            continue;
-        }
+        };
         let video = match entry["media_type"].as_i64() {
             Some(1) => false,
             Some(2) => true,
@@ -552,6 +597,9 @@ pub fn insnoop_items(info: &Value, stories: &Value, src: &Source, time: u64) -> 
         let Some(url) = entry[field].as_str().filter(|u| cdn(u)) else {
             continue;
         };
+        if !id.is_empty() && !seen.insert(id.clone()) {
+            continue;
+        }
         items.push(Item {
             url: url.to_owned(),
             alternatives: vec![],

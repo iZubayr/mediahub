@@ -9,6 +9,9 @@ use std::{sync::atomic::Ordering, time::Duration};
 use tokio::time::{interval, sleep, timeout};
 use uuid::Uuid;
 #[cfg(test)]
+#[path = "spec/database/mod.rs"]
+mod database;
+#[cfg(test)]
 #[path = "integration.rs"]
 mod integration;
 
@@ -75,6 +78,7 @@ impl App {
         chat: Option<i64>,
         payload: Value,
     ) -> Result<bool> {
+        let received = std::time::Instant::now();
         let mut tx = self.db.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(self.cfg.bot)
@@ -98,13 +102,25 @@ impl App {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        if inserted == 0 && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2)",
-        ).bind(self.cfg.bot).bind(id).fetch_one(&mut *tx).await? {
-            return Ok(false);
+        // A replay can be the only notification after a restart or a lost
+        // response. Wake the worker only if this update is still queued.
+        let wake = if inserted == 0 {
+            let Some(queued) = sqlx::query_scalar::<_, bool>(
+                "SELECT status='queued' FROM mediahub_webhook_updates WHERE bot_id=$1 AND update_id=$2",
+            ).bind(self.cfg.bot).bind(id).fetch_optional(&mut *tx).await? else {
+                return Ok(false);
+            };
+            queued
+        } else {
+            true
+        };
+        if inserted != 0 {
+            // Publish before COMMIT: an already polling worker can pick the
+            // update up as soon as it becomes visible. Replays keep its time.
+            self.arrivals.put(id.to_string(), received, 3600);
         }
         tx.commit().await?;
-        if inserted != 0 {
+        if wake {
             self.inbox.notify_one();
         }
         Ok(true)
@@ -176,16 +192,17 @@ impl App {
         self.jobs.notify_one();
         let started = now();
         let ok = with_heartbeat(self.deliver(&job), Duration::from_secs(20), || async {
-            let _ = sqlx::query(
-                "UPDATE mediahub_jobs SET claimed_at=now() WHERE job_id=$1 AND status='processing'",
+            let status = sqlx::query_scalar::<_,i64>(
+                "UPDATE mediahub_jobs SET claimed_at=now() WHERE job_id=$1 AND status='processing' RETURNING status_message_id",
             )
             .bind(job.id)
-            .execute(&self.db)
-            .await;
+            .fetch_one(&self.db)
+            .await.unwrap_or(job.status);
+            if status == 0 { return; }
             let _ = timeout(Duration::from_secs(2), async {
                 self.edit(
                     job.chat,
-                    job.status,
+                    status,
                     &self.text("still_uploading").await.replace(
                         "{elapsed_seconds}",
                         &now().saturating_sub(started).to_string(),

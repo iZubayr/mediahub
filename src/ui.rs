@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use std::{sync::LazyLock, time::Duration};
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "spec/templates.rs"]
+mod templates;
+
 #[derive(Deserialize)]
 struct Text {
     key: String,
@@ -43,6 +47,33 @@ fn button(label: &str, action: &str) -> Value {
 }
 const ADMIN: &str = "🛠 Boshqaruv paneli";
 type Channel = (i64, String, Option<String>, Option<String>);
+
+fn channel_ref(value: &str) -> Option<String> {
+    let name = value.strip_prefix('@').or_else(|| {
+        ["https://t.me/", "http://t.me/", "t.me/"]
+            .into_iter()
+            .find_map(|prefix| {
+                value
+                    .get(..prefix.len())?
+                    .eq_ignore_ascii_case(prefix)
+                    .then(|| value[prefix.len()..].trim_start_matches('/'))
+            })
+    });
+    if let Some(name) = name {
+        return (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            .then(|| format!("@{name}"));
+    }
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if digits.len() > 19 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id != 0)
+        .map(|id| id.to_string())
+}
+
 fn valid_template(def: &Text, value: &str) -> bool {
     let max = if def.key.starts_with("media_caption") {
         400
@@ -138,6 +169,18 @@ impl App {
     async fn panel(&self, id: i64, action: &str, panel_id: Option<i64>) -> Result<()> {
         let mut rows = vec![];
         let (cmd, k) = action.split_once(':').unwrap_or((action, ""));
+        // Old keyboards can refer to keys that no longer exist. Acknowledge
+        // the click without opening a prompt or changing the current one.
+        let valid = match cmd {
+            "dotext" | "edittext" | "resettext" => definition(k).is_some(),
+            "dolimit" | "editlimit" | "resetlimit" => limit(k).is_some(),
+            "texts" => k.is_empty() || TEXTS.iter().any(|d| d.group == k),
+            "rmchannelid" => k.parse::<i64>().is_ok_and(|n| n > 0 && n.to_string() == k),
+            _ => cmd == action,
+        };
+        if !valid {
+            return Ok(());
+        }
         let pending = format!("admin:{id}");
         let mut back = "home".to_string();
         let mut text = String::new();
@@ -248,7 +291,7 @@ impl App {
             "broadcast" | "addchannel" | "dotext" | "dolimit" => {
                 text.push_str(match cmd {
                     "broadcast" => "Barcha foydalanuvchilarga yuboriladigan matnni kiriting.",
-                    "addchannel" => "@kanal yoki -100 bilan boshlanuvchi kanal ID sini kiriting.",
+                    "addchannel" => "@kanal, t.me/kanal yoki kanal ID sini kiriting.",
                     "dotext" => "Yangi matnni kiriting.",
                     _ => "Yangi limitni kiriting.",
                 });
@@ -321,7 +364,15 @@ impl App {
                 self.broadcast(id, v).await?;
                 return Ok(());
             }
-            "addchannel" if v.starts_with('@') || v.starts_with("-100") => {
+            "addchannel" => {
+                let Some(v) = channel_ref(v) else {
+                    self.say(
+                        id,
+                        "Kanal manzili noto‘g‘ri. Qayta kiriting yoki /cancel bosing.",
+                    )
+                    .await?;
+                    return Ok(());
+                };
                 let Ok(chat) = self.tg("getChat", json!({"chat_id":v})).await else {
                     self.say(id, "Kanal topilmadi.").await?;
                     return Ok(());
@@ -415,6 +466,9 @@ impl App {
     }
 
     pub async fn handle(&self, v: Value) -> Result<()> {
+        let received = v["update_id"]
+            .as_i64()
+            .and_then(|id| self.arrivals.take(&id.to_string()));
         if let Some(q) = v.get("inline_query") {
             return self.inline_query(q).await;
         }
@@ -447,6 +501,9 @@ impl App {
             } else if let Some(action) = data.strip_prefix("admin:")
                 && private
             {
+                if m["date"] == 0 {
+                    return Ok(());
+                }
                 let Some(message_id) = m["message_id"].as_i64().filter(|id| *id > 0) else {
                     return Ok(());
                 };
@@ -484,6 +541,9 @@ impl App {
         };
         if private {
             let key = format!("admin:{user}");
+            if matches!(cmd, "/start" | "/help" | "/audio") {
+                self.pending.remove(&key);
+            }
             if matches!(cmd, "/admin" | "/stats" | "/channels" | "/story")
                 || input == ADMIN
                 || input == "🛠 Admin panel"
@@ -517,7 +577,7 @@ impl App {
                     && chat == user
                 {
                     if let Some(url) = self.pending.get(&format!("{user}:{param}")) {
-                        return self.submit(user, chat, None, &url).await;
+                        return self.submit(user, chat, None, &url, received).await;
                     }
                     self.say(
                         chat,
@@ -559,13 +619,20 @@ impl App {
             }
             _ => {
                 return self
-                    .submit(user, chat, m["message_id"].as_i64(), input)
+                    .submit(user, chat, m["message_id"].as_i64(), input, received)
                     .await;
             }
         }
         Ok(())
     }
-    async fn submit(&self, user: i64, chat: i64, id: Option<i64>, text: &str) -> Result<()> {
+    async fn submit(
+        &self,
+        user: i64,
+        chat: i64,
+        id: Option<i64>,
+        text: &str,
+        received: Option<std::time::Instant>,
+    ) -> Result<()> {
         let urls = links(text);
         let n = urls.len() as i32;
         let valid: Vec<Source> = urls
@@ -598,7 +665,17 @@ impl App {
         }
         let source_id = if valid.len() as i32 == n { id } else { None };
         for src in valid {
-            let status = self.say(chat, &self.text("queued").await).await?;
+            // Admit a single link immediately if a media worker is available.
+            // Zero denotes a deferred notice, never a Telegram message ID.
+            let status = if n == 1
+                && !src.story()
+                && !self.cfg.progress_delay.is_zero()
+                && self.job_count.load(std::sync::atomic::Ordering::Relaxed) < self.cfg.workers
+            {
+                0
+            } else {
+                self.say(chat, &self.text("queued").await).await?
+            };
             let j = Job {
                 id: Uuid::new_v4(),
                 user,
@@ -608,13 +685,18 @@ impl App {
                 audio: false,
                 interrupted: false,
             };
+            if let Some(received) = received {
+                self.arrivals.put(j.id.to_string(), received, 3600);
+            }
             let key = match self.enqueue(&j, source_id, n).await {
                 Ok(v) if v == "accepted" => continue,
                 Ok(v) if v == "queue_full" => "queue_full",
                 Ok(_) => "too_many_active",
                 Err(_) => "enqueue_uncertain",
             };
-            self.edit(chat, status, &self.text(key).await).await;
+            self.arrivals.remove(&j.id.to_string());
+            self.status_notice(chat, status, &self.text(key).await)
+                .await;
         }
         Ok(())
     }

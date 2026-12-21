@@ -1,6 +1,7 @@
-//! One optional anonymous yt-dlp lease. The caller still checks every post.
+//! Long-lived anonymous Instagram extractors on private, framed pipes.
 use crate::media::{Fetch, Problem, Source, classify};
 use std::{
+    ffi::OsString,
     process::Stdio,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,26 +12,48 @@ use tokio::{
     sync::Mutex,
 };
 
-const IDLE: Duration = Duration::from_secs(120);
 const HELPER: &str = include_str!("public_worker.py");
+const HEALTH_CHECK: Duration = Duration::from_secs(5);
 #[derive(Default)]
-pub struct Pool(Arc<Mutex<Option<Worker>>>);
+pub struct Pool(Option<Arc<Workers>>);
+struct Workers {
+    launch: Launch,
+    slots: Vec<Mutex<Option<Worker>>>,
+}
+struct Launch {
+    python: String,
+    args: Vec<OsString>,
+    warm_session: bool,
+}
+
 struct Worker {
     child: Child,
-    last: Instant,
-    uses: u8,
+    uses: u64,
 }
 impl Worker {
-    async fn start(python: &str, cli: &Command) -> Fetch<Self> {
-        let mut cmd = Command::new(python);
+    async fn start(launch: &Launch) -> Fetch<Self> {
+        tokio::time::timeout(Duration::from_secs(20), Self::spawn(launch))
+            .await
+            .map_err(|_| Problem::Timeout)?
+    }
+    async fn spawn(launch: &Launch) -> Fetch<Self> {
+        let mut cmd = Command::new(&launch.python);
         cmd.env_clear()
             .args(["-I", "-u", "-c", HELPER])
-            .args(cli.as_std().get_args());
+            .args(&launch.args);
+        if launch.warm_session {
+            cmd.env("MEDIAHUB_WARM_SESSION", "1");
+        }
         for key in [
             "PATH",
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
             "SYSTEMROOT",
+            "SYSTEMDRIVE",
+            "WINDIR",
+            "PROGRAMDATA",
+            "TEMP",
+            "TMP",
             "HTTP_PROXY",
             "HTTPS_PROXY",
             "ALL_PROXY",
@@ -51,11 +74,7 @@ impl Worker {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| Problem::Tool)?;
-        let mut worker = Self {
-            child,
-            last: Instant::now(),
-            uses: 0,
-        };
+        let mut worker = Self { child, uses: 0 };
         let (tag, body, init) = worker.frame().await?;
         if tag != b'R' || !body.is_empty() || init != 0 {
             return Err(Problem::Tool);
@@ -74,89 +93,140 @@ impl Worker {
         out.read_exact(&mut buf).await.map_err(|_| Problem::Tool)?;
         Ok((tag, buf, init))
     }
-}
-impl Pool {
-    // Keep the child that passed the startup check. No URL is written and
-    // no Instagram connection is opened until a real request leases it.
-    pub async fn checked(python: &str, cli: &Command) -> Fetch<Self> {
-        let worker = tokio::time::timeout(Duration::from_secs(15), Worker::start(python, cli))
-            .await
-            .map_err(|_| Problem::Timeout)??;
-        let pool = Self::default();
-        pool.park(&mut *pool.0.lock().await, worker);
-        Ok(pool)
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
-
-    fn park(&self, slot: &mut Option<Worker>, mut w: Worker) {
-        w.last = Instant::now();
-        *slot = Some(w);
-        let weak = Arc::downgrade(&self.0);
-        tokio::spawn(async move {
-            tokio::time::sleep(IDLE).await;
-            if let Some(pool) = weak.upgrade() {
-                let mut slot = pool.lock().await;
-                if slot.as_ref().is_some_and(|w| w.last.elapsed() >= IDLE) {
-                    slot.take();
+}
+impl Workers {
+    // Never take a busy pipe away from its owner. A timeout, cancellation,
+    // broken pipe or crashed interpreter leaves a slot empty for recovery.
+    async fn repair(&self) {
+        for slot in &self.slots {
+            let Ok(mut slot) = slot.try_lock() else {
+                continue;
+            };
+            if !slot.as_mut().is_some_and(Worker::alive) {
+                slot.take();
+                match Worker::start(&self.launch).await {
+                    Ok(worker) => {
+                        *slot = Some(worker);
+                        tracing::info!("anonymous extractor restarted");
+                    }
+                    Err(_) => tracing::warn!("anonymous extractor restart failed"),
                 }
             }
-        });
+        }
     }
-
-    // Contention uses the original CLI within the existing extractor semaphore.
-    // Take ownership across awaits: cancellation or any failure drops the child.
-    pub async fn try_post<T>(
-        &self,
+}
+impl Pool {
+    pub(crate) fn capacity(&self) -> usize {
+        self.0.as_ref().map_or(0, |workers| workers.slots.len())
+    }
+    pub async fn checked(
         python: &str,
         cli: &Command,
+        count: usize,
+        warm_session: bool,
+    ) -> Fetch<Self> {
+        let started = Instant::now();
+        let launch = Launch {
+            python: python.to_owned(),
+            args: cli.as_std().get_args().map(OsString::from).collect(),
+            warm_session,
+        };
+        let workers = futures_util::future::try_join_all(
+            (0..count.clamp(1, 3)).map(|_| Worker::start(&launch)),
+        )
+        .await?;
+        let pool = Arc::new(Workers {
+            launch,
+            slots: workers.into_iter().map(|w| Mutex::new(Some(w))).collect(),
+        });
+        let weak = Arc::downgrade(&pool);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(HEALTH_CHECK).await;
+                let Some(workers) = weak.upgrade() else {
+                    return;
+                };
+                workers.repair().await;
+            }
+        });
+        tracing::info!(
+            workers = pool.slots.len(),
+            startup_ms = started.elapsed().as_millis() as u64,
+            warm_session,
+            "anonymous extractor ready"
+        );
+        Ok(Self(Some(pool)))
+    }
+
+    pub async fn try_post<T>(
+        &self,
         s: &Source,
         parse: impl FnOnce(&[u8]) -> Fetch<T>,
     ) -> Option<Fetch<T>> {
-        let mut slot = self.0.try_lock().ok()?;
+        if !matches!(s.kind.as_str(), "reel" | "p" | "tv") {
+            return Some(Err(Problem::Invalid));
+        }
+        let workers = self.0.as_ref()?;
         Some(
             async {
-                if !matches!(s.kind.as_str(), "reel" | "p" | "tv") {
-                    return Err(Problem::Invalid);
-                }
+                // Queue behind the first available interpreter. The caller's
+                // deadline covers queueing, recovery, writing and reading.
+                let queued = Instant::now();
+                let mut slot = if workers.slots.len() == 1 {
+                    workers.slots[0].lock().await
+                } else {
+                    let (guard, _, pending) = futures_util::future::select_all(
+                        workers.slots.iter().map(|slot| Box::pin(slot.lock())),
+                    )
+                    .await;
+                    drop(pending);
+                    guard
+                };
+                let queue_ms = queued.elapsed().as_millis() as u64;
                 let start = Instant::now();
+                // Ownership across awaits prevents an abandoned frame from ever
+                // being consumed by the next request.
                 let mut idle = slot.take();
-                let ready = idle.as_mut().is_some_and(|w| {
-                    w.last.elapsed() < IDLE && matches!(w.child.try_wait(), Ok(None))
-                });
-                let mut w = match idle.filter(|_| ready) {
+                let ready = idle.as_mut().is_some_and(Worker::alive);
+                let mut worker = match idle.filter(|_| ready) {
                     Some(w) => w,
-                    None => Worker::start(python, cli).await?,
+                    None => Worker::start(&workers.launch).await?,
                 };
                 let startup_ms = start.elapsed().as_millis() as u64;
                 let request = Instant::now();
-                w.child
+                worker
+                    .child
                     .stdin
                     .as_mut()
                     .ok_or(Problem::Tool)?
                     .write_all(format!("{}\n", s.link()).as_bytes())
                     .await
                     .map_err(|_| Problem::Tool)?;
-                let (tag, body, init_ms) = w.frame().await?;
-                let item = match tag {
-                    b'V' => parse(&body)?,
-                    b'E' => return Err(classify(&String::from_utf8_lossy(&body))),
-                    b'S' => return Err(Problem::Size),
+                let (tag, body, init_ms) = worker.frame().await?;
+                let result = match tag {
+                    b'V' => parse(&body),
+                    b'E' => Err(classify(&String::from_utf8_lossy(&body))),
+                    b'S' => Err(Problem::Size),
                     _ => return Err(Problem::Tool),
                 };
                 let lookup_ms =
                     (request.elapsed().as_millis() as u64).saturating_sub(init_ms.into());
                 tracing::info!(
+                    queue_ms,
                     startup_ms,
                     init_ms,
                     lookup_ms,
                     process_ready = ready,
-                    reused = w.uses > 0,
+                    reused = worker.uses > 0,
+                    success = result.is_ok(),
                     "anonymous extractor"
                 );
-                w.uses += 1;
-                if w.uses < 24 {
-                    self.park(&mut slot, w);
-                }
-                Ok(item)
+                worker.uses = worker.uses.saturating_add(1);
+                *slot = Some(worker);
+                result
             }
             .await,
         )
@@ -166,24 +236,69 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     fn source() -> Source {
         Source::post("p", "Test").unwrap()
     }
 
     #[tokio::test]
-    async fn refuses_story_and_does_not_queue_on_busy_worker() {
+    async fn refuses_story() {
         let pool = Pool::default();
-        let cmd = Command::new("unused");
         let story = Source::parse("https://instagram.com/stories/fixture/").unwrap();
         assert_eq!(
-            pool.try_post("unused", &cmd, &story, |_| Ok(())).await,
+            pool.try_post(&story, |_| Ok(())).await,
             Some(Err(Problem::Invalid))
         );
-        let _guard = pool.0.lock().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn contention_waits_for_an_open_pipe_instead_of_spawning_cli() {
+        let pool =
+            fixture(r#"while read -r line; do printf 'V\000\000\000\001\000\000\000\000X'; done"#)
+                .await;
+        let guard = pool.0.as_ref().unwrap().slots[0].lock().await;
+        let post = source();
+        let lookup = pool.try_post(&post, |b| Ok(b[0]));
+        tokio::pin!(lookup);
         assert!(
-            pool.try_post("unused", &cmd, &source(), |_| Ok(()))
+            tokio::time::timeout(Duration::from_millis(25), &mut lookup)
                 .await
-                .is_none()
+                .is_err()
+        );
+        drop(guard);
+        assert_eq!(lookup.await, Some(Ok(b'X')));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_process_survives_multiple_client_rotations() {
+        let pool =
+            fixture(r#"while read -r line; do printf 'V\000\000\000\001\000\000\000\000X'; done"#)
+                .await;
+        let pid = pool.0.as_ref().unwrap().slots[0]
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .child
+            .id();
+        for i in 1..=75 {
+            assert_eq!(
+                pool.try_post(&source(), |b| Ok(b[0])).await,
+                Some(Ok(b'X')),
+                "request {i}"
+            );
+        }
+        assert_eq!(
+            pool.0.as_ref().unwrap().slots[0]
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .child
+                .id(),
+            pid
         );
     }
 
@@ -197,15 +312,53 @@ mod tests {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let pool = Pool::default();
-        *pool.0.lock().await = Some(Worker {
-            child,
-            last: Instant::now(),
-            uses: 0,
-        });
-        pool
+        Pool(Some(Arc::new(Workers {
+            launch: Launch {
+                python: "/no/second/process".into(),
+                args: Vec::new(),
+                warm_session: false,
+            },
+            slots: vec![Mutex::new(Some(Worker { child, uses: 0 }))],
+        })))
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn second_lane_remains_available_and_dead_process_is_repaired() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("worker");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+printf 'R\000\000\000\000\000\000\000\000'
+while read -r line; do printf 'V\000\000\000\001\000\000\000\000X'; done
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let pool = Pool::checked(script.to_str().unwrap(), &Command::new("unused"), 2, false)
+            .await
+            .unwrap();
+        assert_eq!(pool.capacity(), 2);
+        let workers = pool.0.as_ref().unwrap();
+        let mut busy = workers.slots[0].lock().await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            pool.try_post(&source(), |b| Ok(b[0])),
+        )
+        .await;
+        assert_eq!(result.unwrap(), Some(Ok(b'X')));
+        let first = busy.as_mut().unwrap();
+        let old_pid = first.child.id();
+        first.child.kill().await.unwrap();
+        drop(busy);
+        workers.repair().await;
+        let mut fixed = workers.slots[0].lock().await;
+        assert!(fixed.as_mut().unwrap().alive());
+        assert_ne!(fixed.as_ref().unwrap().child.id(), old_pid);
+        assert_eq!(workers.slots[1].lock().await.as_ref().unwrap().uses, 1);
+    }
     #[cfg(unix)]
     #[tokio::test]
     async fn checked_helper_serves_first_request_without_respawn() {
@@ -224,44 +377,53 @@ read -r line
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let cmd = Command::new("unused");
-        let pool = Pool::checked(script.to_str().unwrap(), &cmd).await.unwrap();
-        assert_eq!(pool.0.lock().await.as_ref().unwrap().uses, 0);
+        let pool = Pool::checked(script.to_str().unwrap(), &Command::new("unused"), 1, false)
+            .await
+            .unwrap();
         assert_eq!(
-            pool.try_post("/no/second/process", &cmd, &source(), |b| Ok(b[0]))
-                .await,
-            Some(Ok(b'X'))
+            pool.0.as_ref().unwrap().slots[0]
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .uses,
+            0
         );
-        let mut guard = pool.0.lock().await;
-        let child = guard.as_mut().unwrap();
-        assert_eq!(child.uses, 1);
-        child.last = Instant::now() - IDLE;
-        drop(guard);
-        assert_eq!(
-            pool.try_post("/no/second/process", &cmd, &source(), |_| Ok(()))
-                .await,
-            Some(Err(Problem::Tool))
-        );
+        assert_eq!(pool.try_post(&source(), |b| Ok(b[0])).await, Some(Ok(b'X')));
+        let guard = pool.0.as_ref().unwrap().slots[0].lock().await;
+        assert_eq!(guard.as_ref().unwrap().uses, 1);
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn two_leases_parse_twice_and_discard_on_rejection() {
+    async fn two_leases_parse_twice_and_keep_a_synchronized_pipe_on_rejection() {
         let pool =
             fixture(r#"while read -r line; do printf 'V\000\000\000\001\000\000\000\000X'; done"#)
                 .await;
-        let cmd = Command::new("unused");
+        assert_eq!(pool.try_post(&source(), |b| Ok(b[0])).await, Some(Ok(b'X')));
         assert_eq!(
-            pool.try_post("unused", &cmd, &source(), |b| Ok(b[0])).await,
-            Some(Ok(b'X'))
+            pool.0.as_ref().unwrap().slots[0]
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .uses,
+            1
         );
-        assert_eq!(pool.0.lock().await.as_ref().unwrap().uses, 1);
         assert_eq!(
-            pool.try_post("unused", &cmd, &source(), |_| Err::<(), _>(Problem::Age))
+            pool.try_post(&source(), |_| Err::<(), _>(Problem::Age))
                 .await,
             Some(Err(Problem::Age))
         );
-        assert!(pool.0.lock().await.is_none());
+        assert_eq!(
+            pool.0.as_ref().unwrap().slots[0]
+                .lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .uses,
+            2
+        );
     }
 
     #[cfg(unix)]
@@ -283,11 +445,13 @@ read -r line
         ] {
             let pool = fixture(script).await;
             assert_eq!(
-                pool.try_post("unused", &Command::new("unused"), &source(), |_| Ok(()))
-                    .await,
+                pool.try_post(&source(), |_| Ok(())).await,
                 Some(Err(reason))
             );
-            assert!(pool.0.lock().await.is_none());
+            assert_eq!(
+                pool.0.as_ref().unwrap().slots[0].lock().await.is_none(),
+                reason != Problem::Private
+            );
         }
     }
 
@@ -295,15 +459,14 @@ read -r line
     #[tokio::test]
     async fn cancellation_discards_inflight_pipe() {
         let pool = fixture("read -r line; read -r line").await;
-        let cmd = Command::new("unused");
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(100),
-                pool.try_post("unused", &cmd, &source(), |_| Ok(()))
+                pool.try_post(&source(), |_| Ok(()))
             )
             .await
             .is_err()
         );
-        assert!(pool.0.lock().await.is_none());
+        assert!(pool.0.as_ref().unwrap().slots[0].lock().await.is_none());
     }
 }

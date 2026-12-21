@@ -1,7 +1,7 @@
 # MediaHub tezligi va sinov tartibi
 
 Python uchun kirish nuqtasi `python -m app.webhook`. Rust kodi `src/` va `assets/` ichida.
-Rust versiyasi `897cae4` asosida tayyorlangan. Docker va joylashtirish skripti Python uchun qolgan.
+Rust uchun [tezlik sozlamalari](RUST_SPEED.md) va `docker-compose.rust.yml` bor. Asosiy `docker-compose.yml` va `deploy.sh` Python uchun.
 Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
 
 ## Yuklash yo‘li
@@ -12,7 +12,7 @@ Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
   manba yana tekshiriladi. Story sessiyalari alohida qoladi.
 - Rust yuklash jarayonidagi yordamchi xabarni tahrirlash tugashini kutib qolmaydi.
   Fayl yuborilganiga ishonch bo‘lmasa, avtomatik qayta yuborish yo‘q.
-- Ikkala dasturda `INSTAGRAM_STREAM_FIRST=false` standart qiymat. Sinovda `true`
+- Rust botida `INSTAGRAM_STREAM_FIRST=true` standart qiymat. Python’da `false`. `true`
   qiymatini tanlasangiz, mos ochiq bitta MP4 uchun birinchi javobdagi baytlar
   tekshiriladi va shu oqim davom ettiriladi. Fayl oxiridagi treklar uchun qo‘shimcha
   chegaralangan so‘rov kerak bo‘lishi mumkin. Audio, Story va albomlar odatdagi
@@ -23,7 +23,7 @@ Bitta bot tokeni bilan ikkala versiyani bir vaqtda ishlatmang.
   `DOWNLOAD_TIMEOUT_SECONDS` qiymati ustun turadi. Keyingi MP4 sarlavha
   tekshiruvi uchun 8 soniyalik chegara bor.
 
-Rust odatiy rejimda MP4 boshini tekshirayotganda `mdat` bloki
+Rust `INSTAGRAM_STREAM_FIRST=false` rejimida MP4 boshini tekshirayotganda `mdat` bloki
 262 144 baytlik chegaragacha yoki undan keyingacha cho‘zilishini aniqlasa,
 shu joyda tekshiruvni tugatadi. Bu oraliqda `moov` uchun joy qolmaydi.
 Avvalgidek treklar nomaʼlum bo‘lib qoladi va kerak bo‘lsa bot videoni
@@ -74,16 +74,16 @@ matni, foydalanuvchi yoki chat raqami bo‘lmaydi.
 - `ready_ms` manba va tagyozuv tayyor bo‘lgan vaqt. `first_body_ms` yuklashda
   ishlatilgan to‘liq javobning birinchi bayti o‘qilgan vaqt. Bu maydon Telegram
   faylni o‘zi olganda yoki keshdan yuborganda yo‘q.
-- `worker_ms` ishchi boshlaganidan Bot API javobigacha. `ready_ms` va
-  `first_body_ms` ham shu boshlanishga nisbatan. `api_start_ms` yakuniy URL
-  yoki multipart so‘rovi qachon boshlanganini ko‘rsatadi. Birinchi video
-  bayti yetib kelgan vaqtni qabul qiluvchi o‘lchaydi. `api_ms` yakuniy URL
-  yoki multipart so‘rovi davomiyligi. Oqim uzatishda bosqichlar bir vaqtda
-  kechadi, ularni qo‘shmang.
+- `worker_ms` ishchi boshlaganidan API javobigacha o‘tgan vaqt. `api_start_ms`
+  shu boshlanishga nisbatan o‘lchanadi. `api_ms` yakuniy `url`, `file_id` yoki
+  fayl uzatish so‘rovi davomiyligi. `rejected_url_ms` rad etilgan URLga ketgan vaqt.
+- `webhook_to_api_ms` webhookni saqlash boshlanishidan Telegram tasdig‘igacha
+  ketgan vaqtni, shu jumladan ishchigacha kutishni qamraydi. Vaqt belgisi
+  yo‘qolsa, bu maydon berilmaydi. Parallel bosqichlar vaqtlarini qo‘shmang.
 
-Bu o‘lchovlar navbatda kutish va Telegram mijozida ijroga tayyor bo‘lish vaqtini
-qamramaydi. Alohida mijoz kuzatuvi kerak. Mijozda jo‘natish tasdiqlanmasa yoki
-bir nechta so‘rovni ishonchli ajratib bo‘lmasa, natijani tasdiqlanmagan deb belgilang.
+Videoning Telegram mijozida ijroga tayyor bo‘lish vaqtini alohida o‘lchang.
+Mijozda jo‘natish tasdiqlanmasa yoki bir nechta so‘rovni ishonchli ajratib
+bo‘lmasa, natijani tasdiqlanmagan deb belgilang.
 
 ## Mahalliy sinov
 
@@ -118,26 +118,23 @@ vaqt foydalanuvchi telefonida video ko‘ringan vaqtni bildirmaydi.
 
 ## Rust orqali keshsiz ochiq postlarni o‘lchash
 
-`INSTAGRAM_PUBLIC_PYTHON` bo‘sh bo‘lsa, Rust avvalgidek har safar yt-dlp
-buyrug‘ini chaqiradi. Uni yoqish uchun `requirements.txt` o‘rnatilgan muhitdagi
-Python faylining mutlaq yo‘lini kiriting. `check` yordamchi jarayonni ishga
-tushirib, yt-dlp versiyasini tekshiradi (2026.08.19). Boshqa versiyada ushbu
-parametrni bo‘sh qoldiring. Ishga tushirishdan oldin server xotirasi yetarliligini
-ham tekshiring. Bir vaqtning o‘zida ikkita so‘rov kelsa, ikkinchisi odatiy
-yt-dlp buyrug‘idan foydalanishi mumkin.
+`bash install-extractor.sh` doimiy yordamchi uchun ajratilgan Python muhitini o‘rnatadi.
+`INSTAGRAM_PUBLIC_PYTHON=auto` hamda bo‘sh qiymat mos muhitni avtomatik topishga
+urinadi. Muhit topilmasa ogohlantirish bilan CLI ishlaydi. Mutlaq yo‘l berilsa
+`check` yordamchini ishga tushirib, yt-dlp 2026.08.19 mavjudligini talab qiladi.
 
-Bitta yordamchi jarayon anonim ulanishni saqlaydi. Har bir keshsiz so‘rovda
-postga kirish qayta tekshiriladi. Yordamchi 24 ta so‘rovdan keyin, 120 soniya
-ishlatilmaganda, xato yuz berganda yoki so‘rov bekor qilinganda yopiladi.
-Botning metadata va Telegram fayl keshlari muddati o‘zgarmaydi. O‘chirish uchun
-qiymatni bo‘shatib, yagona bot jarayonini qayta ishga tushiring.
+Har bir keshsiz so‘rovda postga kirish qayta tekshiriladi. Xizmatda band
+yordamchi bo‘shashini kutish `queue_ms` bilan o‘lchanadi. Har 24 ta muvaffaqiyatli
+so‘rovdan keyin, 10 daqiqa ishlatilmaganda yoki ruxsat rad etilganda anonim
+sessiya yangilanadi. Python jarayoni xotirada qoladi. CLI rejimi uchun
+`INSTAGRAM_PUBLIC_PYTHON=off` belgilang.
 
 Bir xil ikkita ruxsatli ochiq post bilan sinang. `A` va `B` o‘zgaruvchilariga
 to‘liq Reel yoki post havolalarini bering. Keyingi juftlikda tartibni almashtiring.
 
 ```sh
 export YT_DLP_BINARY="$VIRTUAL_ENV/bin/yt-dlp"
-INSTAGRAM_PUBLIC_PYTHON="" ./mediahub probe-cold "$A" "$B"
+INSTAGRAM_PUBLIC_PYTHON=off ./mediahub probe-cold "$A" "$B"
 INSTAGRAM_PUBLIC_PYTHON="$VIRTUAL_ENV/bin/python" ./mediahub probe-cold "$B" "$A"
 ```
 
@@ -161,7 +158,7 @@ va akkaunt orqali olingan natijalar bu usulda almashilmaydi.
 
 `INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS` muddati uzaytirilmaydi. Qiymat
 `0` bo‘lsa, har ikkala havola alohida tekshiriladi. Yuborilgan havola
-izohda saqlanadi. Telegram fayl keshi kalitlari o‘zgarmaydi. CDN fayl
+izohda saqlanadi. Tasdiqlangan bitta ochiq video uchun `file_id` ham ikkala manzilda ishlaydi. CDN fayl
 muddati o‘tganini bildirsa, takroriy tekshiruv oldidan ikkala manzilning
 metadata keshi tozalanadi. Birinchi so‘rov tezligini alohida o‘lchang.
 
@@ -169,7 +166,7 @@ metadata keshi tozalanadi. Birinchi so‘rov tezligini alohida o‘lchang.
 
 `INSTAGRAM_PUBLIC_PYTHON` yoqilganda `serve` ishga tushish tekshiruvidan
 o‘tgan yordamchi jarayonni birinchi post uchun saqlaydi. Hali hech qanday
-havola tekshirilmagan bo‘ladi. Jarayon 120 soniya bo‘sh qolsa yopiladi.
+havola tekshirilmagan bo‘ladi. Bo‘sh turganda ham jarayon saqlanadi. Uzilib qolsa, Rust uni qayta ishga tushiradi.
 Alohida `check` buyrug‘i tugaganda jarayon ham yopiladi.
 
 Jurnalda `process_ready=true` yordamchi oldindan ishga tushganini,

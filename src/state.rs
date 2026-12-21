@@ -31,16 +31,30 @@ impl<V: Clone> Cache<V> {
     }
     pub fn put(&self, k: String, v: V, ttl: u64) {
         let mut map = self.0.lock().unwrap();
-        map.retain(|_, entry| entry.0 > now());
+        if ttl == 0 || self.1 == 0 {
+            map.remove(&k);
+            return;
+        }
+        let time = now();
+        map.retain(|_, entry| entry.0 > time);
         if map.len() >= self.1
+            && !map.contains_key(&k)
             && let Some(first) = map.iter().min_by_key(|v| v.1.0).map(|e| e.0.clone())
         {
             map.remove(&first);
         }
-        map.insert(k, (now() + ttl, v));
+        map.insert(k, (time.saturating_add(ttl), v));
     }
     pub fn remove(&self, k: &str) {
         self.0.lock().unwrap().remove(k);
+    }
+    pub fn take(&self, k: &str) -> Option<V> {
+        self.0
+            .lock()
+            .unwrap()
+            .remove(k)
+            .filter(|(until, _)| *until > now())
+            .map(|(_, v)| v)
     }
 }
 #[derive(Default)]
@@ -69,13 +83,17 @@ pub struct Inner {
     pub cfg: Config,
     pub db: PgPool,
     pub http: reqwest::Client,
+    pub telegram_http: reqwest::Client,
     pub telegram: String,
     pub username: String,
     pub inbox: Notify,
     pub inbox_poll: AsyncMutex<()>,
     pub job_poll: AsyncMutex<()>,
+    pub arrivals: Cache<std::time::Instant>,
     pub jobs: Notify,
     pub metadata: Cache<Vec<Item>>,
+    pub video_headers: Cache<crate::mp4::VerifiedHeader>,
+    pub rejected_urls: Cache<bool>,
     pub resolving: Locks,
     pub pending: Cache<String>,
     pub tickets: Cache<Ticket>,
@@ -90,6 +108,7 @@ pub struct Inner {
     pub alerts: Cache<bool>,
 }
 impl App {
+    #[cfg(test)]
     pub fn new(
         cfg: Config,
         db: PgPool,
@@ -97,12 +116,21 @@ impl App {
         telegram: String,
         username: String,
     ) -> Self {
-        Self::with_worker(cfg, db, http, telegram, username, Default::default())
+        Self::with_worker(
+            cfg,
+            db,
+            http.clone(),
+            http,
+            telegram,
+            username,
+            Default::default(),
+        )
     }
     pub fn with_worker(
         cfg: Config,
         db: PgPool,
         http: reqwest::Client,
+        telegram_http: reqwest::Client,
         telegram: String,
         username: String,
         public_worker: crate::public_worker::Pool,
@@ -112,13 +140,17 @@ impl App {
             cfg,
             db,
             http,
+            telegram_http,
             telegram,
             username,
             inbox: Notify::new(),
             inbox_poll: AsyncMutex::new(()),
             job_poll: AsyncMutex::new(()),
+            arrivals: Cache::new(2048),
             jobs: Notify::new(),
             metadata: Cache::new(64),
+            video_headers: Cache::new(128),
+            rejected_urls: Cache::new(128),
             resolving: Locks::default(),
             pending: Cache::new(512),
             tickets: Cache::new(512),
@@ -185,4 +217,19 @@ impl App {
 pub fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder().user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30)).build()?)
+}
+
+pub fn bot_client(c: &Config) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(c.workers + c.updates + 2)
+        .tcp_keepalive(Duration::from_secs(30))
+        .tcp_nodelay(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30));
+    if c.telegram_base != crate::config::CLOUD_BOT_API {
+        builder = builder.no_proxy();
+    }
+    Ok(builder.build()?)
 }

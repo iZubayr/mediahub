@@ -12,13 +12,21 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
 };
 use tokio::{process::Command, sync::Semaphore, time::timeout};
 use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "spec/sound.rs"]
+mod sound;
+
+#[cfg(test)]
+#[path = "spec/recordings.rs"]
+mod recordings;
 
 #[derive(Default)]
 struct Slots(Mutex<HashMap<usize, Arc<Semaphore>>>);
@@ -69,7 +77,7 @@ impl Drop for Waiting<'_> {
     }
 }
 pub fn buttons(s: &Source, i: usize, music: bool) -> Value {
-    if s.story() || i > 999 {
+    if !matches!(s.kind.as_str(), "p" | "reel" | "tv") || i > 999 {
         return Value::Null;
     }
     let code = format!("{}:{}:{i}", s.kind, s.code);
@@ -90,11 +98,10 @@ fn parse_button(data: &str) -> Option<(bool, Source, usize)> {
         ("music", "find" | "audio") => true,
         _ => return None,
     };
-    let index = i.parse().ok()?;
-    if index > 999 || data.len() > 64 {
+    if i.len() > 3 || !numeric(i) || data.len() > 64 {
         return None;
     }
-    Some((find, Source::post(kind, code).ok()?, index))
+    Some((find, Source::post(kind, code).ok()?, i.parse().ok()?))
 }
 fn words(s: &str) -> HashSet<String> {
     s.to_lowercase()
@@ -114,17 +121,28 @@ fn candidate(entry: &Value, title: &str, artist: &str, max: u64) -> Option<(usiz
     {
         return None;
     }
-    let song = words(title.split(" (feat").next()?);
+    static FEATURE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\((?:feat|ft)\.?\s+([^)]+)\)").unwrap());
+    let song = words(&FEATURE.replace_all(title, " "));
     let performer = words(artist);
     let actual = words(entry["title"].as_str()?);
-    let channel = words(entry["channel"].as_str().unwrap_or_default());
+    let channel = match &entry["channel"] {
+        Value::Null => HashSet::new(),
+        value => words(value.as_str()?),
+    };
     let credits = &actual | &channel;
     let count = actual.intersection(&song).count();
     let artists = credits.intersection(&performer).count();
+    let featured_match = || {
+        FEATURE.captures_iter(title).any(|m| {
+            let guest = words(&m[1]);
+            !guest.is_empty() && credits.intersection(&guest).count() * 4 >= guest.len() * 3
+        })
+    };
     if song.is_empty()
         || performer.is_empty()
         || count * 4 < song.len() * 3
-        || artists * 2 < performer.len()
+        || (artists * 2 < performer.len() && !featured_match())
     {
         return None;
     }
@@ -297,13 +315,6 @@ impl App {
         let guard = self.resolving.lock_for(&key);
         let _guard = guard.lock().await;
         let ttl = if r.session { 0 } else { self.cfg.full_ttl };
-        let dir = tempfile::tempdir_in(&self.cfg.temp)?;
-        let src_path = dir.path().join("source.mp4");
-        let _heavy = self
-            .audio
-            .heavy
-            .take(self.setting("audio_concurrency").await)
-            .await;
         if !find {
             let fields = json!({"chat_id":user,"title":"Video audiosi","performer":format!("@{}",self.username),"caption":self.caption(src).await,"parse_mode":"HTML"});
             if self
@@ -312,6 +323,13 @@ impl App {
             {
                 return Ok(());
             }
+            let heavy = self
+                .audio
+                .heavy
+                .take(self.setting("audio_concurrency").await)
+                .await;
+            let dir = self.scratch(self.cfg.size * 2)?;
+            let src_path = dir.path().join("source.mp4");
             self.save_media(it, &src_path).await?;
             let out = dir.path().join("audio.mp3");
             mp3(
@@ -322,6 +340,7 @@ impl App {
                 self.cfg.size,
             )
             .await?;
+            drop(heavy);
             let id = self.send_audio(&out, &fields, "Instagram.mp3").await?;
             self.put_file(&key, &id, "audio", ttl).await;
             return Ok(());
@@ -335,6 +354,13 @@ impl App {
         let track = if let Some(v) = cached {
             v
         } else {
+            let _heavy = self
+                .audio
+                .heavy
+                .take(self.setting("audio_concurrency").await)
+                .await;
+            let dir = self.scratch(self.cfg.size)?;
+            let src_path = dir.path().join("source.mp4");
             let t = timeout(Duration::from_secs(self.cfg.music_timeout), async {
                 self.save_media(it, &src_path).await?;
                 for start in [0, 12] {
@@ -370,7 +396,7 @@ impl App {
             self.edit(user, status, &status_text).await;
             let outcome = timeout(
                 Duration::from_secs(self.cfg.full_timeout),
-                self.song(user, &track, dir.path(), ttl),
+                self.song(user, &track, ttl),
             )
             .await;
             if matches!(outcome, Ok(Ok(()))) {
@@ -451,7 +477,10 @@ impl App {
             json!({"title":clean("title")?,"artist":clean("subtitle")?,"id":clean("key")?}),
         ))
     }
-    async fn song(&self, chat: i64, t: &Value, dir: &Path, ttl: u64) -> Result<()> {
+    fn scratch(&self, bytes: u64) -> std::io::Result<crate::scratch::Scratch> {
+        crate::scratch::Scratch::new(&self.cfg.temp, self.cfg.ram_temp, bytes)
+    }
+    async fn song(&self, chat: i64, t: &Value, ttl: u64) -> Result<()> {
         let title = t["title"].as_str().context("title")?;
         let artist = t["artist"].as_str().context("artist")?;
         let label = format!("{title} - {artist}");
@@ -486,9 +515,16 @@ impl App {
             .collect();
         ids.sort_by_key(|v| std::cmp::Reverse(v.0));
         for (_, id) in ids.into_iter().take(3) {
-            let temp = tempfile::tempdir_in(dir)?;
+            let heavy = self
+                .audio
+                .heavy
+                .take(self.setting("audio_concurrency").await)
+                .await;
+            let temp = self.scratch(self.cfg.song_size * 2)?;
             match self.prepare(&id, t, temp.path()).await {
                 Ok(out) => {
+                    drop(heavy);
+                    drop(_slot);
                     let filename = format!(
                         "{}.mp3",
                         label

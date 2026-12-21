@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mediahub
+      POSTGRES_PASSWORD: mediahub
+      POSTGRES_DB: mediahub
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mediahub"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile.rust
+    shm_size: "256m"
+    restart: unless-stopped
+    command: ["serve"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://mediahub:mediahub@db:5432/mediahub
+      WEBHOOK_HOST: 0.0.0.0
+      WEBHOOK_PORT: 8080
+      FFMPEG_BINARY: ffmpeg
+      FFPROBE_BINARY: ffprobe
+      YT_DLP_BINARY: yt-dlp
+      INSTAGRAM_PUBLIC_PYTHON: ${INSTAGRAM_PUBLIC_PYTHON:-/usr/local/bin/python}
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:

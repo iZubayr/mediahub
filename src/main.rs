@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[macro_use]
+mod spec;
+
 mod audio;
 mod config;
 mod db;
@@ -10,6 +14,7 @@ mod mp4;
 mod public_worker;
 #[cfg(test)]
 mod regressions;
+mod scratch;
 mod state;
 mod telegram;
 mod ui;
@@ -24,7 +29,55 @@ const REVISION: &str = match option_env!("MEDIAHUB_REVISION") {
     Some(s) => s,
     None => "local",
 };
-async fn check(c: &Config) -> Result<public_worker::Pool> {
+async fn public_pool(c: &Config, serve: bool) -> Result<public_worker::Pool> {
+    if c.public_python == "off" {
+        return Ok(public_worker::Pool::default());
+    }
+    let auto = matches!(c.public_python.as_str(), "" | "auto");
+    let python = if auto {
+        let candidates = if cfg!(windows) {
+            [
+                ".runtime/instagram-worker/Scripts/python.exe",
+                ".venv/Scripts/python.exe",
+            ]
+        } else {
+            [".runtime/instagram-worker/bin/python", ".venv/bin/python"]
+        };
+        candidates
+            .into_iter()
+            .find(|p| std::path::Path::new(p).is_file())
+            .unwrap_or(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+    } else {
+        c.public_python.as_str()
+    };
+    let count = if serve {
+        c.public_workers.min(c.workers)
+    } else {
+        1
+    };
+    match public_worker::Pool::checked(
+        python,
+        &extract::public_command(&c.ytdlp),
+        count,
+        serve && c.warm_session,
+    )
+    .await
+    {
+        Ok(pool) => Ok(pool),
+        Err(_) if auto => {
+            tracing::warn!(
+                "resident extractor unavailable, using CLI. Install the pinned worker dependencies or set INSTAGRAM_PUBLIC_PYTHON"
+            );
+            Ok(public_worker::Pool::default())
+        }
+        Err(e) => Err(e).context("anonymous yt-dlp worker failed to start"),
+    }
+}
+async fn check(c: &Config, serve: bool) -> Result<public_worker::Pool> {
     for (bin, flag, name) in [
         (&c.ytdlp, "--version", "yt-dlp"),
         (&c.ffmpeg, "-version", "ffmpeg"),
@@ -48,13 +101,7 @@ async fn check(c: &Config) -> Result<public_worker::Pool> {
         }
         println!("{v}");
     }
-    let worker = if c.public_python.is_empty() {
-        public_worker::Pool::default()
-    } else {
-        public_worker::Pool::checked(&c.public_python, &extract::public_command(&c.ytdlp))
-            .await
-            .context("anonymous yt-dlp worker")?
-    };
+    let worker = public_pool(c, serve).await?;
     if c.restricted || c.story_session {
         ensure!(
             !c.admins.is_empty(),
@@ -86,7 +133,7 @@ async fn main_task() -> Result<()> {
         Config::read()?
     };
     if mode == "check" {
-        return check(&c).await.map(drop);
+        return check(&c, false).await.map(drop);
     }
     let http = state::client()?;
     if media_only {
@@ -115,7 +162,16 @@ async fn main_task() -> Result<()> {
                     .all(|s| matches!(s.kind.as_str(), "p" | "reel" | "tv")),
                 "expected public post URLs"
             );
-            let app = App::new(c, pool, http, String::new(), String::new());
+            let worker = public_pool(&c, false).await?;
+            let app = App::with_worker(
+                c,
+                pool,
+                http.clone(),
+                http,
+                String::new(),
+                String::new(),
+                worker,
+            );
             for (index, source) in sources.iter().enumerate() {
                 let start = std::time::Instant::now();
                 let result = app.resolve(source, false).await?;
@@ -132,7 +188,20 @@ async fn main_task() -> Result<()> {
             }
             return Ok(());
         }
-        let app = App::new(c, pool, http, String::new(), String::new());
+        let worker = if src.story() {
+            public_worker::Pool::default()
+        } else {
+            public_pool(&c, false).await?
+        };
+        let app = App::with_worker(
+            c,
+            pool,
+            http.clone(),
+            http,
+            String::new(),
+            String::new(),
+            worker,
+        );
         let src = app.canonical_source(&src).await?;
         if mode == "download" {
             let dir = if interactive {
@@ -145,7 +214,8 @@ async fn main_task() -> Result<()> {
         }
         return probe(&app, &src, mode == "probe-bench").await;
     }
-    let telegram = format!("https://api.telegram.org/bot{}", c.token);
+    let telegram = format!("{}/bot{}", c.telegram_base, c.token);
+    let bot_http = state::bot_client(&c)?;
     if mode == "verify" {
         let r = http
             .get(format!("{}/health", c.base))
@@ -157,7 +227,7 @@ async fn main_task() -> Result<()> {
             r["database"] == "ok" && r["revision"] == REVISION && r["runtime"] == "rust",
             "health check failed"
         );
-        let info = telegram::call(&http, &telegram, "getWebhookInfo", json!({})).await?;
+        let info = telegram::call(&bot_http, &telegram, "getWebhookInfo", json!({})).await?;
         ensure!(
             info["url"] == format!("{}{}", c.base, c.path),
             "webhook mismatch"
@@ -168,8 +238,8 @@ async fn main_task() -> Result<()> {
         mode == "serve",
         "expected serve, check, download, probe, probe-bench, probe-cold or verify"
     );
-    let checked_worker = check(&c).await?;
-    let user = telegram::call(&http, &telegram, "getMe", json!({})).await?;
+    let checked_worker = check(&c, true).await?;
+    let user = telegram::call(&bot_http, &telegram, "getMe", json!({})).await?;
     ensure!(user["id"] == c.bot, "bot id mismatch");
     let name = user["username"]
         .as_str()
@@ -177,7 +247,7 @@ async fn main_task() -> Result<()> {
         .to_owned();
     let listener = tokio::net::TcpListener::bind((c.host.as_str(), c.port)).await?;
     let pool = db::connect(&c).await?;
-    let app = App::with_worker(c, pool, http, telegram, name, checked_worker);
+    let app = App::with_worker(c, pool, http, bot_http, telegram, name, checked_worker);
     web::configure(&app).await?;
     let mut workers = JoinSet::new();
     for _ in 0..app.cfg.updates {

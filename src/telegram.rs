@@ -15,6 +15,41 @@ use std::{
 use tokio::{fs::File, time::sleep};
 use tokio_util::io::ReaderStream;
 
+#[cfg(test)]
+#[path = "spec/delivery.rs"]
+mod delivery;
+
+#[cfg(test)]
+#[path = "spec/primed_delivery.rs"]
+mod primed_delivery;
+
+#[cfg(test)]
+mod progress_completion_tests {
+    use super::*;
+    #[tokio::test]
+    async fn slow_status_does_not_delay_delivery() {
+        let result = tokio::time::timeout(
+            Duration::from_millis(500),
+            App::with_progress(async { 42 }, std::future::pending()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, 42);
+    }
+    #[tokio::test]
+    async fn finished_status_does_not_cancel_delivery() {
+        let result = App::with_progress(
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                7
+            },
+            async {},
+        )
+        .await;
+        assert_eq!(result, 7);
+    }
+}
+
 #[derive(Debug)]
 pub struct Rejected(pub u16, pub u64);
 impl std::fmt::Display for Rejected {
@@ -23,16 +58,26 @@ impl std::fmt::Display for Rejected {
     }
 }
 impl std::error::Error for Rejected {}
+// A cache outage must not consume the entire download or upload budget.
+const FILE_CACHE_TIMEOUT: Duration = Duration::from_secs(2);
 async fn answer(r: Response) -> Result<Value> {
     let status = r.status().as_u16();
     let v: Value = serde_json::from_slice(&crate::extract::bounded(r, 2 << 20).await?)?;
-    if v["ok"] != true {
+    if v["ok"] == false {
         return Err(Rejected(
-            v["error_code"].as_u64().unwrap_or(status as u64) as u16,
+            v["error_code"]
+                .as_u64()
+                .and_then(|code| u16::try_from(code).ok())
+                .unwrap_or(status),
             v["parameters"]["retry_after"].as_u64().unwrap_or(1),
         )
         .into());
     }
+    // A malformed reply is ambiguous. It must not confirm delivery or trigger a resend.
+    anyhow::ensure!(
+        (200..300).contains(&status) && v["ok"] == true && !v["result"].is_null(),
+        "unconfirmed Telegram response"
+    );
     Ok(v["result"].clone())
 }
 pub async fn call(http: &reqwest::Client, base: &str, method: &str, body: Value) -> Result<Value> {
@@ -78,7 +123,10 @@ fn id_of(v: &Value, kind: &str) -> Option<String> {
     } else {
         &v[kind]
     };
-    f["file_id"].as_str().map(str::to_owned)
+    f["file_id"]
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+        .map(str::to_owned)
 }
 fn set_video_fields(fields: &mut Value, dimensions: Option<(u32, u32)>) {
     fields["supports_streaming"] = json!(true);
@@ -96,15 +144,40 @@ fn can_send_url(item: &Item, source: &Source, session: bool, limit: u64) -> bool
         && item
             .mp4_bytes
             .is_some_and(|n| n > 0 && n <= limit.min(20_000_000))
-        && cdn(&item.url)
-        && !item.url.starts_with("https://cdn.storysaver.org/")
-        && !item.url.starts_with("https://p-w.insnoop.com/")
+        && cdn_origin(&item.url) == Some(Cdn::Instagram)
+}
+#[derive(Default)]
+struct BodyTiming {
+    first: OnceLock<Instant>,
+    last: OnceLock<Instant>,
+}
+impl BodyTiming {
+    fn wrap(
+        self: &Arc<Self>,
+        chunks: impl futures_util::Stream<Item = io::Result<axum::body::Bytes>> + Send + 'static,
+        len: Option<u64>,
+    ) -> Body {
+        let times = self.clone();
+        let mut sent = 0u64;
+        Body::wrap_stream(chunks.inspect_ok(move |chunk| {
+            if !chunk.is_empty() {
+                times.first.get_or_init(Instant::now);
+                sent += chunk.len() as u64;
+                if Some(sent) == len {
+                    // reqwest has pulled the last media byte. Its socket
+                    // buffers can still contain data at this point.
+                    times.last.get_or_init(Instant::now);
+                }
+            }
+        }))
+    }
 }
 struct Delivery<'a> {
     source: &'a Source,
     media: &'a Resolved,
     caption: &'a str,
     started: Instant,
+    received: Option<Instant>,
     ready: Duration,
 }
 
@@ -115,8 +188,8 @@ impl Delivery<'_> {
         &self,
         index: usize,
         route: &'static str,
-        first: Option<Instant>,
-        api: Option<Instant>,
+        body: Option<&BodyTiming>,
+        api: Instant,
         bytes: Option<u64>,
         url_rejected: bool,
     ) {
@@ -124,6 +197,8 @@ impl Delivery<'_> {
             return;
         }
         let end = Instant::now();
+        let first = body.and_then(|t| t.first.get().copied());
+        let last = body.and_then(|t| t.last.get().copied());
         let source = match self.source.kind.as_str() {
             "reel" => "reel",
             "stories" => "story",
@@ -141,9 +216,17 @@ impl Delivery<'_> {
             bytes,
             ready_ms = self.ready.as_millis() as u64,
             first_body_ms = first.map(|t| t.duration_since(self.started).as_millis() as u64),
-            api_start_ms = api.map(|t| t.duration_since(self.started).as_millis() as u64),
-            api_ms = api.map(|t| end.duration_since(t).as_millis() as u64),
+            api_start_ms = api.duration_since(self.started).as_millis() as u64,
+            api_ms = end.duration_since(api).as_millis() as u64,
+            body_feed_ms = last.map(|t| t.saturating_duration_since(api).as_millis() as u64),
+            after_body_ms = last.map(|t| end.saturating_duration_since(t).as_millis() as u64),
             worker_ms = end.duration_since(self.started).as_millis() as u64,
+            before_worker_ms = self
+                .received
+                .map(|t| self.started.saturating_duration_since(t).as_millis() as u64),
+            webhook_to_api_ms = self
+                .received
+                .map(|t| end.saturating_duration_since(t).as_millis() as u64),
             "media accepted"
         );
     }
@@ -151,7 +234,7 @@ impl Delivery<'_> {
 
 impl App {
     pub async fn tg(&self, method: &str, body: Value) -> Result<Value> {
-        call(&self.http, &self.telegram, method, body).await
+        call(&self.telegram_http, &self.telegram, method, body).await
     }
     pub async fn say(&self, chat: i64, text: &str) -> Result<i64> {
         self.message(chat, text, Value::Null).await
@@ -165,6 +248,13 @@ impl App {
         self.tg("sendMessage", body).await?["message_id"]
             .as_i64()
             .context("missing message_id")
+    }
+    pub(crate) async fn status_notice(&self, chat: i64, id: i64, text: &str) {
+        if id == 0 {
+            let _ = self.say(chat, text).await;
+        } else {
+            self.edit(chat, id, text).await;
+        }
     }
     pub async fn edit(&self, chat: i64, id: i64, text: &str) {
         let _ = self
@@ -180,9 +270,10 @@ impl App {
             .is_ok()
     }
     pub async fn caption(&self, s: &Source) -> String {
-        let (caption, enabled) = tokio::join!(
+        let (caption, enabled, link_text) = tokio::join!(
             self.text("media_caption"),
-            self.setting("caption_link_enabled")
+            self.setting("caption_link_enabled"),
+            self.text("media_caption_link_text")
         );
         let text = escape(&caption);
         if enabled == 0 {
@@ -191,7 +282,7 @@ impl App {
         format!(
             "<a href=\"{}\">{}</a>\n{text}",
             s.link(),
-            escape(&self.text("media_caption_link_text").await)
+            escape(&link_text)
         )
     }
     pub async fn multipart(
@@ -208,7 +299,7 @@ impl App {
             }
         }
         let r = self
-            .http
+            .telegram_http
             .post(format!("{}/{method}", self.telegram))
             .timeout(Duration::from_secs(self.cfg.upload))
             .multipart(form.part(kind.to_owned(), part))
@@ -237,11 +328,18 @@ impl App {
         self.versioned_key(s, it, version)
     }
     pub(crate) fn versioned_key(&self, s: &Source, it: &Item, version: &str) -> String {
+        // Only canonicalize posts when Instagram confirmed this video's
+        // identity. An unrelated carousel slide or Story cannot share a key.
+        let link = if s.kind == "p" && Self::same_video(s, it) {
+            Self::video_alias(s).unwrap_or_else(|| s.link())
+        } else {
+            s.link()
+        };
         hash(format!(
             "media:{version}:{}:{}:{}:{}:{}",
             self.cfg.bot,
             self.cfg.provider,
-            s.link(),
+            link,
             it.identity,
             it.kind()
         ))
@@ -253,25 +351,26 @@ impl App {
         if ttl == 0 {
             return false;
         }
-        sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM mediahub_telegram_file_cache WHERE source_key IN ($1,$2) AND updated_at>now()-$3::bigint*interval '1 second' AND (expires_at IS NULL OR expires_at>now()))")
+        tokio::time::timeout(Duration::from_millis(250),
+          sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM mediahub_telegram_file_cache WHERE source_key IN ($1,$2) AND updated_at>now()-$3::bigint*interval '1 second' AND (expires_at IS NULL OR expires_at>now()))")
           .bind(self.versioned_key(source,item,"v4"))
           .bind(self.cache_key(source,item))
           .bind(ttl as i64)
-          .fetch_one(&self.db).await.unwrap_or(false)
+          .fetch_one(&self.db)).await.is_ok_and(|r|r.unwrap_or(false))
     }
     pub async fn get_file(&self, key: &str, ttl: u64) -> Option<String> {
         if ttl == 0 {
             return None;
         }
-        sqlx::query_scalar("SELECT file_id FROM mediahub_telegram_file_cache WHERE source_key=$1 AND updated_at>now()-$2::bigint*interval '1 second' AND (expires_at IS NULL OR expires_at>now())")
-        .bind(key).bind(ttl as i64).fetch_optional(&self.db).await.ok().flatten()
+        tokio::time::timeout(FILE_CACHE_TIMEOUT,sqlx::query_scalar("SELECT file_id FROM mediahub_telegram_file_cache WHERE source_key=$1 AND updated_at>now()-$2::bigint*interval '1 second' AND (expires_at IS NULL OR expires_at>now())")
+        .bind(key).bind(ttl as i64).fetch_optional(&self.db)).await.ok()?.ok()?
     }
     pub async fn put_file(&self, key: &str, id: &str, kind: &str, ttl: u64) {
-        if ttl == 0 {
+        if ttl == 0 || id.trim().is_empty() {
             return;
         }
-        let _=sqlx::query("INSERT INTO mediahub_telegram_file_cache(source_key,file_id,media_type,expires_at) VALUES ($1,$2,$3,now()+$4::bigint*interval '1 second') ON CONFLICT (source_key) DO UPDATE SET file_id=$2,media_type=$3,updated_at=now(),expires_at=EXCLUDED.expires_at")
-            .bind(key).bind(id).bind(kind).bind(ttl as i64).execute(&self.db).await;
+        let _=tokio::time::timeout(FILE_CACHE_TIMEOUT, sqlx::query("INSERT INTO mediahub_telegram_file_cache(source_key,file_id,media_type,expires_at) VALUES ($1,$2,$3,now()+$4::bigint*interval '1 second') ON CONFLICT (source_key) DO UPDATE SET file_id=$2,media_type=$3,updated_at=now(),expires_at=EXCLUDED.expires_at")
+            .bind(key).bind(id).bind(kind).bind(ttl as i64).execute(&self.db)).await;
     }
     pub async fn cached(
         &self,
@@ -284,17 +383,30 @@ impl App {
         let Some(id) = self.get_file(key, ttl).await else {
             return Ok(false);
         };
+        self.send_file_id(key, &id, method, kind, fields).await
+    }
+    async fn send_file_id(
+        &self,
+        key: &str,
+        id: &str,
+        method: &str,
+        kind: &str,
+        fields: &Value,
+    ) -> Result<bool> {
+        if id.trim().is_empty() {
+            return Ok(false);
+        }
         let mut body = fields.clone();
         body[kind] = json!(id);
         match self.tg(method, body).await {
             Ok(_) => Ok(true),
             Err(e) if matches!(e.downcast_ref(), Some(Rejected(400, _))) => {
-                let _ = sqlx::query(
+                let _ = tokio::time::timeout(FILE_CACHE_TIMEOUT, sqlx::query(
                     "DELETE FROM mediahub_telegram_file_cache WHERE source_key=$1 AND file_id=$2",
                 )
                 .bind(key)
                 .bind(id)
-                .execute(&self.db)
+                .execute(&self.db))
                 .await;
                 Ok(false)
             }
@@ -346,36 +458,68 @@ impl App {
             self.cfg.file_ttl
         };
         let key = self.cache_key(s, &it);
-        // Let the first upload populate the Telegram file_id for concurrent requests.
-        let _upload_guard = if ttl > 0 {
-            Some(self.resolving.lock_for(&key).lock_owned().await)
-        } else {
+        // Only a cache miss should serialize uploads. Once we have a file_id,
+        // separate chats can send it concurrently without queuing on the API.
+        let _upload_guard = if ttl == 0 {
             None
+        } else {
+            let lock = self.resolving.lock_for(&key);
+            let mut guard = lock.clone().lock_owned().await;
+            if !it.valid() {
+                return Err(Problem::Expired.into());
+            }
+            if let Some(id) = self.get_file(&key, ttl).await {
+                drop(guard);
+                let api = Instant::now();
+                if self.send_file_id(&key, &id, method, kind, &fields).await? {
+                    delivery.accepted(index, "file_id", None, api, None, false);
+                    return Ok(());
+                }
+                // Another requester may have replaced the rejected ID.
+                guard = lock.lock_owned().await;
+                if !it.valid() {
+                    return Err(Problem::Expired.into());
+                }
+                if let Some(new) = self.get_file(&key, ttl).await.filter(|v| *v != id) {
+                    let api = Instant::now();
+                    if self.send_file_id(&key, &new, method, kind, &fields).await? {
+                        delivery.accepted(index, "file_id", None, api, None, false);
+                        return Ok(());
+                    }
+                }
+            }
+            Some(guard)
         };
         if !it.valid() {
             return Err(Problem::Expired.into());
         }
-        if self.cached(&key, ttl, method, kind, &fields).await? {
-            delivery.accepted(index, "file_id", None, None, None, false);
-            return Ok(());
-        }
-        let direct = primed.is_none() && can_send_url(&it, s, r.session, self.cfg.size);
+        let direct = can_send_url(&it, s, r.session, self.cfg.size)
+            && self.rejected_urls.get(&hash(&it.url)).is_none();
         if direct {
             let api = Instant::now();
             if let Some(sent) = self.send_video_url(&it.url, &fields).await? {
-                delivery.accepted(index, "url", None, Some(api), it.mp4_bytes, false);
+                delivery.accepted(index, "url", None, api, it.mp4_bytes, false);
                 if let Some(id) = id_of(&sent, kind) {
+                    self.remember_header(s, &it, ttl);
                     self.put_file(&key, &id, kind, ttl).await;
                 }
                 return Ok(());
             }
+            // Only the exact signed URL was rejected. A refreshed URL gets
+            // a fresh attempt. Neither timeouts nor 5xx reach this branch.
+            self.rejected_urls.put(hash(&it.url), true, 30);
+            tracing::info!(
+                rejected_url_ms = api.elapsed().as_millis() as u64,
+                "Telegram rejected video URL"
+            );
         }
         for attempt in 0..=self.cfg.retries {
-            let first = Arc::new(OnceLock::new());
+            let timing = Arc::new(BodyTiming::default());
             let reused = primed.is_some();
             let (len, body) = if let Some(prepared) = primed.take() {
-                let _ = first.set(prepared.first_byte);
-                prepared.body()
+                let _ = timing.first.set(prepared.first_byte);
+                let (len, chunks) = prepared.chunks();
+                (Some(len), timing.wrap(chunks, Some(len)))
             } else {
                 let response = match self.media_response(&it, None).await {
                     Ok(r) => r,
@@ -402,13 +546,7 @@ impl App {
                     Err(e) => return Err(e.into()),
                 };
                 let len = response.content_length();
-                let stamp = first.clone();
-                let body =
-                    Body::wrap_stream(stream(response, self.cfg.size).inspect_ok(move |chunk| {
-                        if !chunk.is_empty() {
-                            stamp.get_or_init(Instant::now);
-                        }
-                    }));
+                let body = timing.wrap(stream(response, self.cfg.size), len);
                 (len, body)
             };
             let part = match len {
@@ -427,12 +565,13 @@ impl App {
                     delivery.accepted(
                         index,
                         if reused { "primed" } else { "multipart" },
-                        first.get().copied(),
-                        Some(api),
+                        Some(&timing),
+                        api,
                         len,
                         direct,
                     );
                     if let Some(id) = id_of(&msg, kind) {
+                        self.remember_header(s, &it, ttl);
                         self.put_file(
                             &key,
                             &id,
@@ -473,8 +612,9 @@ impl App {
         }
     }
     pub async fn deliver(&self, j: &Job) -> bool {
+        let received = self.arrivals.take(&j.id.to_string());
         if j.interrupted {
-            self.edit(
+            self.status_notice(
                 j.chat,
                 j.status,
                 "Yuklash uzildi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.",
@@ -483,7 +623,7 @@ impl App {
             return false;
         }
         let started = Instant::now();
-        let res: Result<()> = async {
+        let work = async {
             let source = Source::parse(&j.source)?;
             let resolve = async {
                 let src = self.canonical_source(&source).await?;
@@ -506,6 +646,9 @@ impl App {
                 Ok::<_, Problem>((src, media, primed, caption))
             };
             let checking = async {
+                if j.status == 0 {
+                    return;
+                }
                 self.edit(j.chat, j.status, &self.text("checking").await)
                     .await;
             };
@@ -516,6 +659,7 @@ impl App {
                 media: &r,
                 caption: &caption,
                 started,
+                received,
                 ready: started.elapsed(),
             };
             if j.audio && (j.chat != j.user || !r.items.iter().any(|it| it.video)) {
@@ -523,6 +667,9 @@ impl App {
             }
             for i in 0..r.items.len() {
                 let progress = async {
+                    if j.status == 0 {
+                        return;
+                    }
                     let text = self
                         .text("uploading")
                         .await
@@ -540,9 +687,22 @@ impl App {
                         .await?;
                 }
             }
-            Ok(())
-        }
-        .await;
+            Ok::<_, anyhow::Error>(())
+        };
+        let (res, status) = if j.status != 0 {
+            (work.await, j.status)
+        } else {
+            tokio::pin!(work);
+            tokio::select! {
+                biased;
+                result = &mut work => (result, 0),
+                _ = sleep(self.cfg.progress_delay) => {
+                    // Once a message is in flight, collect its ID for cleanup.
+                    // The video keeps progressing while the Bot API responds.
+                    tokio::join!(work, self.deferred_notice(j))
+                }
+            }
+        };
         if let Err(err) = res {
             let reason = err.downcast_ref::<Problem>().copied();
             let msg=reason.map(Problem::message).unwrap_or("Telegram fayl yuborilganini tasdiqlamadi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.");
@@ -551,16 +711,30 @@ impl App {
                 worker_ms = started.elapsed().as_millis() as u64,
                 "delivery failed"
             );
-            self.edit(j.chat, j.status, msg).await;
+            self.status_notice(j.chat, status, msg).await;
             if matches!(reason, Some(Problem::Session | Problem::Tool) | None) {
                 self.alert(msg).await
             }
             return false;
         }
-        if !self.delete(j.chat, j.status).await {
-            self.edit(j.chat, j.status, &self.text("done").await).await
+        if status != 0 && !self.delete(j.chat, status).await {
+            self.edit(j.chat, status, &self.text("done").await).await
         }
         true
+    }
+    async fn deferred_notice(&self, j: &Job) -> i64 {
+        let Ok(Ok(id)) = tokio::time::timeout(Duration::from_secs(2), async {
+            self.say(j.chat, &self.text("checking").await).await
+        })
+        .await
+        else {
+            return 0;
+        };
+        // Record the ID for heartbeats and interrupted-job recovery.
+        let _ = tokio::time::timeout(Duration::from_secs(1), sqlx::query(
+            "UPDATE mediahub_jobs SET status_message_id=$2 WHERE job_id=$1 AND status='processing' AND status_message_id=0"
+        ).bind(j.id).bind(id).execute(&self.db)).await;
+        id
     }
 }
 
@@ -595,13 +769,17 @@ mod video_aspect_tests {
                     media: &media,
                     caption: "sentinel_caption",
                     started,
+                    received: Some(started),
                     ready: Duration::ZERO,
                 };
                 delivery.accepted(
                     0,
                     "multipart",
-                    Some(started),
-                    Some(started),
+                    Some(&BodyTiming {
+                        first: OnceLock::from(started),
+                        last: OnceLock::from(started),
+                    }),
+                    started,
                     Some(4096),
                     true,
                 );
@@ -614,8 +792,12 @@ mod video_aspect_tests {
         for field in [
             "first_body_ms=",
             "worker_ms=",
+            "before_worker_ms=",
+            "webhook_to_api_ms=",
             "api_start_ms=",
             "api_ms=",
+            "body_feed_ms=",
+            "after_body_ms=",
             "metadata_hit=false",
             "bytes=4096",
             "url_rejected=true",

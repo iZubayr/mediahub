@@ -23,6 +23,10 @@ use std::{
 use tokio::time::timeout;
 use uuid::Uuid;
 
+#[cfg(test)]
+#[path = "spec/tickets.rs"]
+mod tickets;
+
 #[derive(Clone)]
 pub struct Ticket {
     pub item: Item,
@@ -130,15 +134,15 @@ pub async fn relay(
     if method == Method::HEAD {
         return Ok(builder.body(Body::empty()).unwrap());
     }
-    ticket
-        .left
-        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-        .map_err(|_| StatusCode::GONE)?;
     let slot = app
         .relays
         .clone()
         .try_acquire_owned()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    ticket
+        .left
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        .map_err(|_| StatusCode::GONE)?;
     if preview {
         if let Some(url) = ticket.item.thumb
             && let Ok(r) = app.cdn_response(&url, None).await

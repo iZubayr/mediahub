@@ -33,6 +33,49 @@ pub(crate) fn app() -> App {
         "bot".into(),
     )
 }
+
+#[test]
+fn multiple_links_preserve_order_and_deduplicate_normalized_posts() {
+    let found = links(
+        "First https://www.instagram.com/reels/Ab12/?utm_source=test, then https://instagram.com/reel/Ab12/ and https://instagram.com/p/Xy_9/.",
+    );
+    assert_eq!(found.len(), 2);
+    assert_eq!(
+        found[0].as_ref().unwrap().link(),
+        "https://www.instagram.com/reel/Ab12/"
+    );
+    assert_eq!(
+        found[1].as_ref().unwrap().link(),
+        "https://www.instagram.com/p/Xy_9/"
+    );
+}
+
+#[test]
+fn invalid_links_do_not_hide_valid_links_in_the_same_message() {
+    let found =
+        links("https://instagram.com.evil.test/reel/Ab12/ https://instagram.com/reel/Good1/");
+    assert_eq!(found.len(), 2);
+    assert!(matches!(found[0], Err(Problem::Invalid)));
+    assert_eq!(found[1].as_ref().unwrap().code, "Good1");
+}
+
+#[test]
+fn update_routing_keeps_chat_order_and_separates_inline_users() {
+    use crate::db::route;
+    assert_eq!(
+        route(&json!({"message":{"chat":{"id":-123}}})),
+        Some(("chat:-123".into(), Some(-123)))
+    );
+    assert_eq!(
+        route(&json!({"callback_query":{"from":{"id":42},"message":{"chat":{"id":-123}}}})),
+        Some(("chat:-123".into(), Some(-123)))
+    );
+    assert_eq!(
+        route(&json!({"inline_query":{"from":{"id":42}}})),
+        Some(("user:42".into(), None))
+    );
+    assert_eq!(route(&json!({"message":{"chat":{"id":"42"}}})), None);
+}
 #[test]
 fn provider_rejects_wrong_profile_closed_and_expired() {
     let s = Source::parse("https://instagram.com/stories/Alex/12/").unwrap();

@@ -2,33 +2,83 @@
 use crate::media::{Fetch, Problem};
 use crate::{
     App,
-    media::{Item, Source, cdn},
+    media::{Cdn, Item, Source, cdn_origin},
 };
 use axum::body::Bytes;
 use reqwest::{StatusCode, header};
 use std::time::Duration;
-const HEADER_LIMIT: usize = 262144;
 
-fn boxes<'a>(mut input: &'a [u8], tag: &'static [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
-    std::iter::from_fn(move || {
-        loop {
-            let size = u32::from_be_bytes(input.get(..4)?.try_into().ok()?) as usize;
-            let name = input.get(4..8)?;
-            let (size, offset) = match size {
-                0 => return None,
-                1 => (
-                    usize::try_from(u64::from_be_bytes(input.get(8..16)?.try_into().ok()?)).ok()?,
-                    16,
-                ),
-                n => (n, 8),
-            };
-            let payload = input.get(offset..size)?;
-            input = &input[size..];
-            if name == tag {
-                return Some(payload);
-            }
+#[cfg(test)]
+#[path = "spec/headers.rs"]
+mod headers;
+const PROBE_BYTES: usize = 256 * 1024;
+
+#[derive(Clone)]
+pub(crate) struct VerifiedHeader {
+    dimensions: (u32, u32),
+    bytes: u64,
+}
+
+impl App {
+    // This stores no URL, cookie, file ID or authorization. A new anonymous
+    // lookup must independently return the exact same signed CDN resource.
+    fn header_key(&self, s: &Source, it: &Item) -> Option<String> {
+        (self.cfg.resolve_ttl > 0
+            && self.cfg.file_ttl > 0
+            && matches!(s.kind.as_str(), "p" | "reel" | "tv")
+            && it.valid()
+            && it.audible != Some(false)
+            && Self::same_video(s, it)
+            && cdn_origin(&it.url) == Some(Cdn::Instagram))
+        .then(|| crate::state::hash(format!("{}:{}", self.versioned_key(s, it, "v4"), it.url)))
+    }
+    pub(crate) fn remember_header(&self, s: &Source, it: &Item, ttl: u64) {
+        if ttl > 0
+            && it.audible == Some(true)
+            && let (Some(dimensions), Some(bytes)) = (it.dimensions, it.mp4_bytes)
+            && (1..=self.cfg.size).contains(&bytes)
+            && let Some(key) = self.header_key(s, it)
+        {
+            self.video_headers
+                .put(key, VerifiedHeader { dimensions, bytes }, ttl.min(300));
         }
-    })
+    }
+    pub(crate) fn reuse_header(&self, s: &Source, it: &mut Item) -> bool {
+        let Some(meta) = self
+            .header_key(s, it)
+            .and_then(|k| self.video_headers.get(&k))
+        else {
+            return false;
+        };
+        it.dimensions = Some(meta.dimensions);
+        it.mp4_bytes = Some(meta.bytes);
+        it.audible = Some(true);
+        true
+    }
+}
+
+fn take_box<'a>(input: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    let name = input.get(4..8)?;
+    let (size, offset) = match u32::from_be_bytes(input[..4].try_into().ok()?) {
+        0 => return None, // The probe may end before EOF.
+        1 => (
+            usize::try_from(u64::from_be_bytes(input.get(8..16)?.try_into().ok()?)).ok()?,
+            16,
+        ),
+        n => (n as usize, 8),
+    };
+    let payload = input.get(offset..size)?;
+    *input = &input[size..];
+    Some((name, payload))
+}
+
+fn find_box<'a>(mut input: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    loop {
+        let (name, payload) = take_box(&mut input)?;
+        if name == tag {
+            return Some(payload);
+        }
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 struct Tracks {
@@ -37,15 +87,20 @@ struct Tracks {
     mp4_bytes: Option<u64>,
 }
 fn tracks(input: &[u8]) -> Option<Tracks> {
-    let moov = boxes(input, b"moov").next()?;
+    let mut moov = find_box(input, b"moov")?;
     let (mut video, mut audio, mut dimensions) = (false, false, None);
-    for trak in boxes(moov, b"trak") {
-        let mdia = boxes(trak, b"mdia").next()?;
-        match boxes(mdia, b"hdlr").next()?.get(8..12)? {
+    while !moov.is_empty() {
+        // A malformed sibling could be an audio track. It is not a clean end of list.
+        let (name, trak) = take_box(&mut moov)?;
+        if name != b"trak" {
+            continue;
+        }
+        let mdia = find_box(trak, b"mdia")?;
+        match find_box(mdia, b"hdlr")?.get(8..12)? {
             b"soun" => audio = true,
             b"vide" if !video => {
                 video = true;
-                dimensions = boxes(trak, b"tkhd").next().and_then(|h| {
+                dimensions = find_box(trak, b"tkhd").and_then(|h| {
                     let offset = match h.first()? {
                         0 => 76,
                         1 => 88,
@@ -88,21 +143,29 @@ fn mp4_size(status: StatusCode, headers: &header::HeaderMap) -> Option<u64> {
         .ok()?
         .split(';')
         .next()?;
-    if !mime.trim().eq_ignore_ascii_case("video/mp4") {
+    if !mime.trim().eq_ignore_ascii_case("video/mp4")
+        || headers
+            .get(header::CONTENT_ENCODING)
+            .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
         return None;
     }
+    let length = match headers.get(header::CONTENT_LENGTH) {
+        Some(v) => Some(v.to_str().ok()?.parse::<u64>().ok()?),
+        None => None,
+    };
     if status == StatusCode::OK {
-        return headers
-            .get(header::CONTENT_LENGTH)?
-            .to_str()
-            .ok()?
-            .parse()
-            .ok();
+        return length.filter(|n| *n > 0);
+    }
+    if status != StatusCode::PARTIAL_CONTENT {
+        return None;
     }
     let range = headers.get(header::CONTENT_RANGE)?.to_str().ok()?;
     let (last, total) = range.strip_prefix("bytes 0-")?.split_once('/')?;
     let total = total.parse().ok()?;
-    (last.parse::<u64>().ok()? < total).then_some(total)
+    let last = last.parse::<u64>().ok()?;
+    (last < total && last < PROBE_BYTES as u64 && length.is_none_or(|len| len == last + 1))
+        .then_some(total)
 }
 
 impl Tracks {
@@ -115,7 +178,7 @@ impl Tracks {
 async fn probe_prefix(mut r: reqwest::Response) -> Option<Tracks> {
     let mut bytes = Vec::new();
     while let Some(chunk) = r.chunk().await.ok()? {
-        bytes.extend_from_slice(&chunk[..chunk.len().min(HEADER_LIMIT - bytes.len())]);
+        bytes.extend_from_slice(&chunk[..chunk.len().min(PROBE_BYTES - bytes.len())]);
         if let Some(mut v) = tracks(&bytes) {
             v.mp4_bytes = mp4_size(r.status(), r.headers());
             return Some(v);
@@ -123,7 +186,7 @@ async fn probe_prefix(mut r: reqwest::Response) -> Option<Tracks> {
         // A top-level mdat filling the rest of the probe leaves no
         // space for moov. Drop the range now so the normal streaming
         // fallback can start. Unknown tracks are not proof of silence.
-        if bytes.len() >= HEADER_LIMIT || mdat_end(&bytes).is_some_and(|end| end >= HEADER_LIMIT) {
+        if bytes.len() >= PROBE_BYTES || mdat_end(&bytes).is_some_and(|end| end >= PROBE_BYTES) {
             break;
         }
     }
@@ -133,7 +196,8 @@ async fn probe_prefix(mut r: reqwest::Response) -> Option<Tracks> {
 impl App {
     async fn inspect_tracks(&self, url: &str) -> Option<Tracks> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            let r = self.cdn_response(url, Some("bytes=0-262143")).await.ok()?;
+            let range = format!("bytes=0-{}", PROBE_BYTES - 1);
+            let r = self.cdn_response(url, Some(&range)).await.ok()?;
             probe_prefix(r).await
         })
         .await
@@ -154,7 +218,7 @@ impl App {
             return None;
         }
         let url = r.headers().get(header::LOCATION)?.to_str().ok()?;
-        if !cdn(url) || url.starts_with("https://cdn.storysaver.org/") {
+        if cdn_origin(url) != Some(Cdn::Instagram) {
             return None;
         }
         let meta = self.inspect_tracks(url).await?;
@@ -223,7 +287,27 @@ pub(crate) struct Primed {
     total: u64,
 }
 impl Primed {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            first_byte: std::time::Instant::now(),
+            prefix: b"fixture-".to_vec(),
+            overflow: Bytes::from_static(b"mp4-"),
+            response: reqwest::Response::from(axum::http::Response::new(b"bytes".to_vec())),
+            total: 17,
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn body(self) -> (Option<u64>, reqwest::Body) {
+        let (len, chunks) = self.chunks();
+        (Some(len), reqwest::Body::wrap_stream(chunks))
+    }
+    pub(crate) fn chunks(
+        self,
+    ) -> (
+        u64,
+        impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send,
+    ) {
         use futures_util::StreamExt;
         let remaining = self.total - self.prefix.len() as u64 - self.overflow.len() as u64;
         let first = futures_util::stream::iter(
@@ -249,10 +333,7 @@ impl Primed {
                 }
             },
         );
-        (
-            Some(self.total),
-            reqwest::Body::wrap_stream(first.chain(rest)),
-        )
+        (self.total, first.chain(rest))
     }
 }
 // Only seek to the end of a declared top-level mdat. Never scan arbitrary
@@ -283,7 +364,7 @@ fn tail_start(prefix: &[u8], total: u64) -> Option<u64> {
     let next = mdat_end(prefix)?;
     let start = next as u64;
     let available = total.checked_sub(start)?;
-    (next > prefix.len() && (8..=HEADER_LIMIT as u64).contains(&available)).then_some(start)
+    (next > prefix.len() && (8..=PROBE_BYTES as u64).contains(&available)).then_some(start)
 }
 
 impl App {
@@ -331,8 +412,15 @@ impl App {
         item: &mut Item,
         slot: &mut Option<Primed>,
     ) -> Fetch<bool> {
-        let Some(stream) = self.prime(item).await? else {
-            return Ok(false);
+        let stream = match self.prime(item).await {
+            Ok(Some(stream)) => stream,
+            // A server can omit the length or reject a tail range. Before
+            // any Telegram call the ordinary bounded probe is still safe.
+            Ok(None) | Err(Problem::Missing) => return Ok(false),
+            Err(Problem::Unavailable | Problem::Timeout) if self.cfg.retries > 0 => {
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
         };
         if self.needs_audio_search(item) {
             // A complete moov already established silence. Probe only the
@@ -387,14 +475,14 @@ impl App {
                 }
                 // The network chunk may straddle our parsing limit. Keep
                 // the remainder as a zero-copy slice for the same upload.
-                let take = chunk.len().min(HEADER_LIMIT - prefix.len());
+                let take = chunk.len().min(PROBE_BYTES - prefix.len());
                 prefix.extend_from_slice(&chunk[..take]);
                 if prefix.len() >= 8 && &prefix[4..8] != b"ftyp" {
                     return Err(Problem::Missing);
                 }
                 // A small file fits in this stream's existing probe budget.
                 // Keep reading it instead of fetching its tail a second time.
-                let found = if total > HEADER_LIMIT as u64
+                let found = if total > PROBE_BYTES as u64
                     && let Some(start) = tail_start(&prefix, total)
                 {
                     let tail = self
@@ -421,7 +509,7 @@ impl App {
                         total,
                     }));
                 }
-                if prefix.len() == HEADER_LIMIT {
+                if prefix.len() == PROBE_BYTES {
                     return Ok(None);
                 }
                 next = response.chunk().await.map_err(|_| Problem::Unavailable)?;
@@ -522,7 +610,7 @@ mod tests {
         use futures_util::{StreamExt, stream};
         let mut prefix = atom(b"ftyp", b"isom0000");
         prefix.extend(atom(b"free", b""));
-        let size = (HEADER_LIMIT - prefix.len()) as u32;
+        let size = (PROBE_BYTES - prefix.len()) as u32;
         prefix.extend(size.to_be_bytes());
         prefix.extend(b"mda");
         let chunks = stream::iter([Ok::<_, std::io::Error>(prefix), Ok(vec![b't'])]).chain(
@@ -567,10 +655,10 @@ mod tests {
         let audio = atom(b"trak", &atom(b"mdia", &atom(b"hdlr", b"12345678soun")));
         let movie = atom(b"moov", &[video, audio].concat());
         let mut data = atom(b"ftyp", b"isom0000");
-        let payload = vec![0; HEADER_LIMIT - data.len() - 8 - movie.len()];
+        let payload = vec![0; PROBE_BYTES - data.len() - 8 - movie.len()];
         data.extend(atom(b"mdat", &payload));
         data.extend(movie);
-        assert_eq!(data.len(), HEADER_LIMIT);
+        assert_eq!(data.len(), PROBE_BYTES);
 
         let mut item = crate::media::item(
             &serde_json::json!({"video_url":"https://a.cdninstagram.com/v.mp4"}),
@@ -657,7 +745,7 @@ mod tests {
                 ));
             }
             data.extend(atom(b"moov", &movie));
-            data.resize(HEADER_LIMIT + 137, 19);
+            data.resize(PROBE_BYTES + 137, 19);
             let mut item = crate::media::item(
                 &serde_json::json!({
                     "video_url":"https://a.cdninstagram.com/v.mp4"
@@ -677,7 +765,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(stream.prefix.len(), HEADER_LIMIT);
+            assert_eq!(stream.prefix.len(), PROBE_BYTES);
             assert_eq!(stream.overflow.len(), 137);
             assert_eq!(item.dimensions, Some((720, 1280)));
             assert_eq!(item.mp4_bytes, Some(total));
@@ -701,7 +789,7 @@ mod tests {
     async fn oversized_inconclusive_header_does_not_change_metadata() {
         let app = crate::regressions::app();
         let mut data = atom(b"ftyp", b"isom0000");
-        data.extend(atom(b"moov", &vec![0; HEADER_LIMIT]));
+        data.extend(atom(b"moov", &vec![0; PROBE_BYTES]));
         let mut item = crate::media::item(
             &serde_json::json!({
                 "video_url":"https://a.cdninstagram.com/v.mp4", "has_audio":true

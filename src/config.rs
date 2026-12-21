@@ -7,8 +7,13 @@ use std::{
 };
 use url::Url;
 
+#[cfg(test)]
+#[path = "spec/settings.rs"]
+mod settings;
+
 pub struct Config {
     pub token: String,
+    pub telegram_base: String,
     pub bot: i64,
     pub secret: String,
     pub database: String,
@@ -38,6 +43,7 @@ pub struct Config {
     pub stream_first: bool,
     pub resolve_ttl: u64,
     pub file_ttl: u64,
+    pub progress_delay: Duration,
     pub poll: Duration,
     pub stuck: i64,
     pub music: bool,
@@ -50,16 +56,45 @@ pub struct Config {
     pub duration: u64,
     pub song_size: u64,
     pub temp: PathBuf,
+    pub ram_temp: bool,
     pub ffmpeg: String,
     pub probe: String,
     pub ytdlp: String,
     pub public_python: String,
+    pub public_workers: usize,
+    pub warm_session: bool,
     pub size: u64,
     pub download: u64,
     pub upload: u64,
     pub process: u64,
     pub retries: u32,
 }
+pub const CLOUD_BOT_API: &str = "https://api.telegram.org";
+
+fn bot_api_base(raw: &str) -> Result<String> {
+    const ERROR: &str =
+        "TELEGRAM_BOT_API_BASE must be Telegram or a loopback HTTP origin with a port";
+    let raw = raw.strip_suffix('/').unwrap_or(raw);
+    if raw == CLOUD_BOT_API {
+        return Ok(raw.to_string());
+    }
+    // A bot token is part of every request URL. Only a local, literal
+    // destination is allowed for self-hosting, without DNS or redirects.
+    let (host, port) = raw.rsplit_once(':').context(ERROR)?;
+    let host = match host {
+        "http://127.0.0.1" | "http://localhost" => "http://127.0.0.1",
+        "http://[::1]" => "http://[::1]",
+        _ => anyhow::bail!(ERROR),
+    };
+    ensure!(
+        !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()),
+        ERROR
+    );
+    let port = port.parse::<u16>().context(ERROR)?;
+    ensure!(port != 0, ERROR);
+    Ok(format!("{host}:{port}"))
+}
+
 fn get(key: &str, default: &str) -> String {
     #[cfg(test)]
     return match key {
@@ -76,23 +111,6 @@ fn get(key: &str, default: &str) -> String {
         .unwrap_or_else(|_| default.to_owned())
         .trim()
         .to_string()
-}
-fn number(key: &str, d: u64, min: u64, max: u64) -> Result<u64> {
-    let n = get(key, &d.to_string())
-        .parse()
-        .with_context(|| key.to_owned())?;
-    ensure!((min..=max).contains(&n), "{key} must be in {min}..={max}");
-    Ok(n)
-}
-fn flag(k: &str, d: bool) -> Result<bool> {
-    match get(k, if d { "true" } else { "false" })
-        .to_lowercase()
-        .as_str()
-    {
-        "true" | "yes" | "1" | "on" => Ok(true),
-        "false" | "no" | "0" | "off" => Ok(false),
-        _ => anyhow::bail!("invalid {k}"),
-    }
 }
 pub fn identifier(s: &str) -> bool {
     !s.is_empty()
@@ -112,10 +130,31 @@ impl Config {
         if std::path::Path::new(".env").exists() {
             dotenvy::from_path(".env").map_err(|_| anyhow::anyhow!("invalid .env"))?;
         }
-        let public_python = get("INSTAGRAM_PUBLIC_PYTHON", "");
+        Self::parse(media_only, get)
+    }
+    fn parse(media_only: bool, get: impl Fn(&str, &str) -> String) -> Result<Self> {
+        let number = |key: &str, d: u64, min: u64, max: u64| -> Result<u64> {
+            let n = get(key, &d.to_string())
+                .parse()
+                .with_context(|| key.to_owned())?;
+            ensure!((min..=max).contains(&n), "{key} must be in {min}..={max}");
+            Ok(n)
+        };
+        let flag = |k: &str, d: bool| -> Result<bool> {
+            match get(k, if d { "true" } else { "false" })
+                .to_lowercase()
+                .as_str()
+            {
+                "true" | "yes" | "1" | "on" => Ok(true),
+                "false" | "no" | "0" | "off" => Ok(false),
+                _ => anyhow::bail!("invalid {k}"),
+            }
+        };
+        let public_python = get("INSTAGRAM_PUBLIC_PYTHON", "auto");
         ensure!(
-            public_python.is_empty() || std::path::Path::new(&public_python).is_absolute(),
-            "INSTAGRAM_PUBLIC_PYTHON must be absolute"
+            matches!(public_python.as_str(), "" | "auto" | "off")
+                || std::path::Path::new(&public_python).is_absolute(),
+            "INSTAGRAM_PUBLIC_PYTHON must be auto, off or an absolute path"
         );
         let token = get("TELEGRAM_BOT_TOKEN", "");
         let database = get("DATABASE_URL", "");
@@ -140,6 +179,8 @@ impl Config {
                 u.scheme() == "https"
                     && u.username().is_empty()
                     && u.password().is_none()
+                    && u.path() == "/"
+                    && matches!(u.port(), None | Some(80 | 88 | 443 | 8443))
                     && u.query().is_none()
                     && u.fragment().is_none(),
                 "PUBLIC_BASE_URL"
@@ -219,6 +260,7 @@ impl Config {
         };
         Ok(Self {
             token,
+            telegram_base: bot_api_base(&get("TELEGRAM_BOT_API_BASE", CLOUD_BOT_API))?,
             bot,
             database,
             secret,
@@ -233,6 +275,7 @@ impl Config {
             pool_max,
             provider,
             temp,
+            ram_temp: flag("USE_RAM_TEMP", true)?,
             ffmpeg,
             host: get("WEBHOOK_HOST", "0.0.0.0"),
             port: number("WEBHOOK_PORT", 8080, 1, 65535)? as u16,
@@ -247,9 +290,15 @@ impl Config {
             restricted: !media_only && flag("INSTAGRAM_RESTRICTED_COOKIES_ENABLED", false)?,
             recovery: get("INSTAGRAM_AUDIO_RECOVERY_PROVIDER", "disabled") == "instagramfix",
             story_ttl: number("STORY_CACHE_TTL_SECONDS", 30, 0, 300)?,
-            stream_first: !media_only && flag("INSTAGRAM_STREAM_FIRST", false)?,
+            stream_first: !media_only && flag("INSTAGRAM_STREAM_FIRST", true)?,
             resolve_ttl: number("INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS", 30, 0, 300)?,
             file_ttl: number("TELEGRAM_FILE_CACHE_TTL_SECONDS", 86400, 0, 604800)?,
+            progress_delay: Duration::from_millis(number(
+                "TELEGRAM_PROGRESS_DELAY_MS",
+                900,
+                0,
+                5000,
+            )?),
             poll: Duration::from_secs_f64(poll),
             stuck: number("STUCK_JOB_TIMEOUT_SECONDS", 120, 60, 86400)? as i64,
             music: flag("MUSIC_ENABLED", true)?,
@@ -266,6 +315,8 @@ impl Config {
                 v => v,
             },
             public_python,
+            public_workers: number("INSTAGRAM_PUBLIC_WORKERS", 1, 1, 3)? as usize,
+            warm_session: flag("INSTAGRAM_PREWARM_SESSION", true)?,
             ytdlp: get(
                 "YT_DLP_BINARY",
                 if cfg!(windows) && std::path::Path::new("bin/windows/yt-dlp.exe").is_file() {
@@ -275,7 +326,18 @@ impl Config {
                 } else if !cfg!(windows) && std::path::Path::new("bin/yt-dlp").is_file() {
                     "./bin/yt-dlp"
                 } else {
-                    "yt-dlp"
+                    let candidates = if cfg!(windows) {
+                        [
+                            ".runtime/instagram-worker/Scripts/yt-dlp.exe",
+                            ".venv/Scripts/yt-dlp.exe",
+                        ]
+                    } else {
+                        [".runtime/instagram-worker/bin/yt-dlp", ".venv/bin/yt-dlp"]
+                    };
+                    candidates
+                        .into_iter()
+                        .find(|path| std::path::Path::new(path).is_file())
+                        .unwrap_or("yt-dlp")
                 },
             ),
             size: number("MAX_MEDIA_SIZE_MB", 50, 1, 50)? << 20,

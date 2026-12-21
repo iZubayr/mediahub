@@ -94,6 +94,41 @@ async fn pipeline() -> Result<()> {
     .fetch_one(&db)
     .await?;
     assert_eq!(done, 2);
+    // Telegram may retry the same update concurrently. All retries should be
+    // acknowledged, while only one queued update is stored.
+    let retries = futures_util::future::join_all((0..20).map(|_| {
+        app.persist(
+            9001,
+            "chat:42".into(),
+            Some(42),
+            json!({"update_id":9001,"message":{"chat":{"id":42}}}),
+        )
+    }))
+    .await;
+    assert!(retries.into_iter().all(|result| matches!(result, Ok(true))));
+    let copies: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM mediahub_webhook_updates WHERE update_id=9001")
+            .fetch_one(&db)
+            .await?;
+    assert_eq!(copies, 1);
+    sqlx::query("DELETE FROM mediahub_webhook_updates WHERE update_id=9001")
+        .execute(&db)
+        .await?;
+    // Distinct concurrent updates must not exceed the configured queue limit.
+    let competing = futures_util::future::join_all((9100..9120).map(|id| {
+        app.persist(
+            id,
+            "chat:42".into(),
+            Some(42),
+            json!({"update_id":id,"message":{"chat":{"id":42}}}),
+        )
+    }))
+    .await;
+    let accepted = competing.into_iter().collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(accepted.iter().filter(|&&value| value).count(), 2);
+    sqlx::query("DELETE FROM mediahub_webhook_updates WHERE update_id BETWEEN 9100 AND 9119")
+        .execute(&db)
+        .await?;
     let src = Source::parse(link)?;
     let it = item(
         &json!({"id":"Ab12","ext":"mp4","url":"https://fixture.cdninstagram.com/a"}),

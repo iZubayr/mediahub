@@ -37,6 +37,8 @@ async fn health(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
     Ok(Json(
         json!({"status":"ok","database":"ok","database_ms":start.elapsed().as_millis(),"mode":"webhook","runtime":"rust",
             "delivery":"stream","workers":"embedded","revision":crate::REVISION,
+            "resident_extractors":app.public_worker.capacity(),
+            "telegram_api":if app.cfg.telegram_base == crate::config::CLOUD_BOT_API {"cloud"} else {"local"},
             "media_worker_slots":{"active":app.job_count.load(Ordering::Relaxed),"capacity":app.cfg.workers},
             "update_worker_slots":{"active":app.update_count.load(Ordering::Relaxed),"capacity":app.cfg.updates},
             "database_pool":{"size":app.db.size(),"idle":app.db.num_idle(),"max_size":app.cfg.pool_max},

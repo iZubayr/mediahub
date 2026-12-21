@@ -961,6 +961,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rustfft",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
