@@ -3,7 +3,6 @@ import fcntl
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,7 +20,8 @@ assert previous != release
 old = root / ".runtime" / ("rust-" + previous)
 new = root / ".runtime" / ("rust-" + release)
 assert old.resolve() == old and new.resolve() == new
-start = old / "start"
+start = root / ".runtime" / "rust-9e19c625b32a93d065189868edbb6ceff7fedcd5" / "start"
+assert start.resolve() == start
 candidate = new / "start"
 backup = new / "previous-start"
 for path in (start, candidate, new / "mediahub", old / "mediahub"):
@@ -36,7 +36,7 @@ def revision(launcher):
 
 
 def replace(data):
-    with tempfile.NamedTemporaryFile(dir=old, prefix=".new-launcher-", delete=False) as f:
+    with tempfile.NamedTemporaryFile(dir=start.parent, prefix=".new-launcher-", delete=False) as f:
         tmp = Path(f.name)
         f.write(data)
         f.flush()
@@ -96,7 +96,7 @@ if operation == "verify":
 
 assert revision(start) == previous
 original = start.read_bytes()
-assert b'exec "$here/mediahub"' in original and b'dirname' in original
+assert original == ('#!/usr/bin/env bash\nset -eu\nexec "' + str(old / "start") + '" "$@"\n').encode()
 subprocess.run([candidate, "check"], check=True, capture_output=True, timeout=75)
 if not backup.exists():
     with backup.open("xb") as f:

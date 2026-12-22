@@ -19,63 +19,23 @@ for line in (root / "tests/test_public_audio_recovery.py").read_text().splitline
 assert source and re.fullmatch(r"https://www\.instagram\.com/reel/[A-Za-z0-9_-]{5,24}/", source)
 assert subprocess.check_output([launcher,"revision"],text=True,stderr=subprocess.DEVNULL).strip()==sha
 print("BENCH checking existing public audio fixture",flush=True)
-
-import time, requests, urllib.parse, struct
-from yt_dlp import YoutubeDL
-from yt_dlp.extractor.instagram import InstagramIE
-
-
-def boxes(data):
-    while len(data) >= 8:
-        n,tag = struct.unpack(">I4s",data[:8])
-        if n < 8 or n > len(data):
-            return
-        yield tag,data[8:n]
-        data = data[n:]
-
-
-def audio(data):
-    movie = next((x for tag,x in boxes(data) if tag == b"moov"),None)
-    if not movie:
-        return None
-    tracks = {part[8:12] for tag,track in boxes(movie) if tag == b"trak"
-              for name,media in boxes(track) if name == b"mdia"
-              for kind,part in boxes(media) if kind == b"hdlr"}
-    return b"soun" in tracks if b"vide" in tracks else None
-
-
-def test_source(ipv4):
-    opts = dict(quiet=True, no_warnings=True, skip_download=True, cachedir=False,
-                check_formats=False, socket_timeout=10, extractor_retries=0, retries=0)
-    if ipv4:
-        opts["source_address"]="0.0.0.0"
-    t=time.monotonic()
-    with YoutubeDL(opts,auto_init=False) as y:
-        y.add_info_extractor(InstagramIE())
-        v=y.extract_info(source,download=False)
-    assert v.get("availability") in [None,"public"] and v.get("age_limit",0) < 18
-    eligible=[f for f in v["formats"] if f.get("ext")=="mp4" and f.get("vcodec")!="none" and
-              f.get("protocol")=="https" and not f.get("format_id","").startswith("dash")
-              and not f.get("fragments")]
-    print("BENCH ipv4",ipv4,"metadata_ms",round(1000*(time.monotonic()-t)),"formats",len(eligible),
-          "has_audio",v.get("has_audio") is True,"silent flag",v.get("has_audio") is False,
-          "has audio stream",any(f.get("vcodec")=="none" and f.get("acodec")!="none" for f in v["formats"]))
-    seen=set()
-    for f in eligible[:3]:
-        url=f["url"]
-        u=urllib.parse.urlsplit(url)
-        assert u.scheme=="https" and u.hostname.endswith((".cdninstagram.com",".fbcdn.net")) and not u.username and not u.password
-        if url in seen:
-            continue
-        seen.add(url)
-        t=time.monotonic()
-        with requests.get(url,headers={"Accept-Encoding":"identity","Range":"bytes=0-65535","Referer":"https://www.instagram.com/"},timeout=6,stream=True,allow_redirects=False) as r:
-            data=r.raw.read(65536)
-            print("BENCH header",r.status_code,"audio",audio(data),"advised silent",f.get("acodec")=="none",
-                  "ms",round(1000*(time.monotonic()-t)),flush=True)
-
-for ipv4 in (False,True):
-    try:
-        test_source(ipv4)
-    except Exception as exc:
-        print("BENCH source check unavailable",type(exc).__name__)
+p=subprocess.run([launcher,"probe-cold",source,source],capture_output=True,text=True,timeout=125)
+for raw in p.stdout.splitlines():
+    line=re.sub(r"\x1b\[[0-9;]*m","",raw)
+    if line.startswith("{"):
+        d=json.loads(line)
+        if "resolve_ms" in d and len(d["items"])==1:
+            item=d["items"][0]
+            print("BENCH video",int(d["sample"]),int(d["resolve_ms"]),item.get("audio") is True,item.get("dimensions")==[720,1280],int(item.get("mp4_bytes") or 0))
+        continue
+    if "slow audio recovery redirect, starting one extra read" in line:
+        print("BENCH second read started")
+    if "second audio recovery redirect completed first" in line:
+        print("BENCH second read won")
+    timing={k:int(v) for k,v in re.findall(r"\b([a-z_]+_ms)=(\d{1,7})\b",line) if k in
+        {"startup_ms","init_ms","lookup_ms","inspect_ms","prime_ms","probe_ms","primary_ms","alternatives_ms","recovery_ms","redirect_ms","recovered_header_ms","header_ms","url_ms","extract_ms"}}
+    summary={k:v for k,v in re.findall(r"\b([a-z_]+)=(true|false)\b",line) if k in
+        {"reused","success","audio","muted","hedged","recovered","found","process_ready","primary_silent","cached"}}
+    if timing:
+        print("BENCH timings",json.dumps({**timing,**summary},separators=(",",":")))
+print("BENCH exit",p.returncode)

@@ -27,7 +27,7 @@ done
 test -x .venv/bin/python
 .venv/bin/python -I - "$old" "$stage" "$previous" <<'PY'
 from pathlib import Path
-import sys, re, curl_cffi, yt_dlp.version
+import sys, curl_cffi, yt_dlp.version
 assert yt_dlp.version.__version__=="2026.08.19"
 old,stage=map(Path,sys.argv[1:3])
 source=(old/"start").read_text()
@@ -38,7 +38,8 @@ export INSTAGRAM_PUBLIC_WORKERS=1 INSTAGRAM_PREWARM_SESSION=true
 export INSTAGRAM_STREAM_FIRST=true USE_RAM_TEMP=true
 export TELEGRAM_PROGRESS_DELAY_MS=900 TELEGRAM_BOT_API_BASE=https://api.telegram.org
 """
-(stage/"start").write_text(source.replace('exec "$here/mediahub"',flags+'exec "$here/mediahub"'))
+assert source.count(flags)==1
+(stage/"start").write_text(source)
 PY
 chmod 700 "$stage/start"
 bash -n "$stage/start"

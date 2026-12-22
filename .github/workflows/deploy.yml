@@ -20,11 +20,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 9
     env:
-      CI_RUN: '50799638616'
-      REVISION: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
-      PREVIOUS: '9e19c625b32a93d065189868edbb6ceff7fedcd5'
+      CI_RUN: '50989495440'
+      REVISION: '5e6bd0d566ada25e8a338c93c979e042cf11ea5d'
+      PREVIOUS: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Require the verified release commit
@@ -37,7 +37,7 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
           bash -n scripts/stage-mediahub.sh
       - name: Retrieve only the binary and checksum from Rust CI
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           github-token: ${{ github.token }}
           run-id: ${{ env.CI_RUN }}
@@ -79,10 +79,10 @@ jobs:
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
-      PREVIOUS: '9e19c625b32a93d065189868edbb6ceff7fedcd5'
+      REVISION: '5e6bd0d566ada25e8a338c93c979e042cf11ea5d'
+      PREVIOUS: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Check the selected operation and revision
