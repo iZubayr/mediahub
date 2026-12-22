@@ -1,4 +1,8 @@
-use crate::{App, media::*};
+use crate::{
+    App,
+    media::*,
+    telegram::{Transfer, VideoCache},
+};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response, header};
 use serde_json::{Value, json};
@@ -479,8 +483,10 @@ impl App {
 
     pub(crate) fn invalidate_media(&self, s: &Source) {
         self.metadata.remove(&s.link());
+        self.authorized_videos.remove(&s.link());
         if let Some(alias) = Self::video_alias(s) {
             self.metadata.remove(&alias);
+            self.authorized_videos.remove(&alias);
         }
     }
 
@@ -492,7 +498,7 @@ impl App {
         &self,
         s: &Source,
         private_admin: bool,
-        relay: Option<&mut Option<crate::mp4::Primed>>,
+        mut relay: Option<&mut Option<Transfer>>,
     ) -> Fetch<Resolved> {
         // Only anonymous successes enter this cache, shared by inline and ordinary requests.
         let ttl = if s.story() {
@@ -511,6 +517,22 @@ impl App {
             return Ok(Resolved {
                 metadata_hit: true,
                 items,
+                session: false,
+            });
+        }
+        // A prior verified file does not prove a post is still public.
+        // Only use this short-lived, anonymous lookup in the chat route,
+        // and recheck the current Telegram file and its own TTL in SQL.
+        if let Some(slot) = relay.as_deref_mut()
+            && ttl > 0
+            && !s.story()
+            && let Some(it) = self.authorized_videos.get(lock_key)
+            && let VideoCache::Verified { key: file_key, id } = self.video_cache(s, &it).await
+        {
+            *slot = Some(Transfer::File { key: file_key, id });
+            return Ok(Resolved {
+                metadata_hit: true,
+                items: vec![it],
                 session: false,
             });
         }
@@ -541,20 +563,46 @@ impl App {
                     if prepared {
                         tracing::info!("reused verified MP4 header");
                     } else if let (Some(slot), [item]) = (relay, items.as_mut_slice())
-                        && self.cfg.stream_first
                         && item.video
                         && item.valid()
-                        && !self.needs_audio_search(item)
                         && cdn_origin(&item.url) == Some(Cdn::Instagram)
-                        && !self.has_video_cache(s, item).await
                     {
-                        let start = Instant::now();
-                        prepared = self.prepare_stream(s, item, slot).await?;
-                        tracing::info!(
-                            prime_ms = start.elapsed().as_millis() as u64,
-                            primed = slot.is_some(),
-                            "public MP4 stream"
-                        );
+                        match self.video_cache(s, item).await {
+                            VideoCache::Verified { key: file_key, id } => {
+                                // The current rendition can be silent, with a
+                                // different URL. Only Telegram may reuse the
+                                // verified audio. Do not cache the raw item in
+                                // the inspected source cache used by /audio.
+                                if ttl > 0 {
+                                    self.authorized_videos.put(
+                                        lock_key.to_owned(),
+                                        item.clone(),
+                                        ttl,
+                                    );
+                                }
+                                *slot = Some(Transfer::File { key: file_key, id });
+                                tracing::info!("public access confirmed for saved video");
+                                return Ok(Resolved {
+                                    metadata_hit: false,
+                                    items,
+                                    session: false,
+                                });
+                            }
+                            VideoCache::Miss
+                                if self.cfg.stream_first && !self.needs_audio_search(item) =>
+                            {
+                                let start = Instant::now();
+                                let mut stream = None;
+                                prepared = self.prepare_stream(s, item, &mut stream).await?;
+                                *slot = stream.map(|p| Transfer::Stream(Box::new(p)));
+                                tracing::info!(
+                                    prime_ms = start.elapsed().as_millis() as u64,
+                                    primed = slot.is_some(),
+                                    "public MP4 stream"
+                                );
+                            }
+                            _ => {}
+                        }
                     }
                     if !prepared {
                         let started = Instant::now();

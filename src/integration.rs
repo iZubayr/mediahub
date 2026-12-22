@@ -135,16 +135,28 @@ async fn pipeline() -> Result<()> {
         "reel",
     )?;
     app.metadata.put(src.link(), vec![it.clone()], 60);
-    assert!(!app.has_video_cache(&src, &it).await);
+    assert!(matches!(
+        app.video_cache(&src, &it).await,
+        crate::telegram::VideoCache::Miss
+    ));
     let inspected_key = app.versioned_key(&src, &it, "v4");
     app.put_file(&inspected_key, "other", "video", 60).await;
-    assert!(app.has_video_cache(&src, &it).await);
+    assert!(matches!(
+        app.video_cache(&src, &it).await,
+        crate::telegram::VideoCache::Legacy
+    ));
     sqlx::query("UPDATE mediahub_telegram_file_cache SET expires_at=now()-interval '1 second' WHERE source_key=$1")
         .bind(inspected_key).execute(&db).await?;
-    assert!(!app.has_video_cache(&src, &it).await);
+    assert!(matches!(
+        app.video_cache(&src, &it).await,
+        crate::telegram::VideoCache::Miss
+    ));
     app.put_file(&app.cache_key(&src, &it), "fixture", "video", 60)
         .await;
-    assert!(app.has_video_cache(&src, &it).await);
+    assert!(matches!(
+        app.video_cache(&src, &it).await,
+        crate::telegram::VideoCache::Legacy
+    ));
     assert!(app.process_job().await?);
     assert!(!app.process_job().await?);
     {

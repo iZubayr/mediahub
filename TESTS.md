@@ -2,7 +2,9 @@
 
 ## Hozirgi Rust to‘plami
 
-2026-12-21 kuni Linux x64 (WSL) muhitida `release` rejimida **1 406 ta test** o‘tdi. 1 376 tasi asosiy dastur, qolgan 30 tasi buyruq qatori uchun. Shulardan **293 tasi** alohida PostgreSQL bazasidan foydalanadi. Windows uchun 1 397 ta holat bor. Qolgan 9 tasi Unix jarayonlari va Linux xotira tizimiga bog‘liq.
+2026-12-22 kuni Linux x64 (WSL) muhitida `release` rejimida **1 433 ta test** o‘tdi. Asosiy dastur uchun 1 403 ta, buyruq qatori uchun 30 ta sinov bor. Shulardan **311 tasi** alohida PostgreSQL bazasidan foydalanadi. Windows uchun 1 423 ta holat bor, ulardan 310 tasi PostgreSQL bilan ishlaydi. Qolgan 10 tasi Unix jarayonlari va Linux xotira tizimiga bog‘liq.
+
+Ovozli video keshi va sekin javoblarga oid 27 ta yangi test qo‘shildi. Ular orasida eskirgan yoki ovozsiz faylni qayta ishlatmaslik, ochiq post yopilganda yuborishni to‘xtatish, Telegram javobi noaniq bo‘lganda ikkinchi nusxani yubormaslik, sifatni saqlab bir vaqtda bir nechta MP4 sarlavhasini tekshirish hamda zaxira so‘rovlar sonini cheklash bor.
 
 Doimiy yordamchi, ishdan chiqqanda tiklanish, parallel so‘rovlar, vaqtinchalik fayllar, URL rad etilganda oqimga qaytish, `file_id` va API vaqtlari uchun tekshiruvlar qo‘shildi. [Tezlik natijalari va sinov shartlari](RUST_SPEED.md) alohida yozilgan. Haqiqiy yt-dlp bilan tarmoqsiz sinov `tests/worker_offline.py` orqali bajariladi. U Cargo hisobiga kirmaydi.
 

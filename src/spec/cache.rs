@@ -203,6 +203,36 @@ async fn validated_headers_require_matching_resource_and_fresh_public_metadata()
     assert!(!a.reuse_header(&src, &mut bare.clone()));
 }
 #[tokio::test]
+async fn only_verified_audio_can_skip_rendition_checks_on_a_fresh_public_lookup() {
+    let a = app();
+    let src = Source::post("reel", "B7").unwrap();
+    let mut it = item(
+        &json!({"id":"B7","video_url":"https://x.fbcdn.net/a.mp4"}),
+        "reel",
+    )
+    .unwrap();
+    it.dimensions = Some((720, 1280));
+    it.mp4_bytes = Some(8_063_294);
+    it.audible = Some(true);
+    let checked = a.cache_key(&src, &it);
+    for audible in [None, Some(false)] {
+        it.audible = audible;
+        assert_ne!(
+            checked,
+            a.cache_key(&src, &it),
+            "an unverified or muted file cannot stand in for a verified one"
+        );
+    }
+    it.audible = Some(true);
+    it.mp4_bytes = None;
+    assert_ne!(checked, a.cache_key(&src, &it));
+    it.mp4_bytes = Some(0);
+    assert_ne!(checked, a.cache_key(&src, &it));
+    it.mp4_bytes = Some(a.cfg.size + 1);
+    assert_ne!(checked, a.cache_key(&src, &it));
+}
+
+#[tokio::test]
 async fn distinct_story_slides_do_not_collide() {
     let a = app();
     let s = Source::parse("https://instagram.com/stories/u/").unwrap();

@@ -74,7 +74,12 @@ async fn delivery_attempts(code: u16, expect: &[&str]) {
     };
     for _ in 0..2 {
         let result = app
-            .upload(&job, &delivery, 0, Some(crate::mp4::Primed::fixture()))
+            .upload(
+                &job,
+                &delivery,
+                0,
+                Some(Transfer::Stream(Box::new(crate::mp4::Primed::fixture()))),
+            )
             .await;
         assert_eq!(result.is_ok(), matches!(code, 200 | 400));
     }

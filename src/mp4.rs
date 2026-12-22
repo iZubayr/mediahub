@@ -6,12 +6,16 @@ use crate::{
 };
 use axum::body::Bytes;
 use reqwest::{StatusCode, header};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 #[path = "spec/headers.rs"]
 mod headers;
+#[cfg(test)]
+#[path = "spec/recovery_latency.rs"]
+mod recovery_latency;
 const PROBE_BYTES: usize = 256 * 1024;
+const RECOVERY_DELAY: Duration = Duration::from_millis(900);
 
 #[derive(Clone)]
 pub(crate) struct VerifiedHeader {
@@ -193,6 +197,35 @@ async fn probe_prefix(mut r: reqwest::Response) -> Option<Tracks> {
     None
 }
 
+// Candidates are distinct, ranked and limited by media::item. Keep priority
+// even if a smaller rendition responds sooner. Album processing already
+// uses up to three concurrent probes, so it only takes one slot per video.
+async fn audible_variant<F, Fut>(
+    urls: &[String],
+    single: bool,
+    mut probe: F,
+) -> Option<(String, Tracks)>
+where
+    F: FnMut(String) -> Fut,
+    Fut: Future<Output = Option<Tracks>>,
+{
+    use futures_util::{StreamExt, stream};
+    let mut attempts = stream::iter(urls.iter().take(3).cloned())
+        .map(|url| {
+            let check = probe(url.clone());
+            async move { (url, check.await) }
+        })
+        .buffered(if single { 3 } else { 1 });
+    while let Some((url, meta)) = attempts.next().await {
+        if let Some(meta) = meta
+            && meta.audio
+        {
+            return Some((url, meta));
+        }
+    }
+    None
+}
+
 impl App {
     async fn inspect_tracks(&self, url: &str) -> Option<Tracks> {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -204,25 +237,74 @@ impl App {
         .ok()
         .flatten()
     }
+    fn reserve_recovery_read(&self) -> bool {
+        // A single, shared limit across all media jobs, even under load.
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = crate::media::now();
+        let next = self.next_recovery_read.load(Relaxed);
+        now >= next
+            && self
+                .next_recovery_read
+                .compare_exchange(next, now.saturating_add(30), Relaxed, Relaxed)
+                .is_ok()
+    }
+    async fn recovery_location(&self, endpoint: &str, delay: Duration) -> Option<String> {
+        // Read only the redirect. No Instagram headers, cookies or bot token.
+        let request = || async {
+            let r = self
+                .http
+                .get(endpoint)
+                .timeout(Duration::from_secs(8))
+                .header(header::RANGE, "bytes=0-0")
+                .header(header::USER_AGENT, "TelegramBot (like TwitterBot)")
+                .send()
+                .await
+                .ok()?;
+            if !matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return None;
+            }
+            let url = r.headers().get(header::LOCATION)?.to_str().ok()?;
+            (cdn_origin(url) == Some(Cdn::Instagram)).then(|| url.to_owned())
+        };
+        // A completed response, including an error or rate limit, wins
+        // immediately. A stalled request can overlap one read-only GET.
+        // Never race two Telegram sends or two full video downloads.
+        tokio::select! {
+            biased;
+            result=request()=>result,
+            Some(url)=async {
+                tokio::time::sleep(delay).await;
+                if !self.reserve_recovery_read() {return None}
+                tracing::info!("slow audio recovery redirect, starting one extra read");
+                request().await
+            }=>{
+                tracing::info!("second audio recovery redirect completed first");
+                Some(url)
+            }
+        }
+    }
     async fn recovery(&self, s: &Source) -> Option<(String, Tracks)> {
-        let r = self
-            .http
-            .get(format!("https://instagramfix.com/videos/{}/1", s.code))
-            .timeout(Duration::from_secs(8))
-            .header(header::RANGE, "bytes=0-0")
-            .header(header::USER_AGENT, "TelegramBot (like TwitterBot)")
-            .send()
-            .await
-            .ok()?;
-        if !r.status().is_redirection() {
-            return None;
-        }
-        let url = r.headers().get(header::LOCATION)?.to_str().ok()?;
-        if cdn_origin(url) != Some(Cdn::Instagram) {
-            return None;
-        }
-        let meta = self.inspect_tracks(url).await?;
-        meta.audio.then(|| (url.to_owned(), meta))
+        let started = Instant::now();
+        let endpoint = format!("https://instagramfix.com/videos/{}/1", s.code);
+        let url = self.recovery_location(&endpoint, RECOVERY_DELAY).await;
+        let redirect_ms = started.elapsed().as_millis() as u64;
+        let checking = Instant::now();
+        let result = if let Some(url) = url
+            && let Some(meta) = self.inspect_tracks(&url).await
+            && meta.audio
+        {
+            Some((url, meta))
+        } else {
+            None
+        };
+        tracing::info!(
+            redirect_ms,
+            recovered_header_ms = checking.elapsed().as_millis() as u64,
+            recovery_ms = started.elapsed().as_millis() as u64,
+            recovered = result.is_some(),
+            "public audio recovery"
+        );
+        result
     }
     pub async fn inspect_post_videos(&self, s: &Source, items: &mut [Item]) {
         self.inspect_videos(s, items, false).await;
@@ -244,7 +326,14 @@ impl App {
         .await;
     }
     async fn inspect_video(&self, s: &Source, it: &mut Item, single: bool) {
-        if let Some(meta) = self.inspect_tracks(&it.url).await {
+        let start = Instant::now();
+        let meta = self.inspect_tracks(&it.url).await;
+        tracing::info!(
+            primary_ms = start.elapsed().as_millis() as u64,
+            primary_silent = meta.as_ref().map(|v| !v.audio),
+            "public MP4 primary"
+        );
+        if let Some(meta) = meta {
             meta.apply(it);
         }
         if it.audible != Some(false) {
@@ -253,21 +342,21 @@ impl App {
         self.inspect_alternatives(s, it, single).await;
     }
     async fn inspect_alternatives(&self, s: &Source, it: &mut Item, single: bool) {
-        // Only skip a duplicate after a conclusive silent track inspection.
-        // A transient failure must not suppress a later successful retry.
-        let mut silent = Vec::new();
-        for url in &it.alternatives {
-            if silent.contains(&url) {
-                continue;
-            }
-            if let Some(meta) = self.inspect_tracks(url).await {
-                if meta.audio {
-                    it.url = url.clone();
-                    meta.apply(it);
-                    return;
-                }
-                silent.push(url);
-            }
+        let start = Instant::now();
+        let alternate = audible_variant(&it.alternatives, single, |url| async move {
+            self.inspect_tracks(&url).await
+        })
+        .await;
+        tracing::info!(
+            alternatives_ms = start.elapsed().as_millis() as u64,
+            alternatives = it.alternatives.len(),
+            found = alternate.is_some(),
+            "public MP4 alternatives"
+        );
+        if let Some((url, meta)) = alternate {
+            it.url = url;
+            meta.apply(it);
+            return;
         }
         if single
             && self.cfg.recovery

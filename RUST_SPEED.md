@@ -91,3 +91,21 @@ Rust sinovlari uchun `TEST_DATABASE_URL` alohida sinov PostgreSQL bazasiga ishor
 Birinchi ikki qatorda 7 ta alohida CLI va oldindan ochilgan jarayondagi 75 ta so‘rov solishtirildi. Keyingi ikki qatorda PostgreSQL va mahalliy HTTP qabul qiluvchisi bilan har rejim 7 martadan navbatma-navbat sinaldi. Holat xabariga 200 ms, URL so‘roviga 110 ms, `file_id`ga 15 ms sun’iy kutish berildi. Ikkala rejimda ham metadata keshda bor edi.
 
 Haqiqiy ochiq 11 792 132 baytli Reel bilan Linux sinovida mahalliy Bot API javobigacha birinchi URL orqali 3 186 ms, keyin `file_id` bilan 63 ms o‘tdi. URL ataylab rad etilganda to‘liq oqim 10 343 ms, keyingi `file_id` 41 ms oldi. Internet va Instagram tezligi o‘zgaradi. Bu sinovlarda haqiqiy Telegramga xabar yuborilmadi.
+
+## Ovozli Reel uchun tezkor qayta yuborish
+
+Instagram bir videoning bir nechta nusxasini berishi mumkin. Serverga kelgan nusxada ovoz bo‘lmasa, ovozli nusxa izlash va uni tekshirish qo‘shimcha vaqt oladi. Yangi tartib quyidagicha ishlaydi.
+
+1. Bot yangi so‘rovda post ochiqligini tekshiradi yoki shu tekshiruvning amal qilayotgan qisqa keshidan foydalanadi. Xususiy postlar va sessiyadagi fayllar bu yo‘lga kirmaydi.
+2. Yakka ochiq videoning identifikatori mos kelsa, bot PostgreSQL’dan ovozli nusxa uchun oldin saqlangan `file_id`ni izlaydi. `v5-audio` kaliti faqat audio trek, o‘lcham, hajm va Telegram tasdig‘i bor nusxaga beriladi. Imzolangan CDN manzili o‘zgarsa ham Telegramdagi fayl qayta ishlatiladi. `file_id` ochiqlik tekshiruvini chetlab o‘tmaydi. `v3` va `v4` yozuvlari ovoz borligini isbotlamaydi.
+3. Telegram saqlangan faylni 400 bilan aniq rad etsa, bot eskirgan identifikatorni olib tashlaydi va yangi nusxaning treklarini qayta tekshiradi. Noaniq javob yoki server xatosida boshqa video jo‘natmaydi.
+4. Tasdiqlangan fayl topilmasa, bot avval Instagram taklif qilgan MP4’larni tekshiradi. Yakka videoda uchta muqobil nusxagacha parallel tekshiriladi. Tanlashda oldingi sifat tartibi saqlanadi. Albomda bir vaqtda uchta tekshiruv chegarasi saqlanadi.
+5. `INSTAGRAM_AUDIO_RECOVERY_PROVIDER=instagramfix` oldindan yoqilgan bo‘lsa, yakka ochiq videoning ovozli nusxasi topilmaganda shu xizmatdan foydalaniladi. Manzil so‘roviga 900 ms davomida javob kelmasa, butun botga 30 soniyada ko‘pi bilan bitta qo‘shimcha so‘rovga ruxsat beriladi. Javob kelishi bilan kutish tugaydi. Telegram yuborishi takrorlanmaydi. Faqat Instagram CDN’iga yo‘naltiruvchi manzil va audio treki tekshirilgan MP4 qabul qilinadi.
+
+`primary_ms` asosiy MP4 sarlavhasini, `alternatives_ms` boshqa nusxalarni tekshirishni o‘lchaydi. `recovery_ms` ovozni tiklashga sarflangan vaqt. Unga xizmatdan manzilni kutish (`redirect_ms`) va olingan manzilni tekshirish (`recovered_header_ms`) kiradi. Ular umumiy tekshiruv vaqtiga allaqachon kiritilgan.
+
+Dastlabki versiyada bitta haqiqiy so‘rov webhookdan Telegram tasdig‘igacha 8 192 ms oldi. Instagram ma’lumoti 986 ms, MP4 va ovozni tekshirish 5 568 ms, Telegram so‘rovi 1 619 ms davom etdi. Takroriy yuborish 245 ms, shundan Telegram javobi 134 ms bo‘ldi. Keyingi alohida sinovda xuddi shu videoning ovozsiz nusxasi 7 691 181 bayt, ovozli nusxasi 8 063 294 bayt chiqdi. Dastlabki logda 5 568 ms ichidagi bosqichlar ajratilmagan.
+
+Mahalliy sinovda birinchi manzil so‘rovi 5 568 ms ga ataylab ushlab turildi. Ikkinchi so‘rov darhol javob berganda manzil 910–915 ms da tayyor bo‘ldi. Ikkala so‘rovga ham tashqi xizmat sekin javob bersa, yutuq kamayadi. Bu natija faqat manzil olishni o‘lchaydi.
+
+Qisqa metadata keshi 3 soniyaga o‘rnatilgan alohida sinovda Rust webhooki, PostgreSQL, haqiqiy ochiq Reel va mahalliy Telegram qabul qiluvchisi ishlatildi. Dastlabki so‘rov 8 063 294 baytli videoning URL manzilini berdi. 4,2 soniya o‘tgach Instagramga so‘rov qaytarildi, ochiq ekani tasdiqlandi va saqlangan `file_id` ishladi. Bu safar MP4 tekshiruvi ham, ovoz qidirish ham takrorlanmadi. Darhol yuborilgan uchinchi so‘rov Instagramga qaytmadi. Uchta so‘rovga uchta `sendVideo` to‘g‘ri keldi. Bu tekshiruv Telegramning haqiqiy tarmoq vaqtini o‘lchamaydi.

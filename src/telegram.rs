@@ -172,6 +172,19 @@ impl BodyTiming {
         }))
     }
 }
+pub(crate) enum VideoCache {
+    Miss,
+    Legacy,
+    Verified { key: String, id: String },
+}
+
+// An open stream or an already verified Telegram file belongs to one
+// delivery. Neither can be reused as an Instagram resource by other routes.
+pub(crate) enum Transfer {
+    Stream(Box<crate::mp4::Primed>),
+    File { key: String, id: String },
+}
+
 struct Delivery<'a> {
     source: &'a Source,
     media: &'a Resolved,
@@ -323,7 +336,28 @@ impl App {
         )
         .context("audio file_id")
     }
+    fn public_video_key(&self, s: &Source, it: &Item) -> Option<String> {
+        // This key is only written for a known, audible MP4 accepted by
+        // Telegram. A file_id by itself never authorizes access to a post.
+        (matches!(s.kind.as_str(), "p" | "reel" | "tv")
+            && s.code.len() <= 11
+            && s.pk().is_some()
+            && it.valid()
+            && it.expires.is_none()
+            && Self::same_video(s, it)
+            && cdn_origin(&it.url) == Some(Cdn::Instagram))
+        .then(|| self.versioned_key(s, it, "v5-audio"))
+    }
     pub fn cache_key(&self, s: &Source, it: &Item) -> String {
+        if it.audible == Some(true)
+            && it.dimensions.is_some()
+            && it
+                .mp4_bytes
+                .is_some_and(|n| (1..=self.cfg.size).contains(&n))
+            && let Some(key) = self.public_video_key(s, it)
+        {
+            return key;
+        }
         let version = if it.dimensions.is_some() { "v4" } else { "v3" };
         self.versioned_key(s, it, version)
     }
@@ -344,19 +378,36 @@ impl App {
             it.kind()
         ))
     }
-    // Inspection may change the dimension version. Check both possible
-    // keys in one round trip, retaining the locked lookup before sending.
-    pub(crate) async fn has_video_cache(&self, source: &Source, item: &Item) -> bool {
-        let ttl = self.cfg.file_ttl;
-        if ttl == 0 {
-            return false;
+    // Anonymous extraction already rechecked access. Never accept a legacy
+    // row as proof of audio or use its URL as the current resource.
+    pub(crate) async fn video_cache(&self, source: &Source, item: &Item) -> VideoCache {
+        if self.cfg.file_ttl == 0 || !item.valid() || !item.video {
+            return VideoCache::Miss;
         }
-        tokio::time::timeout(Duration::from_millis(250),
-          sqlx::query_scalar::<_,bool>("SELECT EXISTS (SELECT 1 FROM mediahub_telegram_file_cache WHERE source_key IN ($1,$2) AND updated_at>now()-$3::bigint*interval '1 second' AND (expires_at IS NULL OR expires_at>now()))")
-          .bind(self.versioned_key(source,item,"v4"))
-          .bind(self.cache_key(source,item))
-          .bind(ttl as i64)
-          .fetch_one(&self.db)).await.is_ok_and(|r|r.unwrap_or(false))
+        let verified = self.public_video_key(source, item);
+        let result = tokio::time::timeout(
+            Duration::from_millis(250),
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT source_key,file_id FROM mediahub_telegram_file_cache
+                 WHERE source_key IN ($1,$2,$3) AND media_type='video'
+                 AND updated_at>now()-$4::bigint*interval '1 second'
+                 AND (expires_at IS NULL OR expires_at>now())
+                 ORDER BY (source_key=$1) DESC LIMIT 1",
+            )
+            .bind(&verified)
+            .bind(self.versioned_key(source, item, "v4"))
+            .bind(self.versioned_key(source, item, "v3"))
+            .bind(self.cfg.file_ttl as i64)
+            .fetch_optional(&self.db),
+        )
+        .await;
+        match result {
+            Ok(Ok(Some((key, id)))) if verified.as_ref() == Some(&key) && !id.trim().is_empty() => {
+                VideoCache::Verified { key, id }
+            }
+            Ok(Ok(Some(_))) => VideoCache::Legacy,
+            _ => VideoCache::Miss,
+        }
     }
     pub async fn get_file(&self, key: &str, ttl: u64) -> Option<String> {
         if ttl == 0 {
@@ -429,7 +480,7 @@ impl App {
         j: &Job,
         delivery: &Delivery<'_>,
         index: usize,
-        mut primed: Option<crate::mp4::Primed>,
+        transfer: Option<Transfer>,
     ) -> Result<()> {
         let (s, r) = (delivery.source, delivery.media);
         let mut it = r.items[index].clone();
@@ -444,6 +495,37 @@ impl App {
             caption.push_str(&format!(" • {}/{n}", index + 1))
         }
         let mut fields = json!({"chat_id":j.chat,"caption":caption,"parse_mode":"HTML"});
+        let mut rejected_id = None;
+        let mut primed = match transfer {
+            Some(Transfer::Stream(stream)) => Some(*stream),
+            Some(Transfer::File { key, id }) => {
+                if n != 1
+                    || r.session
+                    || self.cfg.file_ttl == 0
+                    || self.public_video_key(s, &it).as_ref() != Some(&key)
+                {
+                    return Err(Problem::Invalid.into());
+                }
+                let mut saved = fields.clone();
+                set_video_fields(&mut saved, None);
+                if j.user == j.chat {
+                    saved["reply_markup"] = crate::audio::buttons(s, index, self.cfg.music);
+                }
+                let api = Instant::now();
+                if self.send_file_id(&key, &id, method, kind, &saved).await? {
+                    delivery.accepted(index, "file_id", None, api, None, false);
+                    return Ok(());
+                }
+                // A definite rejection is safe to retry. Inspect the fresh
+                // Instagram rendition, never apply old dimensions to it.
+                self.invalidate_media(s);
+                rejected_id = Some(id);
+                self.inspect_post_videos(s, std::slice::from_mut(&mut it))
+                    .await;
+                None
+            }
+            None => None,
+        };
         if it.video {
             set_video_fields(&mut fields, it.dimensions);
             if j.user == j.chat && !s.story() && it.audible != Some(false) {
@@ -468,7 +550,11 @@ impl App {
             if !it.valid() {
                 return Err(Problem::Expired.into());
             }
-            if let Some(id) = self.get_file(&key, ttl).await {
+            if let Some(id) = self
+                .get_file(&key, ttl)
+                .await
+                .filter(|id| rejected_id.as_ref() != Some(id))
+            {
                 drop(guard);
                 let api = Instant::now();
                 if self.send_file_id(&key, &id, method, kind, &fields).await? {
@@ -540,6 +626,16 @@ impl App {
                             return Err(Problem::Expired.into());
                         }
                         it = other.unwrap().1.clone();
+                        if it.video {
+                            for key in ["width", "height", "reply_markup"] {
+                                fields.as_object_mut().unwrap().remove(key);
+                            }
+                            set_video_fields(&mut fields, it.dimensions);
+                            if j.user == j.chat && !s.story() && it.audible != Some(false) {
+                                fields["reply_markup"] =
+                                    crate::audio::buttons(s, index, self.cfg.music);
+                            }
+                        }
                         continue;
                     }
                     Err(Problem::Unavailable) if attempt < self.cfg.retries => continue,
@@ -571,9 +667,14 @@ impl App {
                         direct,
                     );
                     if let Some(id) = id_of(&msg, kind) {
+                        // The source may have been refreshed after a CDN expiry.
+                        // Never certify a different upload using earlier facts.
+                        if it.video && it.mp4_bytes != len {
+                            it.mp4_bytes = None;
+                        }
                         self.remember_header(s, &it, ttl);
                         self.put_file(
-                            &key,
+                            &self.cache_key(s, &it),
                             &id,
                             kind,
                             ttl.min(it.expires.unwrap_or(u64::MAX).saturating_sub(now())),

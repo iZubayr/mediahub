@@ -248,6 +248,8 @@ mod bot;
 
 mod delivery;
 
+mod verified_video;
+
 mod inline;
 
 mod maintenance;
