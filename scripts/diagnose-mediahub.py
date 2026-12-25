@@ -44,9 +44,13 @@ def logs():
             out.update({k:v for k,v in re.findall(r'\b(media|db|success|reused|metadata_hit|recovered)=(true|false)\b',line)})
             m=re.search(r'\breason=(?:Some\()?(Invalid|Expired|Login|Age|Audience|Session|Private|Limited|Missing|Unavailable|Size|Audio|Timeout|Tool|None)\b',line)
             if m: out["reason"]=m[1]
+            dt=re.search(r'\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d',line)
+            if dt:
+                from datetime import datetime, timezone
+                out['age_s']=int(time.time()-datetime.fromisoformat(dt[0]).replace(tzinfo=timezone.utc).timestamp())
             events.append((tag,out))
     print('DIAG logs',len(files),json.dumps(found,separators=(',',':')))
-    for t,out in events[-32:]:
+    for t,out in events[-55:]:
         print('DIAG event',t,json.dumps(out,separators=(',',':')))
 
 async def db():

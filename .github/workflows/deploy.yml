@@ -5,9 +5,13 @@ on:
       operation:
         type: choice
         description: Choose the operation for this pinned release
-        options: [stage, prepare, verify, rollback, metrics, bench, diagnose]
+        options: [stage, prepare, verify, rollback, metrics, bench, diagnose, probes]
         default: verify
         required: true
+      sealed:
+        description: Temporary server-sealed input for public probes
+        type: string
+        required: false
 permissions:
   contents: read
   actions: read
@@ -90,12 +94,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$OPERATION" =~ ^(prepare|verify|rollback|metrics|bench|diagnose)$ ]]
+          [[ "$OPERATION" =~ ^(prepare|verify|rollback|metrics|bench|diagnose|probes)$ ]]
           if [[ "$OPERATION" != rollback ]]; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
           fi
       - name: Manage the selected MediaHub launcher
         env:
+          SEALED: ${{ inputs.sealed }}
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
           DEPLOY_USER: ${{ secrets.SSH_USER }}
@@ -113,6 +118,11 @@ jobs:
           printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
           ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
           remote="$DEPLOY_USER@$DEPLOY_HOST"
+          if [[ "$OPERATION" = probes ]]; then
+            [[ "$SEALED" == prepare || "$SEALED" =~ ^\.reels-[a-z0-9_]{8}:[a-zA-Z0-9+/=]{344}$ ]]
+            ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$REVISION' '$SEALED'" < scripts/reel-probe.py
+            exit
+          fi
           if [[ "$OPERATION" = diagnose ]]; then
             ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$REVISION'" < scripts/diagnose-mediahub.py
             exit
