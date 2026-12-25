@@ -30,7 +30,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-`cargo test --locked` bazaga bog‘liq 293 ta holatni chetlab o‘tadi. Barcha testlarni bajarish uchun `TEST_DATABASE_URL` ni **alohida test bazasiga** yo‘naltiring. Quyidagi misollardagi foydalanuvchi, port va baza nomini o‘z muhitingizga moslang.
+`cargo test --locked` PostgreSQL talab qiladigan testlarni o‘tkazib yuboradi. Bunday testlar Linux’da 311 ta, Windows’da 310 ta. Barcha testlarni bajarish uchun `TEST_DATABASE_URL` ni **alohida test bazasiga** yo‘naltiring. Quyidagi misollardagi foydalanuvchi, port va baza nomini o‘z muhitingizga moslang.
 
 Linux uchun buyruqlar
 

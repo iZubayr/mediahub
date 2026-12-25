@@ -104,8 +104,42 @@ Instagram bir videoning bir nechta nusxasini berishi mumkin. Serverga kelgan nus
 
 `primary_ms` asosiy MP4 sarlavhasini, `alternatives_ms` boshqa nusxalarni tekshirishni o‘lchaydi. `recovery_ms` ovozni tiklashga sarflangan vaqt. Unga xizmatdan manzilni kutish (`redirect_ms`) va olingan manzilni tekshirish (`recovered_header_ms`) kiradi. Ular umumiy tekshiruv vaqtiga allaqachon kiritilgan.
 
-Dastlabki versiyada bitta haqiqiy so‘rov webhookdan Telegram tasdig‘igacha 8 192 ms oldi. Instagram ma’lumoti 986 ms, MP4 va ovozni tekshirish 5 568 ms, Telegram so‘rovi 1 619 ms davom etdi. Takroriy yuborish 245 ms, shundan Telegram javobi 134 ms bo‘ldi. Keyingi alohida sinovda xuddi shu videoning ovozsiz nusxasi 7 691 181 bayt, ovozli nusxasi 8 063 294 bayt chiqdi. Dastlabki logda 5 568 ms ichidagi bosqichlar ajratilmagan.
+Dastlabki haqiqiy so‘rovda Instagram ma’lumoti 986 ms, MP4 va ovozni tekshirish 5 568 ms davom etdi. Keyingi alohida sinovda xuddi shu videoning ovozsiz nusxasi 7 691 181 bayt, ovozli nusxasi 8 063 294 bayt chiqdi. Dastlabki logda 5 568 ms ichidagi bosqichlar ajratilmagan.
 
 Mahalliy sinovda birinchi manzil so‘rovi 5 568 ms ga ataylab ushlab turildi. Ikkinchi so‘rov darhol javob berganda manzil 910–915 ms da tayyor bo‘ldi. Ikkala so‘rovga ham tashqi xizmat sekin javob bersa, yutuq kamayadi. Bu natija faqat manzil olishni o‘lchaydi.
 
 Qisqa metadata keshi 3 soniyaga o‘rnatilgan alohida sinovda Rust webhooki, PostgreSQL, haqiqiy ochiq Reel va mahalliy Telegram qabul qiluvchisi ishlatildi. Dastlabki so‘rov 8 063 294 baytli videoning URL manzilini berdi. 4,2 soniya o‘tgach Instagramga so‘rov qaytarildi, ochiq ekani tasdiqlandi va saqlangan `file_id` ishladi. Bu safar MP4 tekshiruvi ham, ovoz qidirish ham takrorlanmadi. Darhol yuborilgan uchinchi so‘rov Instagramga qaytmadi. Uchta so‘rovga uchta `sendVideo` to‘g‘ri keldi. Bu tekshiruv Telegramning haqiqiy tarmoq vaqtini o‘lchamaydi.
+
+## AlwaysData’da bir xil ochiq Reel bilan tekshiruv
+
+### Haqiqiy webhook va Telegram tasdig‘i
+
+[Avvalgi Rust versiyasi](https://github.com/iZubayr/mediahub/commit/ab455881287c71fa76aa895e93ea6eadc5ffea63) uchun bir video ikki marta yuborildi. Jadvalda vaqt millisekundlarda, ikkala qatorda ham Telegram Cloud Bot API ishlatilgan.
+
+| So‘rov | Usul | Ishchigacha | Media tayyorlash | Yakuniy API so‘rovi | Webhookdan API tasdig‘igacha |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Birinchi | URL | 14 | 6 554 | 1 619 | 8 192 |
+| Darhol takror | `file_id` | 109 | 0 | 134 | 245 |
+
+Yakuniy vaqtga jadvalda alohida ko‘rsatilmagan qisqa amallar ham kiradi. API tasdig‘idan telefon ekrani videoni ko‘rsatguncha o‘tgan vaqt botga ma’lum emas.
+
+### Yangi versiyada video tayyorlash
+
+[Serverdagi sinov](https://github.com/iZubayr/mediahub/actions/runs/50990506432) [5e6bd0d](https://github.com/iZubayr/mediahub/commit/5e6bd0d566ada25e8a338c93c979e042cf11ea5d) versiyasining `probe-cold` buyrug‘i orqali bajarildi. Ikki so‘rovda ham ochiq post ma’lumoti yangidan olindi. Ikkinchi so‘rov tayyor anonim sessiyadan foydalandi. Ikkalasida ham dastlabki MP4 ovozsiz edi. Yakuniy nusxa 720×1280 o‘lchamli, 8 063 294 baytli va audio trekli video bo‘ldi.
+
+| Bosqich, ms | Birinchi | Ikkinchi |
+| --- | ---: | ---: |
+| Anonim sessiyani tayyorlash | 368 | 0 |
+| Instagramdan postni topish | 584 | 544 |
+| Asosiy MP4 sarlavhasi | 8 | 4 |
+| Boshqa nusxalar | 1 | 0 |
+| Ovozli nusxa manzilini olish | 225 | 55 |
+| Ovozli MP4 sarlavhasi | 28 | 7 |
+| MP4 va ovoz tekshiruvi jami | **263** | **68** |
+| Post va video tayyorlash jami | **1 216** | **613** |
+
+Test uchun yordamchi jarayon bir marta 471 ms da ishga tushdi. Ishga tushish vaqti jadvaldagi so‘rovlar vaqtiga kirmaydi. Ikkala so‘rovda ham `startup_ms=0`. Qo‘shimcha manzil so‘roviga ehtiyoj bo‘lmadi. Bu ikki o‘lchovda Telegramga video jo‘natilmadi. Manba tezligi o‘zgarib turishi sababli 5 568 ms va 263 ms orasidagi farqni to‘liq koddagi o‘zgarishlarga bog‘lab bo‘lmaydi.
+
+### Server holati
+
+2026-12-22 kuni [GitHub Actions](https://github.com/iZubayr/mediahub/actions/runs/50990310291) Linux’da 1 433 ta sinovdan o‘tdi. [AlwaysData tekshiruvi](https://github.com/iZubayr/mediahub/actions/runs/50991531754) PostgreSQL ulanishi va Telegram webhookini tasdiqladi. 2026-12-25 kuni `main` va serverda bir xil `5e6bd0d` versiyasi ishlayotgani tekshirildi. Bitta doimiy yordamchi va Telegram Cloud Bot API faol. Yangi versiyadan Telegramga video yuborib, umumiy vaqt qayta o‘lchanmadi.
