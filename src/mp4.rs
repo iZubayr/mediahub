@@ -495,6 +495,12 @@ impl App {
     pub(crate) fn needs_audio_search(&self, item: &Item) -> bool {
         item.audible == Some(false) && self.can_replace_audio(item, true)
     }
+    pub(crate) async fn prime_scoped(&self, item: &mut Item) -> Fetch<Option<Primed>> {
+        match self.prime(item).await {
+            Err(Problem::Missing) => Ok(None),
+            result => result,
+        }
+    }
     pub(crate) async fn prepare_stream(
         &self,
         source: &Source,

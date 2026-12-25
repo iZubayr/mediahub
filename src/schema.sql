@@ -30,6 +30,20 @@ CREATE INDEX IF NOT EXISTS idx_mediahub_jobs_status_created
     ON mediahub_jobs (status, created_at);
 ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS audio_only BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS source_message_id BIGINT;
+-- A claim is valid only for this attempt. Legacy processing rows have no
+-- token and must not be replayed because their Telegram outcome is unknown.
+ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS claim_id UUID;
+ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS send_started BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE mediahub_jobs ADD COLUMN IF NOT EXISTS recovered_once BOOLEAN NOT NULL DEFAULT false;
+
+-- A lost commit acknowledgement can arrive after the job already finished.
+-- Keep only its random id, never the link or the sender. This insert is part
+-- of the same transaction as admission and is also a unique retry fence.
+CREATE TABLE IF NOT EXISTS mediahub_admissions (
+    job_id UUID PRIMARY KEY,
+    accepted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_mediahub_admissions_age ON mediahub_admissions (accepted_at);
 
 -- Keep a multi-link input until every link has been delivered successfully.
 -- Rejected admissions leave the count incomplete, preserving the input.
@@ -246,7 +260,9 @@ BEGIN
 
     -- The durable queue row is also the active-slot record.  Older releases
     -- duplicated user_id/job_id in mediahub_active_jobs; retaining that table
-    -- only for unmatched legacy reservations makes this admission one write.
+    -- only for unmatched legacy reservations. The separate short-lived UUID
+    -- receipt can confirm a commit even after a worker removes the queue row.
+    INSERT INTO mediahub_admissions (job_id) VALUES (p_job_id);
     INSERT INTO mediahub_jobs
         (job_id, user_id, chat_id, status_message_id, source_url, status,
          audio_only, source_message_id, claimed_at)

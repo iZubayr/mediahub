@@ -71,6 +71,7 @@ async fn delivery_attempts(code: u16, expect: &[&str]) {
         source: source.link(),
         audio: false,
         interrupted: false,
+        claim: None,
     };
     for _ in 0..2 {
         let result = app

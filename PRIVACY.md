@@ -15,7 +15,15 @@ va keraksiz ma’lumot yig‘ishni to‘xtatish uchun kiritilgan.
 
 - **Yuklash va tiklash navbati:** so‘rov bajarilayotgan paytda havola,
   Telegram foydalanuvchi/chat/xabar identifikatorlari kerak bo‘ladi.
-  Yakunlangan yuklash vazifasi navbatdan o‘chiriladi; bu shaxsiy tarix emas.
+  Yakunlangan vazifa navbatdan o‘chiriladi. Baza javobi uzilib qolsa,
+  qabul qilingan ishni takrorlamaslik uchun tasodifiy UUID va qabul qilish
+  vaqti alohida saqlanadi. Bu yozuvda havola yoki foydalanuvchi ID’si yo‘q.
+  U 15 daqiqadan keyingi navbatdagi tozalashda o‘chiriladi.
+- **Maxsus ulashish havolalari** faqat botning shaxsiy chatida ishlaydi.
+  Bot har safar Instagram aynan shu to‘liq havolaga akkauntsiz kirishga
+  ruxsat berishini tekshiradi. U holda videoni bevosita Telegramga yuklaydi.
+  Havola tagyozuvga qo‘shilmaydi, audio qidiruviga berilmaydi. Fayl ID’si
+  va manba ma’lumoti umumiy keshga yozilmaydi.
 - **Webhook:** xabar bajarilguncha vaqtinchalik saqlanadi. Ishlov berilgach
   yoki uzilgan ish tiklashga belgilanganida to‘liq xabar payload’i tozalanadi.
   Takroriy yetkazishni aniqlash uchun update identifikatori/statusi ikki

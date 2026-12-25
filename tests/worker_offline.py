@@ -30,6 +30,21 @@ sys.addaudithook(offline)
 import yt_dlp
 from yt_dlp.extractor.instagram import InstagramIE
 from yt_dlp.utils import ExtractorError
+def fake_json(self, url, code, **kwargs):
+    item = {'code': code, 'user': {'is_private': True}}
+    if code.endswith('d' * 28):
+        return {'data': ['unexpected']}
+    if code.endswith('t' * 28):
+        item['user'] = 'unexpected'
+    if code.endswith('a' * 28):
+        item['age_limit'] = 18
+    if code.endswith('y' * 28):
+        item['code'] = 'Unrelated'
+    if code.endswith('b' * 28):
+        item['is_besties_media'] = True
+    return {'data': {'xig_polaris_media': {
+        'code':code, 'if_not_gated_logged_out':item,
+        'gating_ruling': {'blocked':True} if code.endswith('z' * 28) else None}}}
 def initialize(self):
     self.test_ready = True
 def extract(self, url):
@@ -37,9 +52,14 @@ def extract(self, url):
     code = url.rstrip('/').split('/')[-1]
     if code == 'Private':
         raise ExtractorError('private', expected=True)
+    if code.startswith('DbA_XYZ9876'):
+        if not code.endswith('q' * 28):
+            self._download_json('https://www.instagram.com/api/graphql',code)
+        code = code[:11]
     return {'id': code, 'title': 'fixture', 'ext': 'mp4',
             'url': 'https://fixture.cdninstagram.com/video.mp4'}
 InstagramIE._real_initialize = initialize
+InstagramIE._download_json = fake_json
 InstagramIE._real_extract = extract
 """
 HELPER = (ROOT / 'src' / 'public_worker.py').read_text(encoding='utf-8')
@@ -82,6 +102,19 @@ def exercise(bench):
                 else:
                     assert kind == b'V' and json.loads(data)['id'] == code
                     samples.append(elapsed)
+            # Only the complete link, explicitly returned by the logged-out
+            # response, can be relayed once. Never carry approval across jobs.
+            for suffix in ['x' * 28, 'q' * 28, '', 'y' * 28, 'z' * 28, 'b' * 28,
+                           'a' * 28, 'd' * 28, 't' * 28, 'x' * 28]:
+                proc.stdin.write(f'{BASE}DbA_XYZ9876{suffix}/\n'.encode())
+                proc.stdin.flush()
+                kind, data, _ = frame(proc.stdout)
+                if suffix == 'x' * 28:
+                    assert kind == b'V' and json.loads(data).get('mediahub_share') is True
+                elif suffix == 'a' * 28:
+                    assert kind == b'E' and b'age-restricted' in data
+                else:
+                    assert kind == b'E'
             proc.stdin.write(b'https://www.instagram.com/stories/fixture/\n')
             proc.stdin.flush()
             assert proc.wait(timeout=10) == 0 and not proc.stdout.read()

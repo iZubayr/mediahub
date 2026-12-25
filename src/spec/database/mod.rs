@@ -170,6 +170,7 @@ fn job(user: i64) -> Job {
         source: POST.into(),
         audio: false,
         interrupted: false,
+        claim: None,
     }
 }
 fn video() -> Item {
@@ -243,6 +244,7 @@ mod channels;
 mod inbox;
 
 mod queue;
+mod resilience;
 
 mod bot;
 

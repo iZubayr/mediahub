@@ -19,6 +19,8 @@ pub enum Problem {
     Invalid,
     Expired,
     Login,
+    NotPublic,
+    DirectChat,
     Age,
     Audience,
     Session,
@@ -46,8 +48,12 @@ impl Problem {
                 "Instagram bu postni faqat ayrim foydalanuvchilarga ko‘rsatyapti. Agar post sizda ochilsa va «Yuklab olish» tugmasi mavjud bo‘lsa, faylni Instagram ilovasidan saqlang."
             }
             Self::Login => {
-                "Bu kontentni ko‘rish uchun Instagram’ga kirish kerak. Bot uni yuklay olmaydi."
+                "Instagram bu havola uchun hisobga kirishni so‘radi. Bot ochiq videolarni yuklay oladi."
             }
+            Self::NotPublic => {
+                "Instagram bu havolada videoni ko‘rsatmadi. Post sizda ochilsa, «Havolani nusxalash» orqali to‘liq havolani yuboring."
+            }
+            Self::DirectChat => "Bu maxsus ulashish havolasini botning shaxsiy chatiga yuboring.",
             Self::Session => "Bot Instagram’ga ulana olmadi. Keyinroq qayta urinib ko‘ring.",
             Self::Private => "Yopiq akkauntdagi kontentni yuklab bo‘lmaydi.",
             Self::StoryProvider => {
@@ -75,7 +81,11 @@ pub type Fetch<T> = Result<T, Problem>;
 pub fn classify(s: &str) -> Problem {
     let s = s.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
-    if has(&[
+    if s.contains("instagram sent an empty media response. check if this post is accessible") {
+        // yt-dlp's generic advice mentions authentication, even when no
+        // login requirement was established by the upstream response.
+        Problem::NotPublic
+    } else if has(&[
         "age-restricted",
         "age restricted",
         "age restriction",
@@ -208,6 +218,9 @@ impl Source {
     pub fn story(&self) -> bool {
         self.kind == "stories"
     }
+    pub fn scoped(&self) -> bool {
+        matches!(self.kind.as_str(), "p" | "reel" | "tv") && self.code.len() > 28
+    }
     pub fn link(&self) -> String {
         let mut s = format!("https://www.instagram.com/{}/{}/", self.kind, self.code);
         if let Some(id) = &self.id {
@@ -250,11 +263,16 @@ pub fn scalar(v: &Value) -> String {
     }
 }
 pub fn media_id(v: &Value) -> String {
-    scalar(v.get("pk").or_else(|| v.get("id")).unwrap_or(&Value::Null))
-        .split('_')
-        .next()
-        .unwrap_or("")
-        .to_owned()
+    let id = scalar(v.get("pk").or_else(|| v.get("id")).unwrap_or(&Value::Null));
+    // Native IDs may be <numeric media id>_<numeric owner id>. Underscores
+    // in Instagram shortcodes such as aB_c are significant base64 digits.
+    if let Some((pk, owner)) = id.split_once('_')
+        && numeric(pk)
+        && numeric(owner)
+    {
+        return pk.to_owned();
+    }
+    id
 }
 pub fn cdn(s: &str) -> bool {
     cdn_origin(s).is_some()
@@ -465,7 +483,16 @@ pub fn post_items(v: &Value, src: &Source) -> Fetch<Vec<Item>> {
                 .collect();
         }
     }
-    Ok(vec![item(v, &src.kind)?])
+    let mut single = item(v, &src.kind)?;
+    // Only a matching shortcode can disambiguate e.g. 12345_67890 from
+    // a pair of numeric IDs. Never weaken native pk or carousel checks.
+    if v.get("pk").is_none()
+        && let Some(id) = v["id"].as_str()
+        && (id == src.code || (src.code.len() == 39 && id == &src.code[..11]))
+    {
+        single.identity = id.to_owned();
+    }
+    Ok(vec![single])
 }
 
 fn story_expiry(entry: &Value, src: &Source, time: u64) -> Option<u64> {

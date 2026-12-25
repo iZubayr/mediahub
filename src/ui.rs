@@ -665,19 +665,23 @@ impl App {
         }
         let source_id = if valid.len() as i32 == n { id } else { None };
         for src in valid {
-            // Admit a single link immediately if a media worker is available.
-            // Zero denotes a deferred notice, never a Telegram message ID.
-            let status = if n == 1
-                && !src.story()
+            // Do not serialize an entire batch behind Telegram progress calls.
+            // A slow item will post its own notice once a worker starts it.
+            let status = if !src.story()
                 && !self.cfg.progress_delay.is_zero()
-                && self.job_count.load(std::sync::atomic::Ordering::Relaxed) < self.cfg.workers
+                && (n > 1
+                    || self.job_count.load(std::sync::atomic::Ordering::Relaxed) < self.cfg.workers)
             {
                 0
             } else {
-                self.say(chat, &self.text("queued").await).await?
+                // A missing progress ID must not discard later links.
+                self.say(chat, &self.text("queued").await)
+                    .await
+                    .unwrap_or(0)
             };
             let j = Job {
                 id: Uuid::new_v4(),
+                claim: None,
                 user,
                 chat,
                 status,
@@ -692,7 +696,7 @@ impl App {
                 Ok(v) if v == "accepted" => continue,
                 Ok(v) if v == "queue_full" => "queue_full",
                 Ok(_) => "too_many_active",
-                Err(_) => "enqueue_uncertain",
+                Err(e) => crate::db::admission_notice(&e),
             };
             self.arrivals.remove(&j.id.to_string());
             self.status_notice(chat, status, &self.text(key).await)

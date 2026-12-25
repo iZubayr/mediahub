@@ -139,6 +139,7 @@ fn can_send_url(item: &Item, source: &Source, session: bool, limit: u64) -> bool
     // Telegram's URL fetch has a smaller limit than multipart upload.
     !session
         && !source.story()
+        && !source.scoped()
         && item.video
         && item.dimensions.is_some()
         && item
@@ -528,7 +529,7 @@ impl App {
         };
         if it.video {
             set_video_fields(&mut fields, it.dimensions);
-            if j.user == j.chat && !s.story() && it.audible != Some(false) {
+            if j.user == j.chat && !s.story() && !s.scoped() && it.audible != Some(false) {
                 fields["reply_markup"] = crate::audio::buttons(s, index, self.cfg.music);
             }
         }
@@ -609,7 +610,9 @@ impl App {
             } else {
                 let response = match self.media_response(&it, None).await {
                     Ok(r) => r,
-                    Err(Problem::Expired) if attempt == 0 && self.cfg.retries > 0 => {
+                    Err(Problem::Expired)
+                        if attempt == 0 && self.cfg.retries > 0 && !s.scoped() =>
+                    {
                         self.invalidate_media(s);
                         let fresh = self
                             .resolve(s, self.cfg.private_admin(j.user, j.chat))
@@ -712,7 +715,11 @@ impl App {
             _ = tokio::time::timeout(Duration::from_secs(2), edit) => work.await,
         }
     }
+    #[cfg(test)]
     pub async fn deliver(&self, j: &Job) -> bool {
+        self.deliver_claimed(j).await.unwrap()
+    }
+    pub(crate) async fn deliver_claimed(&self, j: &Job) -> Result<bool> {
         let received = self.arrivals.take(&j.id.to_string());
         if j.interrupted {
             self.status_notice(
@@ -721,13 +728,16 @@ impl App {
                 "Yuklash uzildi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.",
             )
             .await;
-            return false;
+            return Ok(false);
         }
         let started = Instant::now();
         let work = async {
             let source = Source::parse(&j.source)?;
             let resolve = async {
                 let src = self.canonical_source(&source).await?;
+                if src.scoped() && (j.user != j.chat || j.audio) {
+                    return Err(Problem::DirectChat);
+                }
                 let mut primed = None;
                 let lookup = self.resolve_inner(
                     &src,
@@ -737,7 +747,7 @@ impl App {
                 // Caption settings are independent of source discovery. Take
                 // one snapshot for the entire carousel and preserve ordering.
                 let caption = async {
-                    if j.audio {
+                    if j.audio || src.scoped() {
                         String::new()
                     } else {
                         self.caption(&src).await
@@ -766,6 +776,10 @@ impl App {
             if j.audio && (j.chat != j.user || !r.items.iter().any(|it| it.video)) {
                 return Err(Problem::Audio.into());
             }
+            if j.claim.is_some() && !self.begin_dispatch(j).await? {
+                tracing::warn!("media ownership changed before delivery");
+                return Ok(false);
+            }
             for i in 0..r.items.len() {
                 let progress = async {
                     if j.status == 0 {
@@ -788,7 +802,7 @@ impl App {
                         .await?;
                 }
             }
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(true)
         };
         let (res, status) = if j.status != 0 {
             (work.await, j.status)
@@ -804,7 +818,18 @@ impl App {
                 }
             }
         };
+        if matches!(&res, Ok(false)) {
+            return Ok(false);
+        }
         if let Err(err) = res {
+            if err.is::<sqlx::Error>() {
+                return Err(err);
+            }
+            // Reporting a terminal failure also closes the safe retry window.
+            // Do not overwrite a newer worker's progress after losing a lease.
+            if j.claim.is_some() && !self.begin_dispatch(j).await? {
+                return Ok(false);
+            }
             let reason = err.downcast_ref::<Problem>().copied();
             let msg=reason.map(Problem::message).unwrap_or("Telegram fayl yuborilganini tasdiqlamadi. Fayl kelmagan bo‘lsa, havolani qayta yuboring.");
             tracing::warn!(
@@ -816,12 +841,12 @@ impl App {
             if matches!(reason, Some(Problem::Session | Problem::Tool) | None) {
                 self.alert(msg).await
             }
-            return false;
+            return Ok(false);
         }
         if status != 0 && !self.delete(j.chat, status).await {
             self.edit(j.chat, status, &self.text("done").await).await
         }
-        true
+        Ok(true)
     }
     async fn deferred_notice(&self, j: &Job) -> i64 {
         let Ok(Ok(id)) = tokio::time::timeout(Duration::from_secs(2), async {
@@ -832,9 +857,13 @@ impl App {
             return 0;
         };
         // Record the ID for heartbeats and interrupted-job recovery.
-        let _ = tokio::time::timeout(Duration::from_secs(1), sqlx::query(
-            "UPDATE mediahub_jobs SET status_message_id=$2 WHERE job_id=$1 AND status='processing' AND status_message_id=0"
-        ).bind(j.id).bind(id).execute(&self.db)).await;
+        let saved = tokio::time::timeout(Duration::from_secs(1), sqlx::query(
+            "UPDATE mediahub_jobs SET status_message_id=$2 WHERE job_id=$1 AND claim_id=$3 AND status='processing' AND status_message_id=0"
+        ).bind(j.id).bind(id).bind(j.claim).execute(&self.db)).await;
+        if j.claim.is_some() && matches!(saved, Ok(Ok(ref update)) if update.rows_affected() == 0) {
+            self.delete(j.chat, id).await;
+            return 0;
+        }
         id
     }
 }

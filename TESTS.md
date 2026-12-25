@@ -2,7 +2,9 @@
 
 ## Hozirgi Rust to‘plami
 
-2026-12-22 kuni Linux x64 (WSL) muhitida `release` rejimida **1 433 ta test** o‘tdi. Asosiy dastur uchun 1 403 ta, buyruq qatori uchun 30 ta sinov bor. Shulardan **311 tasi** alohida PostgreSQL bazasidan foydalanadi. Windows uchun 1 423 ta holat bor, ulardan 310 tasi PostgreSQL bilan ishlaydi. Qolgan 10 tasi Unix jarayonlari va Linux xotira tizimiga bog‘liq.
+2026-12-25 holatiga Linux x64 uchun **1 463 ta Rust sinovi** bor. Asosiy dastur uchun 1 433 ta, buyruq qatori uchun 30 ta. Shulardan **328 tasi** alohida PostgreSQL bazasini talab qiladi.
+
+30 ta yangi sinovdan 17 tasi navbatdagi uzilishlarni va bir xabarda bir nechta havolani tekshiradi. Ular orasida tasdiq yo‘qolishi, qayta yozish paytida birinchi tranzaksiyaning yakunlanishi, ishchi almashishi va yuborilgan faylning takrorlanmasligi bor. Yana 10 ta sinov ulashish havolasidagi to‘liq kod, kirish cheklovi va video mosligini, 3 tasi esa Instagram 403 javobidagi aniq sababni tekshiradi.
 
 Ovozli video keshi va sekin javoblarga oid 27 ta yangi test qo‘shildi. Ular orasida eskirgan yoki ovozsiz faylni qayta ishlatmaslik, ochiq post yopilganda yuborishni to‘xtatish, Telegram javobi noaniq bo‘lganda ikkinchi nusxani yubormaslik, sifatni saqlab bir vaqtda bir nechta MP4 sarlavhasini tekshirish hamda zaxira so‘rovlar sonini cheklash bor.
 
@@ -30,7 +32,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-`cargo test --locked` PostgreSQL talab qiladigan testlarni o‘tkazib yuboradi. Bunday testlar Linux’da 311 ta, Windows’da 310 ta. Barcha testlarni bajarish uchun `TEST_DATABASE_URL` ni **alohida test bazasiga** yo‘naltiring. Quyidagi misollardagi foydalanuvchi, port va baza nomini o‘z muhitingizga moslang.
+`cargo test --locked` PostgreSQL talab qiladigan testlarni o‘tkazib yuboradi. Linux’da bunday sinovlar soni 328 ta. Barcha testlarni bajarish uchun `TEST_DATABASE_URL` ni **alohida test bazasiga** yo‘naltiring. Quyidagi misollardagi foydalanuvchi, port va baza nomini o‘z muhitingizga moslang.
 
 Linux uchun buyruqlar
 

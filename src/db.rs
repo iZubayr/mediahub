@@ -63,12 +63,75 @@ pub fn route(v: &Value) -> Option<(String, Option<i64>)> {
 
 pub struct Job {
     pub id: Uuid,
+    pub claim: Option<Uuid>,
     pub user: i64,
     pub chat: i64,
     pub status: i64,
     pub source: String,
     pub audio: bool,
     pub interrupted: bool,
+}
+
+fn sqlstate(e: &sqlx::Error) -> String {
+    match e {
+        sqlx::Error::Database(db) => db.code().map(|code| code.into_owned()).unwrap_or_default(),
+        sqlx::Error::Io(_) => "io".into(),
+        sqlx::Error::PoolTimedOut => "pool_timeout".into(),
+        sqlx::Error::Tls(_) => "tls".into(),
+        sqlx::Error::Protocol(_) => "protocol".into(),
+        _ => "other".into(),
+    }
+}
+fn transient(e: &sqlx::Error) -> bool {
+    let code = sqlstate(e);
+    code.starts_with("08")
+        || matches!(
+            code.as_str(),
+            "io" | "pool_timeout"
+                | "tls"
+                | "protocol"
+                | "40001"
+                | "40P01"
+                | "55P03"
+                | "53300"
+                | "57P01"
+                | "57P02"
+                | "57P03"
+        )
+}
+pub(crate) fn admission_notice(e: &anyhow::Error) -> &'static str {
+    if e.downcast_ref::<sqlx::Error>().is_some_and(|error| {
+        matches!(
+            error,
+            sqlx::Error::Database(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed
+        ) && !sqlstate(error).starts_with("08")
+    }) {
+        "server_busy_enqueue"
+    } else {
+        "enqueue_uncertain"
+    }
+}
+
+// Only for idempotent SQL operations. Never wrap an HTTP/Telegram send.
+async fn retry_write<T, F, Fut>(stage: &'static str, mut write: F) -> sqlx::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = sqlx::Result<T>>,
+{
+    for attempt in 0..=2 {
+        match write().await {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                let retry = attempt < 2 && transient(&e);
+                tracing::warn!(stage, attempt, retry, sqlstate=%sqlstate(&e), "queue write failed");
+                if !retry {
+                    return Err(e);
+                }
+                sleep(Duration::from_millis(50 << attempt)).await;
+            }
+        }
+    }
+    unreachable!()
 }
 impl App {
     pub async fn persist(
@@ -149,7 +212,9 @@ impl App {
         })
     }
     pub async fn enqueue(&self, j: &Job, source_id: Option<i64>, count: i32) -> Result<String> {
-        let result = sqlx::query_scalar(
+        let capacity = self.setting("max_queue_size").await;
+        let submit = || {
+            sqlx::query_scalar::<_,String>(
             "SELECT outcome FROM mediahub_enqueue_download($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,false)",
         )
         .bind(j.id)
@@ -158,22 +223,68 @@ impl App {
         .bind(j.status)
         .bind(&j.source)
         .bind(i32::MAX)
-        .bind(self.setting("max_queue_size").await)
+        .bind(capacity)
         .bind(j.audio)
         .bind(source_id)
         .bind(count)
         .fetch_one(&self.db)
-        .await?;
+        };
+        let result = match submit().await {
+            Ok(outcome) => outcome,
+            Err(err) if transient(&err) => {
+                tracing::warn!(sqlstate=%sqlstate(&err), "checking admission after database failure");
+                self.reconcile_admission(j.id, submit).await?
+            }
+            Err(err) => {
+                tracing::warn!(sqlstate=%sqlstate(&err), "admission rejected by database");
+                return Err(err.into());
+            }
+        };
         self.jobs.notify_one();
         Ok(result)
     }
+    async fn reconcile_admission<F, Fut>(&self, id: Uuid, submit: F) -> Result<String>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = sqlx::Result<String>>,
+    {
+        let accepted = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM mediahub_admissions WHERE job_id=$1)",
+            )
+            .bind(id)
+            .fetch_one(&self.db)
+        };
+        // The first call may still commit between the check and a retry.
+        // Reuse the UUID and recheck after a collision or queue rejection.
+        let result = retry_write("admission", || async {
+            if accepted().await? {
+                return Ok("accepted".to_owned());
+            }
+            submit().await
+        })
+        .await;
+        if matches!(&result,Ok(v) if v=="accepted") {
+            return Ok("accepted".to_owned());
+        }
+        match (accepted().await, result) {
+            (Ok(true), _) => Ok("accepted".to_owned()),
+            (Ok(false), Ok(verified)) => Ok(verified),
+            // A later pool timeout or failed read says nothing about the
+            // first transaction. Do not invite a duplicate submission.
+            _ => anyhow::bail!("queue admission could not be verified"),
+        }
+    }
     async fn take_job(&self) -> Result<Option<Job>> {
+        let claim = Uuid::new_v4();
         let row=sqlx::query("WITH next AS (SELECT job_id,status FROM mediahub_jobs WHERE status IN ('queued','interrupted')
             ORDER BY created_at,job_id FOR UPDATE SKIP LOCKED LIMIT 1)
-            UPDATE mediahub_jobs j SET status='processing',claimed_at=now() FROM next WHERE j.job_id=next.job_id
-            RETURNING j.*,next.status='interrupted' AS lost").fetch_optional(&self.db).await?;
+            UPDATE mediahub_jobs j SET status='processing',claimed_at=now(),claim_id=$1,
+            send_started=j.send_started OR next.status='interrupted' FROM next WHERE j.job_id=next.job_id
+            RETURNING j.*,next.status='interrupted' AS lost").bind(claim).fetch_optional(&self.db).await?;
         Ok(row.map(|r| Job {
             id: r.get("job_id"),
+            claim: Some(claim),
             user: r.get("user_id"),
             chat: r.get("chat_id"),
             status: r.get("status_message_id"),
@@ -181,6 +292,32 @@ impl App {
             audio: r.get("audio_only"),
             interrupted: r.get("lost"),
         }))
+    }
+    pub(crate) async fn begin_dispatch(&self, j: &Job) -> sqlx::Result<bool> {
+        let Some(claim) = j.claim else {
+            return Ok(false);
+        };
+        // Commit intent before the very first irreversible send. The token
+        // prevents a slow, superseded owner from sending or finishing a job.
+        let update = retry_write("dispatch", || {
+            sqlx::query(
+                "UPDATE mediahub_jobs SET send_started=true,claimed_at=now()
+             WHERE job_id=$1 AND claim_id=$2 AND status='processing'",
+            )
+            .bind(j.id)
+            .bind(claim)
+            .execute(&self.db)
+        })
+        .await?;
+        Ok(update.rows_affected() == 1)
+    }
+    async fn finish_owned(&self, j: &Job, ok: bool) -> sqlx::Result<Option<i64>> {
+        retry_write("finish", || sqlx::query_scalar::<_,Option<i64>>(
+            "SELECT mediahub_finish_download(job_id,user_id,$4)
+             FROM (SELECT job_id,user_id FROM mediahub_jobs
+             WHERE job_id=$1 AND user_id=$2 AND claim_id=$3 AND status='processing' FOR UPDATE) AS owned"
+        ).bind(j.id).bind(j.user).bind(j.claim).bind(ok).fetch_optional(&self.db))
+        .await.map(Option::flatten)
     }
     async fn process_job(&self) -> Result<bool> {
         let Some(job) = self.take_job().await? else {
@@ -191,13 +328,14 @@ impl App {
         // before this one spends time on the network.
         self.jobs.notify_one();
         let started = now();
-        let ok = with_heartbeat(self.deliver(&job), Duration::from_secs(20), || async {
+        let ok = with_heartbeat(self.deliver_claimed(&job), Duration::from_secs(20), || async {
             let status = sqlx::query_scalar::<_,i64>(
-                "UPDATE mediahub_jobs SET claimed_at=now() WHERE job_id=$1 AND status='processing' RETURNING status_message_id",
+                "UPDATE mediahub_jobs SET claimed_at=now() WHERE job_id=$1 AND claim_id=$2 AND status='processing' RETURNING status_message_id",
             )
             .bind(job.id)
+            .bind(job.claim)
             .fetch_one(&self.db)
-            .await.unwrap_or(job.status);
+            .await.unwrap_or(0);
             if status == 0 { return; }
             let _ = timeout(Duration::from_secs(2), async {
                 self.edit(
@@ -214,12 +352,7 @@ impl App {
         })
         .await;
         self.job_count.fetch_sub(1, Ordering::Relaxed);
-        let source: Option<i64> = sqlx::query_scalar("SELECT mediahub_finish_download($1,$2,$3)")
-            .bind(job.id)
-            .bind(job.user)
-            .bind(ok)
-            .fetch_one(&self.db)
-            .await?;
+        let source = self.finish_owned(&job, ok?).await?;
         if let Some(id) = source {
             self.delete(job.chat, id).await;
         }
@@ -282,6 +415,7 @@ impl App {
                     tracing::warn!(
                         media,
                         db = e.downcast_ref::<sqlx::Error>().is_some(),
+                        sqlstate = e.downcast_ref::<sqlx::Error>().map(sqlstate),
                         "worker failed"
                     );
                     sleep(Duration::from_secs(1)).await
@@ -290,9 +424,24 @@ impl App {
         }
     }
     async fn clean(&self) -> Result<()> {
-        sqlx::query("UPDATE mediahub_jobs SET status='interrupted',claimed_at=NULL WHERE status='processing' AND claimed_at < now()-$1::bigint*interval '1 second'").bind(self.cfg.stuck).execute(&self.db).await?;
+        let recovered = sqlx::query(
+            "UPDATE mediahub_jobs SET
+            status=CASE WHEN claim_id IS NOT NULL AND NOT send_started AND NOT recovered_once
+                        THEN 'queued' ELSE 'interrupted' END,
+            claimed_at=NULL,claim_id=NULL,recovered_once=true
+            WHERE status='processing' AND claimed_at < now()-$1::bigint*interval '1 second'",
+        )
+        .bind(self.cfg.stuck)
+        .execute(&self.db)
+        .await?
+        .rows_affected();
+        if recovered > 0 {
+            tracing::warn!(recovered, "expired media leases");
+            self.jobs.notify_one();
+        }
         sqlx::query("UPDATE mediahub_webhook_updates SET status='interrupted',payload=NULL,claimed_at=NULL WHERE bot_id=$1 AND status='processing' AND claimed_at<now()-$2::bigint*interval '1 second'").bind(self.cfg.bot).bind(self.cfg.stuck).execute(&self.db).await?;
         sqlx::raw_sql("DELETE FROM mediahub_webhook_updates WHERE finished_at<now()-interval '2 days';
+            DELETE FROM mediahub_admissions WHERE accepted_at<now()-interval '15 minutes';
             DELETE FROM mediahub_audio_result_cache WHERE expires_at<now();
             DELETE FROM mediahub_telegram_file_cache WHERE expires_at<now() OR updated_at<now()-interval '7 days';
             DELETE FROM mediahub_rate_minute WHERE bucket<floor(extract(epoch FROM now())/60)-5;

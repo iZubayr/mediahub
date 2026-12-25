@@ -173,6 +173,7 @@ async fn api(client: &Client, base: &str, path: &str, cookie: Option<&str>) -> F
         return Err(match (status, issue, cookie.is_some()) {
             (_, Problem::Age, _) => Problem::Age,
             (_, Problem::Audience, _) => Problem::Audience,
+            (_, Problem::Limited | Problem::Private, _) => issue,
             (_, Problem::Login, true) | (301..=303 | 401 | 403, _, true) => Problem::Session,
             (301..=303 | 401 | 403, _, false) => Problem::Login,
             _ => issue,
@@ -315,6 +316,10 @@ async fn insnoop(client: &Client, s: &Source) -> Fetch<Vec<Item>> {
     insnoop_items(info, &stories["data"], s, now())
 }
 
+#[cfg(test)]
+#[path = "spec/scoped_reels.rs"]
+mod scoped_reels;
+
 async fn native_post(
     client: &Client,
     base: &str,
@@ -349,6 +354,9 @@ pub(crate) fn public_command(binary: &str) -> Command {
 }
 fn parse_public(b: &[u8], s: &Source) -> Fetch<Vec<Item>> {
     let v: Value = serde_json::from_slice(b).map_err(|_| Problem::Missing)?;
+    if s.scoped() != (v["mediahub_share"] == true) {
+        return Err(Problem::Private);
+    }
     for entry in std::iter::once(&v).chain(v["entries"].as_array().into_iter().flatten()) {
         if entry["age_limit"].as_f64().unwrap_or_default() >= 18.0 {
             return Err(Problem::Age);
@@ -366,7 +374,22 @@ fn parse_public(b: &[u8], s: &Source) -> Fetch<Vec<Item>> {
             return Err(Problem::Audience);
         }
     }
-    post_items(&v, s)
+    let items = post_items(&v, s)?;
+    if s.scoped() {
+        // Only compare the product ID. All requests must use the complete
+        // shared link, never a derived short URL or an account session.
+        let [it] = items.as_slice() else {
+            return Err(Problem::Audience);
+        };
+        if s.code.len() != 39
+            || !it.video
+            || it.identity != s.code[..11]
+            || cdn_origin(&it.url) != Some(Cdn::Instagram)
+        {
+            return Err(Problem::Private);
+        }
+    }
+    Ok(items)
 }
 async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
     let parse = |b: &[u8]| parse_public(b, s);
@@ -380,6 +403,7 @@ async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
     let extracted = match pooled {
         Some(Err(e @ (Problem::Tool | Problem::Size | Problem::Invalid))) => return Err(e),
         Some(result) => result,
+        None if s.scoped() => return Err(Problem::Private),
         None => {
             let started = Instant::now();
             let result = execute(
@@ -398,6 +422,7 @@ async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
     };
     let problem = match extracted {
         Ok(items) => return Ok(items),
+        Err(e) if s.scoped() => return Err(e),
         Err(e @ (Problem::Age | Problem::Audience | Problem::Private | Problem::Limited)) => {
             return Err(e);
         }
@@ -412,15 +437,14 @@ async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
 }
 fn can_retry(story: bool, permitted: bool, issue: Problem) -> bool {
     permitted
-        && (matches!(issue, Problem::Login | Problem::Age | Problem::Audience)
-            || (story
-                && matches!(
-                    issue,
-                    Problem::Unavailable
-                        | Problem::Expired
-                        | Problem::Missing
-                        | Problem::StoryProvider
-                )))
+        && (matches!(
+            issue,
+            Problem::Login | Problem::Age | Problem::Audience | Problem::NotPublic
+        ) || (story
+            && matches!(
+                issue,
+                Problem::Unavailable | Problem::Expired | Problem::Missing | Problem::StoryProvider
+            )))
 }
 impl App {
     pub async fn canonical_source(&self, source: &Source) -> Fetch<Source> {
@@ -500,6 +524,29 @@ impl App {
         private_admin: bool,
         mut relay: Option<&mut Option<Transfer>>,
     ) -> Fetch<Resolved> {
+        if s.scoped() {
+            // A full signed share is not a public post. Obtain a fresh,
+            // anonymous grant for every private-chat relay. No inline use,
+            // aliases, cookies, recovery provider or shared file cache.
+            let dst = relay.ok_or(Problem::DirectChat)?;
+            let _slot = self
+                .extractors
+                .acquire()
+                .await
+                .map_err(|_| Problem::Unavailable)?;
+            let mut items = public_post(self, s).await?;
+            if self.cfg.stream_first {
+                *dst = self
+                    .prime_scoped(&mut items[0])
+                    .await?
+                    .map(|stream| Transfer::Stream(Box::new(stream)));
+            }
+            return Ok(Resolved {
+                metadata_hit: false,
+                items,
+                session: true,
+            });
+        }
         // Only anonymous successes enter this cache, shared by inline and ordinary requests.
         let ttl = if s.story() {
             self.cfg.story_ttl
@@ -665,7 +712,9 @@ impl App {
                 .map_err(|_| Problem::Unavailable)?;
             let mut items = public_post(self, src).await?;
             let metadata_ms = started.elapsed().as_millis();
-            self.inspect_download_videos(src, &mut items).await;
+            if !src.scoped() {
+                self.inspect_download_videos(src, &mut items).await;
+            }
             (items, Some(metadata_ms))
         };
         let resolve_ms = started.elapsed().as_millis();
@@ -675,7 +724,13 @@ impl App {
         );
         tokio::fs::create_dir_all(dir).await?;
         for (index, item) in items.iter().enumerate().filter(|(_, it)| it.video) {
-            let path = dir.join(format!("instagram-{}-{}.mp4", src.code, index + 1));
+            // A filename may outlive the message. Do not embed a share grant.
+            let name = if src.scoped() {
+                format!("shared-{}", &crate::state::hash(&src.code)[..16])
+            } else {
+                src.code.clone()
+            };
+            let path = dir.join(format!("instagram-{name}-{}.mp4", index + 1));
             if path.try_exists()? {
                 println!(
                     "Fayl mavjud. Yangi nusxa uchun boshqa papkani tanlang — {}",

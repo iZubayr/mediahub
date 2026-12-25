@@ -10,6 +10,14 @@ Bot avval postga kirishni tekshiradi. Oldin yuborilgan faylning `file_id` qiymat
 
 [Telegram fayl yuborish qoidalari](https://core.telegram.org/bots/api#sending-files) URL va `file_id` usullarini alohida belgilaydi. Telegram faylni qanday tezlikda olishi manba serveriga va tarmoqqa ham bog‘liq.
 
+## Bir xabardagi bir nechta havola
+
+Bir nechta post kelganda bot har birini alohida navbatga yozadi. Holat xabarini yuborishda xato yuz bersa, qolgan havolalar ham qayta ishlanadi. Bitta havola ochilmasa, foydalanuvchining asl xabari saqlanadi.
+
+Baza javobi yo‘qolsa, bot shu vazifaning tasodifiy UUID qiymati orqali qabul qilinganini tekshiradi. Zarur bo‘lsa, o‘sha UUID bilan navbatga yozishni qayta sinaydi. Telegramga yuborishdan oldin ishchi vazifa hali ham o‘ziga tegishli ekanini tekshiradi. Ishchi yuborishni boshlamasdan uzilib qolsa, bot vazifani bir marta navbatga qaytaradi. Telegramga so‘rov ketgan bo‘lishi mumkin bo‘lsa, avtomatik takrorlamaydi.
+
+Uzun ulashish havolasi shaxsiy chatda ishlaydi. Yordamchi Instagram aynan shu to‘liq kod uchun akkauntsiz bitta videoni ko‘rsatishini tekshiradi. Bot video oqimini Telegramga yuklaydi. Bunda umumiy kesh, to‘g‘ridan-to‘g‘ri URL, qo‘shimcha audio provayderi va akkaunt cookie’lari ishlatilmaydi. Yordamchi o‘chirilgan bo‘lsa, ushbu turdagi havolalar uchun ruxsatni tekshirib bo‘lmaydi.
+
 ## Ishga tushirish
 
 Linux uchun Python 3.12, PostgreSQL, Rust, FFmpeg va FFprobe bilan quyidagilarni loyiha katalogida ishga tushiring.
@@ -31,7 +39,7 @@ cargo build --release --locked
 .\target\release\mediahub.exe serve
 ```
 
-`check` faqat ishga tushishni sinaydi va chiqadi. `serve` davomida yordamchi Rust bilan birga ishlab turadi. Alohida HTTP porti ochilmaydi. Rust yordamchiga faqat ochiq post havolasini yopiq quvur orqali uzatadi. Bot tokeni, baza paroli va Instagram sessiyasi unga berilmaydi.
+`check` faqat ishga tushishni sinaydi va chiqadi. `serve` davomida yordamchi Rust bilan birga ishlab turadi. Alohida HTTP porti ochilmaydi. Rust yordamchiga Instagram postining to‘liq havolasini yopiq quvur orqali uzatadi. Bot tokeni, baza paroli va Instagram sessiyasi unga berilmaydi.
 
 | Sozlama | Standart | Vazifasi |
 | --- | --- | --- |
@@ -39,7 +47,7 @@ cargo build --release --locked
 | `INSTAGRAM_PUBLIC_WORKERS` | `1` | Bir vaqtda ishlaydigan 1–3 yordamchi, ko‘pi bilan `WORKER_CONCURRENCY`. Band bo‘lsa so‘rov bo‘shagan yordamchini kutadi. |
 | `INSTAGRAM_PREWARM_SESSION` | `true` | Bot ishga tushganda havolasiz anonim Instagram sessiyasini tayyorlaydi. `false` birinchi so‘rovgacha tashqi ulanishni kechiktiradi. |
 | `INSTAGRAM_STREAM_FIRST` | `true` | Mos bitta video uchun MP4 tekshiruvini yuborish oqimi bilan birlashtiradi. URL birinchi bo‘lib sinaladi. |
-| `TELEGRAM_PROGRESS_DELAY_MS` | `900` | Bo‘sh ishchi bo‘lsa, bitta postni darhol navbatga oladi. Yuklash cho‘zilsa holat xabari chiqadi. `0` darhol xabar berish tartibini qaytaradi. |
+| `TELEGRAM_PROGRESS_DELAY_MS` | `900` | Bitta post uchun bo‘sh ishchi bo‘lsa yoki xabarda bir nechta post bo‘lsa, bot ularni holat xabarini kutmasdan navbatga oladi. Ish cho‘zilsa, ishchi holat xabarini chiqaradi. `0` darhol xabar berishni yoqadi. |
 | `USE_RAM_TEMP` | `true` | Linux’da audio uchun yetarli joy bo‘lsa `/dev/shm` ichida yopiq papka ochadi. Aks holda `TEMP_DIR` ishlatiladi. Oddiy video diskka yozilmaydi. |
 | `TELEGRAM_BOT_API_BASE` | `https://api.telegram.org` | Standart xizmat Cloud Bot API. Mahalliy xizmat uchun faqat loopback HTTP manzili va port qabul qilinadi. |
 

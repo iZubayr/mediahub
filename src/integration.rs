@@ -181,6 +181,7 @@ async fn pipeline() -> Result<()> {
         source: src.link(),
         audio: false,
         interrupted: false,
+        claim: None,
     };
     assert_eq!(app.enqueue(&job, None, 1).await?, "accepted");
     sqlx::query("UPDATE mediahub_jobs SET status='processing',claimed_at=now()-interval '1 hour'")
@@ -265,6 +266,7 @@ async fn pipeline() -> Result<()> {
         source: reel.link(),
         audio: false,
         interrupted: false,
+        claim: None,
     };
     let before = sent.lock().unwrap().len();
     let (one, two) = (request(42), request(44));
@@ -321,6 +323,7 @@ async fn pipeline() -> Result<()> {
             source: story.link(),
             audio: false,
             interrupted: false,
+            claim: None,
         };
         assert!(app.deliver(&job).await, "{item_count} story photos");
         let calls = sent.lock().unwrap();
