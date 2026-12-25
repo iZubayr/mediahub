@@ -5,7 +5,7 @@ from pathlib import Path
 os.umask(0o077)
 root = Path.home() / 'mediahub'
 assert Path.cwd() == root and (root / '.runtime').resolve() == root / '.runtime'
-sha, wrapped = sys.argv[1:]
+sha, wrapped, mode = sys.argv[1:]
 assert re.fullmatch('[0-9a-f]{40}',sha)
 run=root/'.runtime'/('rust-'+sha)/'start'
 assert subprocess.check_output([run,"revision"],stderr=subprocess.DEVNULL,text=True).strip()==sha
@@ -63,4 +63,59 @@ def run_probes():
             result['error']=type(e).__name__
         result['elapsed_ms']=int(1000*(time.monotonic()-start))
         print('DIAG probe',json.dumps(result,separators=(',',':')),flush=True)
-run_probes()
+def formats():
+    import yt_dlp
+    from yt_dlp.extractor.instagram import InstagramIE
+    from urllib.parse import urlparse
+    import requests
+    import re
+    class Quiet:
+        def debug(self,msg): pass
+        def error(self,msg): pass
+        def warning(self,msg): pass
+    class Inspector(InstagramIE):
+        def _download_json(self,url,*args,**kw):
+            j=super()._download_json(url,*args,**kw) or {}
+            if not isinstance(j,dict): return j
+            if 'graphql' in url:
+                g=(j.get('data') or {}).get('xig_polaris_media') or {}
+                m=g.get('if_not_gated_logged_out') or {}
+                account=m.get('user') or {}
+                info.update(product=bool(m), gate=bool(g.get('gating_ruling')),
+                            public=account.get('is_private') is False,
+                            exact=m.get('code')==args[0], audio=m.get('has_audio') is True,
+                            raw=len(m.get('video_versions') or []))
+            return j
+    opts=dict(skip_download=True,logger=Quiet(),quiet=True,no_warnings=True,extractor_retries=1,check_formats=False,cachedir=False,socket_timeout=10)
+    with yt_dlp.YoutubeDL(opts,auto_init=False) as y, requests.Session() as session:
+        y.add_info_extractor(Inspector())
+        for i,c in enumerate(codes):
+            info={'case':i+1}
+            try:
+                data=y.extract_info('https://www.instagram.com/reel/'+c+'/',download=False)
+                if info.get('public') and info.get('exact') and not info.get('gate'):
+                    urls=set()
+                    for fmt in data.get('formats',[]):
+                        u=fmt.get('url')
+                        if not u or u in urls: continue
+                        parsed=urlparse(u)
+                        if not (parsed.scheme=='https' and parsed.hostname and parsed.hostname.endswith(('.cdninstagram.com','.fbcdn.net')) and not parsed.username and not parsed.port):
+                            continue
+                        urls.add(u)
+                        result={'case':i+1,'n':len(urls),'width':int(fmt.get('width') or 0),'height':int(fmt.get('height') or 0),'dash':str(fmt.get('format_id')).startswith('dash'),'audio_only':fmt.get('vcodec')=='none'}
+                        if result['dash'] and not result['audio_only']: continue
+                        t=time.monotonic()
+                        with session.get(u,headers={'Range':'bytes=0-65535','Referer':'https://www.instagram.com/'},allow_redirects=False,stream=True,timeout=6) as r:
+                            b=r.raw.read(65536)
+                            result.update(status=r.status_code,ms=int(1000*(time.monotonic()-t)),moov=b'moov' in b,audio=b'soun' in b,video=b'vide' in b)
+                            size=r.headers.get('Content-Range','').split('/')[-1]
+                            if size.isdigit(): result['size']=int(size)
+                        print('DIAG track',json.dumps(result,separators=(',',':')))
+                        if len(urls)>=10: break
+            except Exception as e:
+                info['err']=type(e).__name__
+            print('DIAG media',json.dumps(info,separators=(',',':')))
+if mode=='formats':
+    formats()
+else:
+    run_probes()
