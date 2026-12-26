@@ -24,9 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 9
     env:
-      CI_RUN: '50989495440'
-      REVISION: '5e6bd0d566ada25e8a338c93c979e042cf11ea5d'
-      PREVIOUS: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
+      CI_RUN: '51805184853'
+      REVISION: 'fbd815c1a568376403c6b730ecb832ca38626ecf'
+      PREVIOUS: '5e6bd0d566ada25e8a338c93c979e042cf11ea5d'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" > "$RUNNER_TEMP/ci.json"
-          jq -e --arg sha "$REVISION" '.head_sha == $sha and .conclusion == "success" and .head_branch == "codex/mediahub-telegram-latency-20261221" and .path == ".github/workflows/deploy.yml" and .head_repository.full_name == "iZubayr/mediahub"' "$RUNNER_TEMP/ci.json"
+          jq -e --arg sha "$REVISION" '.head_sha == $sha and .conclusion == "success" and .head_branch == "codex/mediahub-reel-reliability-20261225" and .path == ".github/workflows/deploy.yml" and .head_repository.full_name == "iZubayr/mediahub"' "$RUNNER_TEMP/ci.json"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
           bash -n scripts/stage-mediahub.sh
       - name: Retrieve only the binary and checksum from Rust CI
@@ -83,8 +83,8 @@ jobs:
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: '5e6bd0d566ada25e8a338c93c979e042cf11ea5d'
-      PREVIOUS: 'ab455881287c71fa76aa895e93ea6eadc5ffea63'
+      REVISION: 'fbd815c1a568376403c6b730ecb832ca38626ecf'
+      PREVIOUS: '5e6bd0d566ada25e8a338c93c979e042cf11ea5d'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

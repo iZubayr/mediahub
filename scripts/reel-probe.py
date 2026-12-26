@@ -37,31 +37,52 @@ finally:
 assert 1<=len(codes)<=5 and all(re.fullmatch('[a-zA-Z0-9_-]{5,40}',c) for c in codes)
 print('DIAG one-time input removed',len(codes),flush=True)
 def run_probes():
+    binary=run.parent/'mediahub'
+    assert subprocess.check_output([binary,'revision'],text=True,timeout=8).strip()==sha
+    ffprobe=run.parent / 'ffprobe'
+    assert ffprobe.is_file() and os.access(ffprobe,os.X_OK)
+    def media_info(path):
+        pipe=subprocess.run([ffprobe,'-v','error','-show_entries','stream=codec_type,width,height:format=duration',
+                           '-of','json',str(path)],capture_output=True,text=True,timeout=10,check=True)
+        data=json.loads(pipe.stdout)
+        streams=data.get('streams') or []
+        video=next((s for s in streams if s.get('codec_type')=='video'),{})
+        return {'video':bool(video),'audio':any(s.get('codec_type')=='audio' for s in streams),
+                'dim':[int(video.get(k,0)) for k in ('width','height')],
+                'duration_ms':round(float(data['format']['duration'])*1000)}
     for idx,c in enumerate(codes):
         url='https://www.instagram.com/reel/'+c+'/'
         start=time.monotonic()
         result={'case':idx+1}
         try:
-            p=subprocess.run([run,'probe-cold',url],capture_output=True,text=True,timeout=40)
-            text=re.sub(r'\x1b\[[0-9;]*m','',p.stdout+p.stderr)
-            result['rc']=p.returncode
-            for key,number in re.findall(r'\b(init_ms|lookup_ms|primary_ms|alternatives_ms|redirect_ms|recovered_header_ms|recovery_ms|inspect_ms)=(\d{1,7})\b',text):
-                result[key]=int(number)
-            for row in text.splitlines():
-                if row.startswith('{'):
-                    d=json.loads(row)
-                    if 'resolve_ms' in d:
-                        result['resolve_ms']=int(d['resolve_ms'])
-                        item=d['items'][0]
-                        result['video']=item['kind']=='video'
-                        result['audio']=item['audio'] is True
-                        result['size']=int(item.get('mp4_bytes') or 0)
-                        result['dim']=[int(x) for x in (item.get('dimensions') or [])]
-            if p.returncode:
-                result['class']=next((tag for q,tag in [('kirish kerak','login'),('yoshni','age'),('ayrim foydalanuvchi','audience'),('Yopiq','private'),('topilmadi','missing'),('chekladi','limited'),('vaqti tugadi','timeout'),('ola olmadik','unavailable')] if q in text),'other')
+            # Start with no bot settings, database, or account credentials.
+            # The interactive command takes the link on stdin, never in argv.
+            with tempfile.TemporaryDirectory(prefix='.probe-') as d:
+                env=dict(HOME=d,TEMP_DIR=d,PATH=f'{run.parent}:/usr/local/bin:/usr/bin:/bin',
+                         LC_ALL='C.UTF-8',INSTAGRAM_PUBLIC_PYTHON=str(root/'.venv/bin/python'),
+                         YT_DLP_BINARY=str(run.parent/'yt-dlp'),INSTAGRAM_PUBLIC_WORKERS='1',
+                         INSTAGRAM_AUDIO_RECOVERY_PROVIDER='instagramfix' if len(c)<=11 else 'disabled')
+                p=subprocess.run([binary,'download'],input=url+'\n',cwd=d,env=env,
+                                 capture_output=True,text=True,encoding='utf-8',timeout=32)
+                result['elapsed_ms']=round(1000*(time.monotonic()-start))
+                result['rc']=p.returncode
+                text=re.sub(r'\x1b\[[0-9;]*m','',p.stdout+p.stderr)
+                if p.returncode:
+                    result['class']=next((tag for q,tag in [('videoni ko‘rsatmadi','not_public'),('kirishni','login'),('kirish kerak','login'),('yoshni','age'),('ayrim foydalanuvchi','audience'),('Yopiq','private'),('topilmadi','missing'),('chekladi','limited'),('vaqti tugadi','timeout'),('ola olmadik','unavailable'),('Network request','network')] if q in text),'other')
+                else:
+                    lines=[json.loads(x) for x in text.splitlines() if x.startswith('{')]
+                    assert len(lines)==1
+                    row=lines[0]
+                    path=Path(d)/row['file']
+                    assert path.resolve().parent==Path(d).resolve()/'Videolar' and path.is_file() and not path.is_symlink()
+                    assert path.stat().st_size==int(row['bytes'])>0
+                    for key in ('metadata_ms','resolve_ms','first_body_ms','download_ms','total_ms','bytes'):
+                        result[key]=int(row[key])
+                    result.update(media_info(path))
+            assert not Path(d).exists()
+            result['removed']=True
         except Exception as e:
             result['error']=type(e).__name__
-        result['elapsed_ms']=int(1000*(time.monotonic()-start))
         print('DIAG probe',json.dumps(result,separators=(',',':')),flush=True)
 def formats():
     import yt_dlp
