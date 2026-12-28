@@ -1,4 +1,4 @@
-name: Compare standalone yt-dlp format listings
+name: Compare historical Python extraction metadata
 on:
   workflow_dispatch:
     inputs:
@@ -38,7 +38,16 @@ jobs:
           set -euo pipefail
           test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Run standalone yt-dlp without downloading content
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/app/full_music_source.py?ref=33a884f45d8f628e87169416bde30c7b82969433" > "$RUNNER_TEMP/historical.py"
+          echo 'c0926b15a145ee6b4da728d0c493e60e11eb0865654acdb64c364e13cb0978c9  '"$RUNNER_TEMP/historical.py" | sha256sum -c -
+          python3 - "$RUNNER_TEMP" <<'PY'
+          import base64,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          harness=pathlib.Path("scripts/compare-old.py").read_text()
+          blob=base64.b64encode((root/"historical.py").read_bytes())
+          (root/"metadata.py").write_text(harness.replace("src=sys.stdin.buffer.read()",f"import base64; src=base64.b64decode({blob!r})"))
+          PY
+      - name: Check historical Python with the installed package in isolation
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
@@ -59,4 +68,4 @@ jobs:
           remote="$DEPLOY_USER@$DEPLOY_HOST"
           item=$(jq -er '.inputs.video' "$GITHUB_EVENT_PATH")
           [[ "$item" =~ ^[a-zA-Z0-9_-]{11}$ ]]
-          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && bash -s -- '$REVISION' '$item'" < scripts/standalone-formats.sh
+          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && pkg=\$(.venv/bin/python -I -c 'import yt_dlp; print(yt_dlp.__path__[0])') && .venv/bin/python -I -S - \"\$pkg\" '$item'" < "$RUNNER_TEMP/metadata.py"
