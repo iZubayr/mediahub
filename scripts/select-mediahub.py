@@ -174,6 +174,52 @@ def check_capacities():
     raise SystemExit("The service has not confirmed all three music limits.")
 
 
+def status():
+    # Expose only release labels and startup times, never requests or raw log lines.
+    import re
+    from datetime import datetime, timezone
+    switched = start.stat().st_mtime
+    print("Launcher selection UTC", datetime.fromtimestamp(switched, tz=timezone.utc).isoformat(timespec="seconds"))
+    assert start.read_bytes() == forward and revision(start) == release
+    response = requests.get("https://zubayr.alwaysdata.net/health", timeout=15, allow_redirects=False,
+                            params={"check": int(time.time())}, headers={"Cache-Control": "no-cache"})
+    assert response.status_code == 200
+    state = response.json()
+    def label(sha):
+        return "new" if sha == release else "prior" if sha == previous else "other"
+    print("Selected new, serving", label(state["revision"]), "workers", int(state["update_worker_slots"]["capacity"]))
+    location = (Path.home() / "admin/logs/sites").resolve()
+    paths = []
+    for p in location.rglob("*"):
+        if p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(location):
+            if p.suffix not in {".gz", ".bz2", ".xz"}:
+                paths.append(p)
+    found = set()
+    recent = 0
+    for path in sorted(paths, key=lambda p: p.stat().st_mtime)[-8:]:
+        recent += int(path.stat().st_mtime >= switched)
+        with path.open("rb") as f:
+            f.seek(max(0, path.stat().st_size-(4 << 20)))
+            data = f.read(4 << 20)
+        for line in data.decode("utf-8", "replace").splitlines():
+            if "MediaHub ready" not in line:
+                continue
+            line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+            stamp = re.search(r"\b20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", line)
+            if stamp and (release in line or previous in line):
+                dt = datetime.fromisoformat(stamp[0].replace("Z", "+00:00"))
+                found.add((dt, "new" if release in line else "prior"))
+    print("Recent site log files", recent)
+    for dt, version in sorted(found)[-3:]:
+        print("MediaHub startup", dt.isoformat(timespec="seconds"), version, "after switch", dt.timestamp()>=switched-1)
+    print("Confirmed new start", any(dt.timestamp()>=switched-1 and version=="new" for dt, version in found))
+
+
+if operation == "status":
+    status()
+    sys.exit(0)
+
+
 assert revision(old / "mediahub") == previous
 if operation == "rollback":
     assert start.read_bytes() == forward and backup.is_file() and not backup.is_symlink()

@@ -5,7 +5,7 @@ on:
       operation:
         type: choice
         description: Choose the operation for this pinned release
-        options: [stage, prepare, activate, verify, rollback]
+        options: [stage, prepare, status, activate, verify, rollback]
         default: verify
         required: true
 permissions:
@@ -91,7 +91,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$OPERATION" =~ ^(prepare|activate|verify|rollback)$ ]]
+          [[ "$OPERATION" =~ ^(prepare|status|activate|verify|rollback)$ ]]
           if [[ "$OPERATION" != rollback ]]; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
           fi
