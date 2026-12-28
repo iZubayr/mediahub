@@ -23,23 +23,23 @@
   {
     "key": "music_concurrency",
     "label": "Parallel audio foydalanuvchilari",
-    "help": "Bir vaqtda nechta foydalanuvchining qidirish yoki audio so‘rovi bajariladi. Qolgan qabul qilingan so‘rovlar navbatda kutadi.",
+    "help": "Qo‘shiq qidirish va video audiosi uchun bir vaqtda ishlaydigan so‘rovlar soni. Qolganlar navbatda kutadi.",
     "min_value": 1,
-    "max_value": 4
+    "max_value": 5
   },
   {
     "key": "music_full_concurrency",
     "label": "Parallel YouTube tayyorlash",
     "help": "Bir vaqtda nechta turli qo‘shiq YouTube’dan olinib tekshiriladi. Qolgan qabul qilingan so‘rovlar navbatda kutadi.",
     "min_value": 1,
-    "max_value": 4
+    "max_value": 5
   },
   {
     "key": "audio_concurrency",
     "label": "Parallel audio ishlov berish",
-    "help": "Ovoz ajratish, tanish va qo‘shiq tayyorlash uchun umumiy og‘ir ishlar soni. 256 MiB hosting uchun 1 tavsiya qilinadi.",
+    "help": "Videodan ovoz ajratish, qo‘shiqni aniqlash va MP3 tayyorlashga ajratilgan joylar soni.",
     "min_value": 1,
-    "max_value": 4
+    "max_value": 5
   },
   {
     "key": "music_queue_size",

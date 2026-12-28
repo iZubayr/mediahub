@@ -26,6 +26,93 @@ mod transfer;
 #[path = "spec/provider.rs"]
 mod provider;
 
+/// A validated response can be paused at an audio sample boundary and
+/// resumed without a second request. Full-file consumers always call finish.
+pub(crate) struct MediaDownload {
+    response: Response,
+    file: BufWriter<tokio::fs::File>,
+    first: Option<Instant>,
+    expected: Option<u64>,
+    max: u64,
+    pub(crate) written: u64,
+}
+
+impl MediaDownload {
+    pub(crate) async fn open(it: &Item, response: Response, path: &Path, max: u64) -> Result<Self> {
+        ensure!(
+            response.status() == reqwest::StatusCode::OK
+                && !response.headers().contains_key(header::CONTENT_RANGE),
+            Problem::Unavailable
+        );
+        let length = response.content_length();
+        if let (Some(n), Some(expected)) = (length, it.mp4_bytes) {
+            ensure!(n == expected, Problem::Missing);
+        }
+        let expected = length.or(it.mp4_bytes);
+        ensure!(expected.is_none_or(|n| n <= max), Problem::Size);
+        Ok(Self {
+            response,
+            file: BufWriter::with_capacity(128 * 1024, tokio::fs::File::create(path).await?),
+            first: None,
+            expected,
+            max,
+            written: 0,
+        })
+    }
+
+    async fn next(&mut self) -> Result<Option<axum::body::Bytes>> {
+        while let Some(chunk) = self.response.chunk().await.map_err(|e| e.without_url())? {
+            if chunk.is_empty() {
+                continue;
+            }
+            self.first.get_or_insert_with(Instant::now);
+            self.written += chunk.len() as u64;
+            ensure!(self.written <= self.max, Problem::Size);
+            ensure!(
+                self.expected.is_none_or(|n| self.written <= n),
+                Problem::Missing
+            );
+            self.file.write_all(&chunk).await?;
+            return Ok(Some(chunk));
+        }
+        Ok(None)
+    }
+
+    pub(crate) async fn has_prefix(&mut self) -> Result<bool> {
+        const HEADER: usize = 256 * 1024;
+        let Some(bytes) = self
+            .response
+            .content_length()
+            .filter(|&n| n >= 2 * HEADER as u64)
+        else {
+            return Ok(false);
+        };
+        let mut header = Vec::with_capacity(HEADER);
+        while header.len() < HEADER {
+            let chunk = self.next().await?.ok_or(Problem::Missing)?;
+            header.extend_from_slice(&chunk[..chunk.len().min(HEADER - header.len())]);
+        }
+        let Some(target) = crate::mp4::music_prefix(&header, bytes) else {
+            return Ok(false);
+        };
+        while self.written < target {
+            self.next().await?.ok_or(Problem::Missing)?;
+        }
+        self.file.flush().await?;
+        Ok(self.written < bytes)
+    }
+
+    pub(crate) async fn finish(mut self) -> Result<(u64, Instant)> {
+        while self.next().await?.is_some() {}
+        ensure!(
+            self.expected.is_none_or(|n| self.written == n),
+            Problem::Missing
+        );
+        self.file.flush().await?;
+        Ok((self.written, self.first.ok_or(Problem::Missing)?))
+    }
+}
+
 pub async fn bounded(mut r: Response, max: usize) -> Fetch<Vec<u8>> {
     if r.content_length().is_some_and(|v| v > max as u64) {
         return Err(Problem::Size);
@@ -39,7 +126,7 @@ pub async fn bounded(mut r: Response, max: usize) -> Fetch<Vec<u8>> {
     }
     Ok(bytes)
 }
-pub async fn execute(cmd: &mut Command, seconds: u64, cap: usize) -> Fetch<Vec<u8>> {
+pub(crate) fn isolated_child(cmd: &mut Command) -> &mut Command {
     // Never inherit the bot's credentials or read user-level downloader config.
     for (k, _) in std::env::vars_os() {
         let n = k.to_string_lossy();
@@ -51,11 +138,13 @@ pub async fn execute(cmd: &mut Command, seconds: u64, cap: usize) -> Fetch<Vec<u
             cmd.env_remove(k);
         }
     }
-    let mut child = cmd
-        .stdin(Stdio::null())
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .kill_on_drop(true)
+}
+pub async fn execute(cmd: &mut Command, seconds: u64, cap: usize) -> Fetch<Vec<u8>> {
+    let mut child = isolated_child(cmd)
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| Problem::Tool)?;
     let mut out = child.stdout.take().unwrap().take(cap as u64 + 1);
@@ -768,33 +857,13 @@ impl App {
     async fn save_response(
         &self,
         it: &Item,
-        mut response: Response,
+        response: Response,
         path: &Path,
     ) -> Result<(u64, Instant)> {
-        ensure!(
-            response.status() == reqwest::StatusCode::OK
-                && !response.headers().contains_key(header::CONTENT_RANGE),
-            Problem::Unavailable
-        );
-        let expected = response.content_length();
-        let mut first = None;
-        let mut file = BufWriter::with_capacity(128 * 1024, tokio::fs::File::create(path).await?);
-        let mut n = 0;
-        while let Some(bytes) = response.chunk().await.map_err(|e| e.without_url())? {
-            if bytes.is_empty() {
-                continue;
-            }
-            first.get_or_insert_with(Instant::now);
-            n += bytes.len() as u64;
-            ensure!(n <= self.cfg.size, Problem::Size);
-            file.write_all(&bytes).await?;
-        }
-        ensure!(
-            expected.is_none_or(|size| size == n) && it.mp4_bytes.is_none_or(|size| size == n),
-            Problem::Missing
-        );
-        file.flush().await?;
-        Ok((n, first.ok_or(Problem::Missing)?))
+        MediaDownload::open(it, response, path, self.cfg.size)
+            .await?
+            .finish()
+            .await
     }
     pub async fn media_response(&self, item: &Item, range: Option<&str>) -> Fetch<Response> {
         let response = self.cdn_response(&item.url, range).await?;

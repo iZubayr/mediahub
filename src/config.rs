@@ -57,6 +57,7 @@ pub struct Config {
     pub song_size: u64,
     pub temp: PathBuf,
     pub ram_temp: bool,
+    pub audio_ram_bytes: u64,
     pub ffmpeg: String,
     pub probe: String,
     pub ytdlp: String,
@@ -119,6 +120,14 @@ pub fn identifier(s: &str) -> bool {
 }
 
 impl Config {
+    pub fn audio_ram_budget(&self) -> u64 {
+        if cfg!(target_os = "linux") && self.ram_temp {
+            self.audio_ram_bytes
+        } else {
+            0
+        }
+    }
+
     pub fn read() -> Result<Self> {
         Self::load(false)
     }
@@ -205,7 +214,7 @@ impl Config {
             "" => None,
             v => Some(v.parse()?),
         };
-        let updates = number("WEBHOOK_UPDATE_WORKERS", 4, 1, 8)? as usize;
+        let updates = number("WEBHOOK_UPDATE_WORKERS", 8, 1, 8)? as usize;
         let workers = number("WORKER_CONCURRENCY", 2, 1, 16)? as usize;
         let pool_min = number("DATABASE_POOL_MIN_SIZE", 2, 1, 20)? as u32;
         let pool_max = match number("DATABASE_POOL_MAX_SIZE", 0, 0, 100)? {
@@ -228,9 +237,9 @@ impl Config {
             ("music_requests_per_minute", 3),
             ("music_downloads_per_minute", 3),
             ("music_queue_size", 10),
-            ("music_concurrency", 1),
-            ("music_full_concurrency", 1),
-            ("audio_concurrency", 1),
+            ("music_concurrency", 5),
+            ("music_full_concurrency", 5),
+            ("audio_concurrency", 5),
         ]
         .into_iter()
         .map(|(k, v)| {
@@ -276,6 +285,7 @@ impl Config {
             provider,
             temp,
             ram_temp: flag("USE_RAM_TEMP", true)?,
+            audio_ram_bytes: number("AUDIO_RAM_MAX_MB", 192, 0, 1024)? << 20,
             ffmpeg,
             host: get("WEBHOOK_HOST", "0.0.0.0"),
             port: number("WEBHOOK_PORT", 8080, 1, 65535)? as u16,

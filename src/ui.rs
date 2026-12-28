@@ -46,6 +46,11 @@ fn button(label: &str, action: &str) -> Value {
     json!([{"text":label,"callback_data":format!("admin:{action}")}])
 }
 const ADMIN: &str = "🛠 Boshqaruv paneli";
+pub(crate) const SONG_LIMITS: [&str; 3] = [
+    "music_concurrency",
+    "music_full_concurrency",
+    "audio_concurrency",
+];
 type Channel = (i64, String, Option<String>, Option<String>);
 
 fn channel_ref(value: &str) -> Option<String> {
@@ -166,6 +171,25 @@ impl App {
         }
         Ok(false)
     }
+    async fn save_limits(&self, id: i64, keys: &[&str], value: i32) -> Result<()> {
+        // The shortcut changes all three gates or none, including on a DB error.
+        let _write = self.settings_lock.write().await;
+        sqlx::query(
+            "INSERT INTO mediahub_runtime_settings(setting_key,setting_value,updated_by)
+             SELECT unnest($1::text[]),$2,$3 ON CONFLICT(setting_key) DO UPDATE
+             SET setting_value=$2,updated_by=$3,updated_at=now()",
+        )
+        .bind(keys)
+        .bind(value)
+        .bind(id)
+        .execute(&self.db)
+        .await?;
+        for key in keys {
+            self.audio.resize(key, value);
+            self.settings.put((*key).into(), value, 10);
+        }
+        Ok(())
+    }
     async fn panel(&self, id: i64, action: &str, panel_id: Option<i64>) -> Result<()> {
         let mut rows = vec![];
         let (cmd, k) = action.split_once(':').unwrap_or((action, ""));
@@ -174,6 +198,7 @@ impl App {
         let valid = match cmd {
             "dotext" | "edittext" | "resettext" => definition(k).is_some(),
             "dolimit" | "editlimit" | "resetlimit" => limit(k).is_some(),
+            "songs" => action == "songs" || matches!(k, "1" | "2" | "3" | "4" | "5"),
             "texts" => k.is_empty() || TEXTS.iter().any(|d| d.group == k),
             "rmchannelid" => k.parse::<i64>().is_ok_and(|n| n > 0 && n.to_string() == k),
             _ => cmd == action,
@@ -233,9 +258,37 @@ impl App {
             }
             "limits" => {
                 text = "Limitni tanlang".into();
+                rows.push(button("🎵 Bir vaqtdagi qo‘shiqlar", "songs"));
                 for d in LIMITS.iter() {
                     rows.push(button(&d.label, &format!("editlimit:{}", d.key)))
                 }
+            }
+            "songs" => {
+                if !k.is_empty() {
+                    self.save_limits(id, &SONG_LIMITS, k.parse()?).await?;
+                }
+                back = "limits".into();
+                let [requests, youtube, audio] = self.load_settings(SONG_LIMITS).await;
+                let limit = requests.min(youtube).min(audio);
+                let (active, waiting) = self.audio.usage();
+                text = format!(
+                    "🎵 Bir vaqtdagi qo‘shiqlar — {limit}\nFaol audio so‘rovlari — {active}\nNavbatda — {waiting}\n\nSo‘rovlar — {requests}\nYouTube — {youtube}\nAudio ishlovi — {audio}\n\nSonni tanlasangiz, uchala limit birga o‘zgaradi. Boshlangan ishlar tugaydi, qolganlar navbatda kutadi."
+                );
+                if self.cfg.updates < limit as usize {
+                    text.push_str(&format!("\n\nTelegram ishchilari soni {} ta. Bu bir vaqtda bajariladigan so‘rovlarni cheklaydi.", self.cfg.updates));
+                }
+                let choices: Vec<_> = (1..=5)
+                    .map(|n| {
+                        let label = if [requests, youtube, audio] == [n; 3] {
+                            format!("✓ {n}")
+                        } else {
+                            n.to_string()
+                        };
+                        json!({"text":label, "callback_data":format!("admin:songs:{n}")})
+                    })
+                    .collect();
+                rows.push(Value::Array(choices));
+                rows.push(button("🔄 Yangilash", "songs"));
             }
             "edittext" | "resettext" | "togglecaptionlink" => {
                 let k = if cmd == "togglecaptionlink" {
@@ -270,11 +323,15 @@ impl App {
             "editlimit" | "resetlimit" => {
                 let l = limit(k).context("limit")?;
                 if cmd == "resetlimit" {
+                    let _write = self.settings_lock.write().await;
                     sqlx::query("DELETE FROM mediahub_runtime_settings WHERE setting_key=$1")
                         .bind(k)
                         .execute(&self.db)
                         .await?;
-                    self.settings.remove(k)
+                    self.settings.remove(k);
+                    if let Some(default) = self.cfg.defaults.get(k) {
+                        self.audio.resize(k, *default);
+                    }
                 }
                 back = "limits".into();
                 text = format!(
@@ -356,8 +413,7 @@ impl App {
                         .is_ok_and(|x| (l.min_value..=l.max_value).contains(&x))
                 }) =>
             {
-                sqlx::query("INSERT INTO mediahub_runtime_settings(setting_key,setting_value,updated_by) VALUES ($1,$2,$3) ON CONFLICT(setting_key) DO UPDATE SET setting_value=$2,updated_by=$3,updated_at=now()").bind(k).bind(v.parse::<i32>()?).bind(id).execute(&self.db).await?;
-                self.settings.remove(k);
+                self.save_limits(id, &[k], v.parse()?).await?;
             }
             "broadcast" => {
                 self.pending.remove(&format!("admin:{id}"));
@@ -466,6 +522,7 @@ impl App {
     }
 
     pub async fn handle(&self, v: Value) -> Result<()> {
+        let handler_started = std::time::Instant::now();
         let received = v["update_id"]
             .as_i64()
             .and_then(|id| self.arrivals.take(&id.to_string()));
@@ -482,15 +539,41 @@ impl App {
             return Ok(());
         };
         let private = self.cfg.private_admin(user, chat);
+        let access = async {
+            if user == chat {
+                sqlx::query("INSERT INTO mediahub_users(user_id,username,first_name) VALUES ($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET last_seen_at=now(),username=$2,first_name=$3,is_blocked=false WHERE mediahub_users.last_seen_at<now()-interval '1 minute' OR mediahub_users.is_blocked").bind(user).bind(from["username"].as_str()).bind(from["first_name"].as_str()).execute(&self.db).await?;
+            }
+            self.subscribed(user, Some(chat)).await
+        };
         if let Some(c) = cb {
-            let _ = self
-                .tg("answerCallbackQuery", json!({"callback_query_id":c["id"]}))
-                .await;
+            let answer = self.tg("answerCallbackQuery", json!({"callback_query_id":c["id"]}));
+            let data = c["data"].as_str().unwrap_or("");
+            if user == chat
+                && (data.starts_with("music:") || data.starts_with("audio:"))
+                && m["from"]["id"] == self.cfg.bot
+                && m["reply_markup"]["inline_keyboard"]
+                    .as_array()
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .filter_map(Value::as_array)
+                            .flatten()
+                            .any(|b| b["callback_data"] == data)
+                    })
+            {
+                // Telegram's button acknowledgement is independent of access
+                // checks. The latter must still complete before any work.
+                let action = async {
+                    if access.await? {
+                        self.audio_action(user, data, received, handler_started)
+                            .await?;
+                    }
+                    Ok(())
+                };
+                return tokio::join!(biased; answer, action).1;
+            }
+            let _ = answer.await;
         }
-        if user == chat {
-            sqlx::query("INSERT INTO mediahub_users(user_id,username,first_name) VALUES ($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET last_seen_at=now(),username=$2,first_name=$3,is_blocked=false WHERE mediahub_users.last_seen_at<now()-interval '1 minute' OR mediahub_users.is_blocked").bind(user).bind(from["username"].as_str()).bind(from["first_name"].as_str()).execute(&self.db).await?;
-        }
-        if !self.subscribed(user, Some(chat)).await? {
+        if !access.await? {
             return Ok(());
         }
         if let Some(c) = cb {
@@ -508,18 +591,6 @@ impl App {
                     return Ok(());
                 };
                 return self.panel(user, action, Some(message_id)).await;
-            } else if user == chat
-                && m["from"]["id"] == self.cfg.bot
-                && m["reply_markup"]["inline_keyboard"]
-                    .as_array()
-                    .is_some_and(|rows| {
-                        rows.iter()
-                            .filter_map(Value::as_array)
-                            .flatten()
-                            .any(|b| b["callback_data"] == data)
-                    })
-            {
-                return self.audio_action(user, data, m).await;
             }
             return Ok(());
         }

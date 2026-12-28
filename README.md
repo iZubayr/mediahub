@@ -2,6 +2,12 @@
 
 [Rust botini ishga tushirish va Telegramga yetkazish vaqtini o‘lchash](RUST_SPEED.md) · [Rust sinovlari](TESTS.md)
 
+**Rust botida** `/admin → ⚙️ Limitlar → 🎵 Bir vaqtdagi qo‘shiqlar` orqali 1 dan 5 gacha tanlang. Standart holatda bir vaqtda 5 ta audio so‘rovi bajariladi. Oltinchisi bo‘sh joyni kutadi. Oldin bazaga saqlangan limitlar bo‘lsa, yangi qiymatni panelda bir marta tanlang.
+
+Rust ikkala audio tugmasi uchun MP3 faylni kodlaydi va tekshiradi. Linux’da audio uchun vaqtinchalik fayllar ko‘pi bilan 192 MiB RAM band qilishi mumkin. Joy yetmasa disk ishlatiladi. [O‘lchovlar va sozlash](MUSIC_SPEED.md) · [Jurnal tahlili](examples/music_stats.rs)
+
+## Avvalgi Python versiyasi
+
 [Python va Rust versiyalari, tezlikni o‘lchash va xavfsiz sinov](PERFORMANCE.md)
 
 Qo‘shiqni tayyorlashda YouTube ishchi jarayoni parallel tayyorlash limiti 1

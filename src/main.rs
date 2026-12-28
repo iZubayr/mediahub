@@ -304,6 +304,7 @@ fn log_targets() -> tracing_subscriber::filter::Targets {
     // SQLx 0.8 logs both the name and the value of unknown URL options.
     Targets::new()
         .with_default(LevelFilter::INFO)
+        .with_target("symphonia", LevelFilter::OFF)
         .with_target("sqlx_postgres::options::parse", LevelFilter::OFF)
 }
 

@@ -1,7 +1,7 @@
 use crate::{
     App,
     config::identifier,
-    extract::{bounded, downloader, execute},
+    extract::{MediaDownload, bounded, downloader, execute},
     media::*,
     state::hash,
     telegram::escape,
@@ -11,14 +11,22 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{LazyLock, Mutex},
     time::Duration,
 };
-use tokio::{process::Command, sync::Semaphore, time::timeout};
+use tokio::{
+    process::Command,
+    sync::{Mutex as AsyncMutex, Notify, oneshot},
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
+
+#[path = "music_timing.rs"]
+mod music_timing;
+use music_timing::{Stage, Timing};
+#[path = "mp3.rs"]
+mod codec;
+use codec::mp3;
 
 #[cfg(test)]
 #[path = "spec/sound.rs"]
@@ -29,24 +37,53 @@ mod sound;
 mod recordings;
 
 #[derive(Default)]
-struct Slots(Mutex<HashMap<usize, Arc<Semaphore>>>);
+struct Occupancy {
+    running: usize,
+    limit: Option<usize>,
+}
+
+#[derive(Default)]
+struct Slots {
+    counts: Mutex<Occupancy>,
+    front: AsyncMutex<()>,
+    changed: Notify,
+}
+
+struct Slot<'a>(&'a Slots);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.counts.lock().unwrap().running -= 1;
+        self.0.changed.notify_one();
+    }
+}
+
 impl Slots {
-    async fn take(&self, n: i32) -> tokio::sync::OwnedSemaphorePermit {
+    fn resize(&self, limit: i32) {
+        let mut counts = self.counts.lock().unwrap();
+        let new = limit.max(1) as usize;
+        if counts.limit.replace(new) != Some(new) {
+            self.changed.notify_one();
+        }
+    }
+
+    fn running(&self) -> usize {
+        self.counts.lock().unwrap().running
+    }
+
+    async fn take(&self, fallback: i32) -> Slot<'_> {
+        // Tokio's mutex queues waiters FIFO. Only the front one sleeps on
+        // changed, so a cancelled request cannot consume someone else's slot.
+        let _front = self.front.lock().await;
         loop {
-            let pool: Vec<_> = {
-                let mut map = self.0.lock().unwrap();
-                (0..n.max(1) as usize)
-                    .map(|i| {
-                        map.entry(i)
-                            .or_insert_with(|| Arc::new(Semaphore::new(1)))
-                            .clone()
-                    })
-                    .collect()
-            };
-            let tasks = pool.into_iter().map(|s| Box::pin(s.acquire_owned()));
-            if let (Ok(permit), _, _) = futures_util::future::select_all(tasks).await {
-                return permit;
+            {
+                let mut counts = self.counts.lock().unwrap();
+                if counts.running < counts.limit.unwrap_or(fallback.max(1) as usize) {
+                    counts.running += 1;
+                    return Slot(self);
+                }
             }
+            self.changed.notified().await;
         }
     }
 }
@@ -54,12 +91,30 @@ impl Slots {
 pub struct Queue {
     users: Mutex<HashSet<i64>>,
     rate: Mutex<HashMap<(i64, bool), (u64, i32)>>,
-    active: AtomicUsize,
     music: Slots,
     heavy: Slots,
     youtube: Slots,
 }
 impl Queue {
+    pub(crate) fn resize(&self, key: &str, value: i32) {
+        match key {
+            "music_concurrency" => self.music.resize(value),
+            "music_full_concurrency" => self.youtube.resize(value),
+            "audio_concurrency" => self.heavy.resize(value),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn usage(&self) -> (usize, usize) {
+        let active = self.music.running();
+        let admitted = self.users.lock().unwrap().len();
+        (active, admitted.saturating_sub(active))
+    }
+
+    pub(crate) fn processing(&self) -> (usize, usize) {
+        (self.youtube.running(), self.heavy.running())
+    }
+
     fn allow(&self, user: i64, find: bool, limit: i32) -> bool {
         let minute = now() / 60;
         let mut rate = self.rate.lock().unwrap();
@@ -73,7 +128,6 @@ struct Waiting<'a>(&'a Queue, i64);
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.0.users.lock().unwrap().remove(&self.1);
-        self.0.active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 pub fn buttons(s: &Source, i: usize, music: bool) -> Value {
@@ -185,42 +239,36 @@ fn ffmpeg(binary: &str, src: &Path) -> Command {
     .args(["-map", "0:a:0", "-vn", "-sn", "-dn"]);
     c
 }
-async fn mp3(binary: &str, src: &Path, out: &Path, seconds: u64, max: u64) -> Result<()> {
-    let mut c = ffmpeg(binary, src);
-    c.args([
-        "-map_metadata",
-        "-1",
-        "-c:a",
-        "libmp3lame",
-        "-b:a",
-        "160k",
-        "-fs",
-        &(max + 1).to_string(),
-        "-y",
-    ])
-    .arg(out);
-    execute(&mut c, seconds, 1024).await?;
-    let n = tokio::fs::metadata(out).await?.len();
-    ensure!(n > 0 && n <= max, Problem::Size);
-    Ok(())
-}
 impl App {
-    pub async fn audio_action(&self, user: i64, data: &str, _message: &Value) -> Result<()> {
+    pub async fn audio_action(
+        &self,
+        user: i64,
+        data: &str,
+        received: Option<std::time::Instant>,
+        handler_started: std::time::Instant,
+    ) -> Result<()> {
+        let mut timing = Timing::new();
+        timing.handler_started = Some(handler_started);
         let Some((find, src, i)) = parse_button(data) else {
             return Ok(());
         };
         if find && !self.cfg.music {
             return Ok(());
         }
-        let slots = self.setting("music_concurrency").await;
-        let limit = self
-            .setting(if find {
-                "music_requests_per_minute"
-            } else {
-                "music_downloads_per_minute"
-            })
+        let [slots, limit, queue, _, _] = self
+            .load_settings([
+                "music_concurrency",
+                if find {
+                    "music_requests_per_minute"
+                } else {
+                    "music_downloads_per_minute"
+                },
+                "music_queue_size",
+                "audio_concurrency",
+                "music_full_concurrency",
+            ])
             .await;
-        let cap = slots + self.setting("music_queue_size").await;
+        let cap = slots + queue;
         let accepted = {
             let mut users = self.audio.users.lock().unwrap();
             if users.len() >= cap as usize
@@ -230,7 +278,6 @@ impl App {
                 false
             } else {
                 users.insert(user);
-                self.audio.active.fetch_add(1, Ordering::Relaxed);
                 true
             }
         };
@@ -248,24 +295,26 @@ impl App {
             .await?;
             return Ok(());
         }
-        let _waiting = Waiting(&self.audio, user);
-        let status = self
-            .say(
-                user,
-                &self
-                    .text(if find {
-                        "music_searching"
-                    } else {
-                        "post_audio_preparing"
-                    })
-                    .await,
-            )
-            .await?;
-        let _work = self.audio.music.take(slots).await;
-        match self.audio_for(user, &src, i, find, status).await {
-            Ok(()) => {
+        let waiting = Waiting(&self.audio, user);
+        let (ready, notice) = oneshot::channel();
+        let work = async {
+            // The status message can finish after sendAudio. Its cleanup
+            // must not occupy an admission or count as a queued song.
+            let _waiting = waiting;
+            timing.enter(Stage::Queue);
+            let _work = self.audio.music.take(slots).await;
+            let result = self
+                .audio_for(user, &src, i, find.then_some(ready), &mut timing)
+                .await;
+            timing.report(received, result.is_ok());
+            result
+        };
+        let (result, status) = self.audio_progress(user, find, notice, work).await;
+        match result {
+            Ok(()) if status != 0 => {
                 self.delete(user, status).await;
             }
+            Ok(()) => {}
             Err(e) => {
                 let key = match e.downcast_ref::<Problem>() {
                     Some(Problem::Audio) => "music_no_audio",
@@ -280,7 +329,7 @@ impl App {
                     .copied()
                     .map(Problem::message)
                     .unwrap_or("");
-                self.edit(
+                self.status_notice(
                     user,
                     status,
                     &self.text(key).await.replace("{detail}", detail),
@@ -290,47 +339,134 @@ impl App {
         }
         Ok(())
     }
-    pub async fn audio_for(
+    async fn preparing_text(&self, track: &Value) -> String {
+        self.text("music_preparing")
+            .await
+            .replace("{title}", track["title"].as_str().unwrap_or_default())
+            .replace("{artist}", track["artist"].as_str().unwrap_or_default())
+            .replace("<b>", "")
+            .replace("</b>", "")
+    }
+    async fn audio_progress(
+        &self,
+        user: i64,
+        find: bool,
+        mut ready: oneshot::Receiver<Value>,
+        work: impl Future<Output = Result<()>>,
+    ) -> (Result<()>, i64) {
+        tokio::pin!(work);
+        if !self.cfg.progress_delay.is_zero() {
+            tokio::select! {
+                biased;
+                result = &mut work => return (result, 0),
+                _ = sleep(self.cfg.progress_delay) => {}
+            }
+        }
+        let track = ready.try_recv().ok();
+        let notice = async {
+            let text = if let Some(t) = &track {
+                self.preparing_text(t).await
+            } else {
+                self.text(if find {
+                    "music_searching"
+                } else {
+                    "post_audio_preparing"
+                })
+                .await
+            };
+            self.say(user, &text).await
+        };
+        // Keep sending the audio while collecting the ID of any in-flight
+        // progress message. Never let a failed notification cancel delivery.
+        let notice = timeout(Duration::from_secs(2), notice);
+        tokio::pin!(notice);
+        let status = tokio::select! {
+            biased;
+            id = &mut notice => id.ok().and_then(Result::ok).unwrap_or(0),
+            result = &mut work => return (result, notice.await.ok().and_then(Result::ok).unwrap_or(0)),
+        };
+        if status != 0 && track.is_none() && find && self.cfg.full {
+            let edit = async {
+                if let Ok(t) = ready.await {
+                    self.edit(user, status, &self.preparing_text(&t).await)
+                        .await;
+                }
+            };
+            tokio::select! {
+                biased;
+                result = &mut work => return (result, status),
+                _ = edit => {}
+            }
+        }
+        (work.await, status)
+    }
+    pub(crate) async fn post_audio(&self, user: i64, src: &Source, i: usize) -> Result<()> {
+        let mut timing = Timing::new();
+        let result = self.audio_for(user, src, i, None, &mut timing).await;
+        timing.report(None, result.is_ok());
+        result
+    }
+    async fn audio_for(
         &self,
         user: i64,
         src: &Source,
         i: usize,
-        find: bool,
-        status: i64,
+        ready: Option<oneshot::Sender<Value>>,
+        timing: &mut Timing,
     ) -> Result<()> {
+        let find = ready.is_some();
+        timing.find = find;
+        timing.enter(Stage::Resolve);
         let r = self
             .resolve(src, self.cfg.private_admin(user, user))
             .await?;
+        timing.public = !r.session && !src.scoped();
+        timing.metadata_hit = r.metadata_hit;
+        timing.verified = find && self.cfg.full && self.cfg.verify;
         let it = r
             .items
             .get(i)
             .filter(|v| v.video && v.valid())
             .context("video")?;
         ensure!(it.audible != Some(false), Problem::Audio);
-        let key = hash(format!(
-            "audio:v3:{}:{}:{i}:{find}",
-            self.cfg.bot,
-            src.link()
-        ));
+        // Match the public video cache only after checking current access.
+        // Never reuse a different slide, unverified identity, or session.
+        let canonical = if timing.public
+            && src.kind == "p"
+            && r.items.len() == 1
+            && it.audible == Some(true)
+            && Self::same_video(src, it)
+        {
+            Self::video_alias(src)
+        } else {
+            None
+        };
+        let link = canonical.unwrap_or_else(|| src.link());
+        let key = hash(format!("audio:v3:{}:{link}:{i}:{find}", self.cfg.bot));
         let guard = self.resolving.lock_for(&key);
+        timing.enter(Stage::SourceLock);
         let _guard = guard.lock().await;
         let ttl = if r.session { 0 } else { self.cfg.full_ttl };
-        if !find {
+        let Some(ready) = ready else {
+            timing.enter(Stage::FileCache);
             let fields = json!({"chat_id":user,"title":"Video audiosi","performer":format!("@{}",self.username),"caption":self.caption(src).await,"parse_mode":"HTML"});
             if self
                 .cached(&key, ttl, "sendAudio", "audio", &fields)
                 .await?
             {
+                timing.accepted("file_id");
                 return Ok(());
             }
+            timing.enter(Stage::HeavyQueue);
             let heavy = self
                 .audio
                 .heavy
                 .take(self.setting("audio_concurrency").await)
                 .await;
-            let dir = self.scratch(self.cfg.size * 2)?;
+            let mut dir = self.scratch(self.source_space(it) + self.cfg.size, timing)?;
             let src_path = dir.path().join("source.mp4");
-            self.save_media(it, &src_path).await?;
+            timing.enter(Stage::Video);
+            timing.video_bytes = self.save_media(it, &src_path).await?.0;
             let out = dir.path().join("audio.mp3");
             mp3(
                 &self.cfg.ffmpeg,
@@ -338,13 +474,19 @@ impl App {
                 &out,
                 self.cfg.process,
                 self.cfg.size,
+                None,
+                timing,
             )
             .await?;
             drop(heavy);
+            dir.ready("source.mp4", &out).await;
+            timing.enter(Stage::Upload);
             let id = self.send_audio(&out, &fields, "Instagram.mp3").await?;
+            timing.accepted("upload");
             self.put_file(&key, &id, "audio", ttl).await;
             return Ok(());
-        }
+        };
+        timing.enter(Stage::ResultCache);
         let cache = self.cfg.music_ttl > 0 && !r.session;
         let cached = if cache {
             sqlx::query_scalar::<_,Value>("SELECT payload FROM mediahub_audio_result_cache WHERE cache_key=$1 AND expires_at>now() AND updated_at>now()-$2::bigint*interval '1 second'").bind(&key).bind(self.cfg.music_ttl as i64).fetch_optional(&self.db).await?
@@ -352,56 +494,61 @@ impl App {
             None
         };
         let track = if let Some(v) = cached {
+            timing.result_hit = true;
             v
         } else {
-            let _heavy = self
+            timing.enter(Stage::HeavyQueue);
+            let heavy = self
                 .audio
                 .heavy
                 .take(self.setting("audio_concurrency").await)
                 .await;
-            let dir = self.scratch(self.cfg.size)?;
+            let dir = self.scratch(self.source_space(it), timing)?;
             let src_path = dir.path().join("source.mp4");
             let t = timeout(Duration::from_secs(self.cfg.music_timeout), async {
-                self.save_media(it, &src_path).await?;
-                for start in [0, 12] {
-                    if let Some(track) = self.recognize(&src_path, start).await? {
-                        return Ok::<_, anyhow::Error>(track);
-                    }
+                timing.enter(Stage::Video);
+                let response = self.media_response(it, None).await?;
+                let (pcm, pending) = self
+                    .first_sample(it, response, &src_path, timing.public, timing)
+                    .await?;
+                if let Some(track) = self.match_sample(pcm, timing).await? {
+                    return Ok::<_, anyhow::Error>(track);
+                }
+                if let Some(rest) = pending {
+                    timing.enter(Stage::Video);
+                    timing.video_bytes = rest.finish().await?.0;
+                }
+                if let Some(track) = self.recognize(&src_path, 12, timing).await? {
+                    return Ok(track);
                 }
                 Err(Problem::Missing.into())
             })
             .await
             .map_err(|_| Problem::Timeout)??;
+            drop(heavy);
+            timing.enter(Stage::ResultCache);
             if cache {
                 let _=sqlx::query("INSERT INTO mediahub_audio_result_cache(cache_key,payload,expires_at) VALUES($1,$2,now()+$3::bigint*interval '1 second') ON CONFLICT(cache_key) DO UPDATE SET payload=$2,expires_at=EXCLUDED.expires_at,updated_at=now()")
                     .bind(&key).bind(&t).bind(self.cfg.music_ttl as i64).execute(&self.db).await;
             }
             t
         };
+        drop(_guard);
         let title = track["title"].as_str().context("title")?;
         let artist = track["artist"].as_str().context("artist")?;
-        let found = self
-            .text("music_found")
-            .await
-            .replace("{title}", &escape(title))
-            .replace("{artist}", &escape(artist));
-        if self.cfg.full {
-            let status_text = self
-                .text("music_preparing")
-                .await
-                .replace("{title}", title)
-                .replace("{artist}", artist)
-                .replace("<b>", "")
-                .replace("</b>", "");
-            self.edit(user, status, &status_text).await;
+        let failure = if self.cfg.full {
+            let _ = ready.send(track.clone());
             let outcome = timeout(
                 Duration::from_secs(self.cfg.full_timeout),
-                self.song(user, &track, ttl),
+                self.song(user, &track, ttl, timing),
             )
             .await;
-            if matches!(outcome, Ok(Ok(()))) {
+            // Cache storage may time out after Telegram has confirmed the
+            // upload. The user should not then receive a failure message.
+            if matches!(outcome, Ok(Ok(()))) || timing.delivered() {
                 return Ok(());
             }
+            timing.failed();
             let why = match outcome {
                 Ok(Err(e)) if e.downcast_ref() == Some(&Problem::Limited) => {
                     "music_source_unavailable"
@@ -409,17 +556,55 @@ impl App {
                 Ok(Err(e)) if e.downcast_ref() == Some(&Problem::Missing) => "full_music_not_found",
                 _ => "full_music_error",
             };
-            self.tg("sendMessage",json!({"chat_id":user,"text":format!("{found}\n{}",escape(&self.text(why).await)),"parse_mode":"HTML"})).await?;
+            Some(why)
         } else {
-            self.tg(
-                "sendMessage",
-                json!({"chat_id":user,"text":found,"parse_mode":"HTML"}),
-            )
-            .await?;
+            None
+        };
+        timing.enter(Stage::Text);
+        let mut found = self
+            .text("music_found")
+            .await
+            .replace("{title}", &escape(title))
+            .replace("{artist}", &escape(artist));
+        if let Some(why) = failure {
+            found.push('\n');
+            found.push_str(&escape(&self.text(why).await));
         }
+        self.tg(
+            "sendMessage",
+            json!({"chat_id":user,"text":found,"parse_mode":"HTML"}),
+        )
+        .await?;
+        timing.accepted("text");
         Ok(())
     }
-    async fn recognize(&self, path: &Path, start: u64) -> Result<Option<Value>> {
+    async fn first_sample(
+        &self,
+        it: &Item,
+        response: reqwest::Response,
+        path: &Path,
+        public: bool,
+        timing: &mut Timing,
+    ) -> Result<(Vec<u8>, Option<MediaDownload>)> {
+        let mut data = MediaDownload::open(it, response, path, self.cfg.size).await?;
+        if public && it.audible == Some(true) && it.mp4_bytes.is_some() && data.has_prefix().await?
+        {
+            timing.video_bytes = data.written;
+            // FFmpeg can exit successfully at a truncated packet. Only a
+            // complete 12 s mono sample at 16 kHz is usable before EOF.
+            if let Ok(pcm) = self.sample(path, 0, timing).await
+                && pcm.len() == 384000
+            {
+                return Ok((pcm, Some(data)));
+            }
+            timing.enter(Stage::Video);
+        }
+        timing.video_bytes = data.finish().await?.0;
+        Ok((self.sample(path, 0, timing).await?, None))
+    }
+    async fn sample(&self, path: &Path, start: u64, timing: &mut Timing) -> Result<Vec<u8>> {
+        timing.enter(Stage::Sample);
+        timing.samples += 1;
         let mut cmd = ffmpeg(&self.cfg.ffmpeg, path);
         cmd.args([
             "-ss",
@@ -434,15 +619,29 @@ impl App {
             "s16le",
             "pipe:1",
         ]);
-        let pcm = execute(&mut cmd, 20, 384000)
+        Ok(execute(&mut cmd, 20, 384000)
             .await
-            .map_err(|_| Problem::Audio)?;
+            .map_err(|_| Problem::Audio)?)
+    }
+    async fn recognize(
+        &self,
+        path: &Path,
+        start: u64,
+        timing: &mut Timing,
+    ) -> Result<Option<Value>> {
+        let pcm = self.sample(path, start, timing).await?;
+        self.match_sample(pcm, timing).await
+    }
+    async fn match_sample(&self, pcm: Vec<u8>, timing: &mut Timing) -> Result<Option<Value>> {
         let ms = pcm.len() / 32;
+        timing.enter(Stage::Fingerprint);
         let Some(uri) =
             tokio::task::spawn_blocking(move || crate::fingerprint::signature(&pcm)).await?
         else {
             return Ok(None);
         };
+        timing.enter(Stage::Shazam);
+        timing.lookups += 1;
         let uuid = || Uuid::new_v4().to_string().to_uppercase();
         let url = format!(
             "https://amp.shazam.com/discovery/v5/en-US/GB/iphone/-/tag/{}/{}?sync=true&webv3=true&sampling=true&connected=&shazamapiversion=v3&sharehub=true&hubv5minorversion=v5.1&hidelb=true&video=v3",
@@ -477,10 +676,28 @@ impl App {
             json!({"title":clean("title")?,"artist":clean("subtitle")?,"id":clean("key")?}),
         ))
     }
-    fn scratch(&self, bytes: u64) -> std::io::Result<crate::scratch::Scratch> {
-        crate::scratch::Scratch::new(&self.cfg.temp, self.cfg.ram_temp, bytes)
+    fn source_space(&self, it: &Item) -> u64 {
+        // MediaDownload checks both Content-Length and the actual bytes
+        // against this size before handing data to the audio pipeline.
+        it.mp4_bytes.unwrap_or(self.cfg.size).min(self.cfg.size)
     }
-    async fn song(&self, chat: i64, t: &Value, ttl: u64) -> Result<()> {
+    fn song_output_limit(&self) -> u64 {
+        // 160 kbit/s CBR plus two seconds for the seek header and padding.
+        self.cfg
+            .song_size
+            .min(self.cfg.size)
+            .min((self.cfg.duration + 2) * 20_000)
+    }
+    fn scratch(&self, bytes: u64, timing: &mut Timing) -> std::io::Result<crate::scratch::Scratch> {
+        let dir = crate::scratch::Scratch::new(&self.cfg.temp, self.cfg.audio_ram_budget(), bytes)?;
+        if dir.in_ram() {
+            timing.ram_dirs += 1;
+        } else {
+            timing.disk_dirs += 1;
+        }
+        Ok(dir)
+    }
+    async fn song(&self, chat: i64, t: &Value, ttl: u64, timing: &mut Timing) -> Result<()> {
         let title = t["title"].as_str().context("title")?;
         let artist = t["artist"].as_str().context("artist")?;
         let label = format!("{title} - {artist}");
@@ -489,24 +706,45 @@ impl App {
             self.cfg.bot, self.cfg.verify, t["id"]
         ));
         let lock = self.resolving.lock_for(&key);
-        let _guard = lock.lock().await;
         let fields = json!({"chat_id":chat,"title":label,"performer":format!("@{}",self.username)});
-        if self
-            .cached(&key, ttl, "sendAudio", "audio", &fields)
-            .await?
-        {
-            return Ok(());
-        }
+        let mut rejected = None;
+        let _guard = loop {
+            timing.enter(Stage::SongLock);
+            let guard = lock.lock().await;
+            timing.enter(Stage::FileCache);
+            let Some(id) = self.get_file(&key, ttl).await else {
+                break guard;
+            };
+            if rejected.as_ref() == Some(&id) {
+                break guard;
+            }
+            // Serialize only preparation. Independent cached sends to different
+            // chats can proceed together. A 400 rechecks for a fresh ID.
+            drop(guard);
+            timing.enter(Stage::FileApi);
+            if self
+                .send_file_id(&key, &id, "sendAudio", "audio", &fields)
+                .await?
+            {
+                timing.accepted("file_id");
+                return Ok(());
+            }
+            rejected = Some(id);
+        };
+        timing.enter(Stage::YoutubeQueue);
         let _slot = self
             .audio
             .youtube
             .take(self.setting("music_full_concurrency").await)
             .await;
+        let tool = crate::scratch::reserve_tool().await;
+        timing.enter(Stage::Search);
         let mut search = downloader(&self.cfg.ytdlp);
         search
             .args(["--flat-playlist", "-J", "--"])
             .arg(format!("ytsearch10:{artist} - {title} full audio"));
         let entries: Value = serde_json::from_slice(&execute(&mut search, 40, 2 << 20).await?)?;
+        drop(tool);
         let mut ids: Vec<_> = entries["entries"]
             .as_array()
             .context("search")?
@@ -514,17 +752,23 @@ impl App {
             .filter_map(|e| candidate(e, title, artist, self.cfg.duration))
             .collect();
         ids.sort_by_key(|v| std::cmp::Reverse(v.0));
+        let mut seen = HashSet::new();
+        ids.retain(|(_, id)| seen.insert(id.clone()));
+        timing.candidates = ids.len();
         for (_, id) in ids.into_iter().take(3) {
+            timing.enter(Stage::HeavyQueue);
             let heavy = self
                 .audio
                 .heavy
                 .take(self.setting("audio_concurrency").await)
                 .await;
-            let temp = self.scratch(self.cfg.song_size * 2)?;
-            match self.prepare(&id, t, temp.path()).await {
+            let mut temp = self.scratch(self.cfg.song_size + self.song_output_limit(), timing)?;
+            timing.attempts += 1;
+            match self.prepare(&id, t, temp.path(), timing).await {
                 Ok(out) => {
                     drop(heavy);
                     drop(_slot);
+                    temp.ready("input.media", &out).await;
                     let filename = format!(
                         "{}.mp3",
                         label
@@ -533,7 +777,9 @@ impl App {
                             .take(100)
                             .collect::<String>()
                     );
+                    timing.enter(Stage::Upload);
                     let file = self.send_audio(&out, &fields, &filename).await?;
+                    timing.accepted("upload");
                     self.put_file(&key, &file, "audio", ttl).await;
                     return Ok(());
                 }
@@ -543,7 +789,16 @@ impl App {
         }
         bail!(Problem::Missing)
     }
-    async fn prepare(&self, id: &str, track: &Value, dir: &Path) -> Result<PathBuf> {
+    async fn prepare(
+        &self,
+        id: &str,
+        track: &Value,
+        dir: &Path,
+        timing: &mut Timing,
+    ) -> Result<PathBuf> {
+        timing.enter(Stage::YoutubeQueue);
+        let tool = crate::scratch::reserve_tool().await;
+        timing.enter(Stage::Download);
         let mut cmd = downloader(&self.cfg.ytdlp);
         let path = dir.join("input.media");
         cmd.args([
@@ -563,25 +818,32 @@ impl App {
         .arg("--")
         .arg(format!("https://www.youtube.com/watch?v={id}"));
         execute(&mut cmd, self.cfg.full_timeout, 65536).await?;
+        drop(tool);
         ensure!(
             tokio::fs::metadata(&path).await?.len() <= self.cfg.song_size,
             Problem::Size
         );
-        let mut cmd = Command::new(&self.cfg.probe);
-        cmd.args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file,pipe",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(&path);
-        let duration = String::from_utf8(execute(&mut cmd, 15, 1024).await?)?
-            .trim()
-            .parse::<f64>()?;
+        timing.enter(Stage::Probe);
+        let duration = if let Some(duration) = codec::duration(&path).await {
+            duration
+        } else {
+            timing.probe_fallback = true;
+            let mut cmd = Command::new(&self.cfg.probe);
+            cmd.args([
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "csv=p=0",
+            ])
+            .arg(&path);
+            String::from_utf8(execute(&mut cmd, 15, 1024).await?)?
+                .trim()
+                .parse::<f64>()?
+        };
         ensure!(
             (60.0..=self.cfg.duration as f64).contains(&duration),
             "duration"
@@ -589,7 +851,7 @@ impl App {
         if self.cfg.verify {
             for offset in [duration as u64 / 4, duration as u64 / 2] {
                 let actual = self
-                    .recognize(&path, offset)
+                    .recognize(&path, offset, timing)
                     .await?
                     .context("verification")?;
                 ensure!(actual["id"] == track["id"], "wrong song")
@@ -601,12 +863,11 @@ impl App {
             &path,
             &out,
             self.cfg.process,
-            self.cfg.song_size.min(self.cfg.size),
+            self.song_output_limit(),
+            Some(duration),
+            timing,
         )
         .await?;
-        let mut check = ffmpeg(&self.cfg.ffmpeg, &out);
-        check.args(["-f", "null", "-"]);
-        execute(&mut check, self.cfg.process, 1024).await?;
         Ok(out)
     }
 }
@@ -622,7 +883,7 @@ mod tests {
         assert!(parse_button("audio:post:stories:test:3").is_none());
     }
     #[tokio::test]
-    async fn ffmpeg_produces_audio() {
+    async fn rust_produces_audio() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("tone.mp4");
         let out = dir.path().join("track.mp3");
@@ -639,7 +900,9 @@ mod tests {
         ])
         .arg(&src);
         execute(&mut cmd, 15, 1024).await.unwrap();
-        mp3("ffmpeg", &src, &out, 15, 1 << 20).await.unwrap();
+        mp3("unused", &src, &out, 15, 1 << 20, None, &mut Timing::new())
+            .await
+            .unwrap();
         assert!(std::fs::metadata(out).unwrap().len() > 30000);
     }
 }

@@ -358,19 +358,37 @@ impl App {
         }
         Ok(true)
     }
+    #[cfg(test)]
     async fn take_update(&self) -> Result<Option<(i64, Option<Value>, Option<i64>)>> {
+        self.claim_update(true).await
+    }
+    async fn claim_update(
+        &self,
+        allow_audio: bool,
+    ) -> Result<Option<(i64, Option<Value>, Option<i64>)>> {
         Ok(sqlx::query_as("WITH next AS (
             SELECT u.update_id FROM mediahub_webhook_updates u WHERE u.bot_id=$1 AND u.status IN ('queued','interrupted')
+            AND ($2 OR COALESCE(u.payload #>> '{callback_query,data}', '') !~ '^(music|audio):')
             AND NOT EXISTS (SELECT FROM mediahub_webhook_updates other WHERE other.bot_id=$1 AND other.ordering_key=u.ordering_key AND
             (other.status='processing' OR (other.status IN ('queued','interrupted') AND other.update_id<u.update_id)))
             ORDER BY u.update_id FOR UPDATE OF u SKIP LOCKED LIMIT 1)
             UPDATE mediahub_webhook_updates u SET status='processing',claimed_at=now() FROM next WHERE u.bot_id=$1 AND u.update_id=next.update_id
-            RETURNING u.update_id,u.payload,u.chat_id").bind(self.cfg.bot).fetch_optional(&self.db).await?)
+            RETURNING u.update_id,u.payload,u.chat_id").bind(self.cfg.bot).bind(allow_audio).fetch_optional(&self.db).await?)
     }
     async fn process_update(&self) -> Result<bool> {
-        let Some((id, payload, chat)) = self.take_update().await? else {
+        // Reserve before the SQL claim, never after it. Otherwise concurrent
+        // workers could all claim audio, leaving no one to handle /admin.
+        let permit = self.audio_updates.try_acquire().ok();
+        let Some((id, payload, chat)) = self.claim_update(permit.is_some()).await? else {
             return Ok(false);
         };
+        if !payload
+            .as_ref()
+            .and_then(|v| v["callback_query"]["data"].as_str())
+            .is_some_and(|s| s.starts_with("music:") || s.starts_with("audio:"))
+        {
+            drop(permit);
+        }
         self.update_count.fetch_add(1, Ordering::Relaxed);
         let task = async {
             if let Some(v) = payload {

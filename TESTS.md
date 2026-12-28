@@ -2,6 +2,20 @@
 
 ## Hozirgi Rust to‘plami
 
+2026-12-28 holatida Linux x64 da **1 515 ta asosiy sinov** bor. Dastur uchun 1 485 ta va buyruq qatori uchun 30 ta. Shulardan 355 tasi PostgreSQL bilan ishlaydi. Rust 1.95.0 da barchasi o‘tdi. Jurnal tahlilining 3 ta alohida sinovini qo‘shganda 1 518 ta bo‘ladi.
+
+Keyingi 18 ta sinov bir vaqtda beshta so‘rovni bajarish, oltinchisini navbatga olish, admin panel orqali limitni o‘zgartirish, ruxsatlar, sozlamalar va RAM yetmaganda ishlashni tekshiradi. 8 tasi alohida PostgreSQL sxemasidan foydalanadi. [Parallel yuklama va xotira o‘lchovlari](MUSIC_SPEED.md#beshta-faol-yuklash) alohida keltirilgan.
+
+## 2026-12-28 dagi dastlabki MP3 bosqichi
+
+2026-12-28 kungi mahalliy musiqa o‘zgarishlaridan keyin Linux x64 uchun **1 497 ta Rust sinovi** bor. Asosiy dasturda 1 467 ta, buyruq qatorida 30 ta. PostgreSQL talab qiladigan 347 ta sinov shu sonning ichida.
+
+Yangi 34 ta sinovdan 19 tasi PostgreSQL va mahalliy Telegram bilan kesh, kirish ruxsati, kechikish hamda takroriy yuborishni tekshiradi. Yana 8 tasi MP4 sarlavhasiga, 6 tasi namuna olish, stek hajmi va MP3 kodlashga, bittasi jurnal maxfiyligiga tegishli. Sakkizta mavjud audio format sinovi ham kuchaytirildi. [Musiqa tezligi va o‘lchov chegaralari](MUSIC_SPEED.md) alohida berilgan.
+
+Linux x64 da 1 497 ta asosiy sinov Rust 1.95.0 bilan `debug` rejimida hamda mahalliy `release` rejimida bajarildi. Windows’da audio va MP4 bo‘yicha 37 ta hamda PostgreSQL bilan musiqa yo‘li bo‘yicha 19 ta tanlangan sinov o‘tdi. Ular Linux soniga qo‘shilmaydi. [Jurnal tahlili](examples/music_stats.rs) uchun yana 3 ta alohida sinov bor. Ularni `cargo test --locked --example music_stats` orqali ishga tushirish mumkin. Ular guruhlash, p95, rangli jurnal satrlari va to‘liq bo‘lmagan yozuvlarni tekshiradi.
+
+## 2026-12-25 dagi to‘plam
+
 2026-12-25 holatiga Linux x64 uchun **1 463 ta Rust sinovi** bor. Asosiy dastur uchun 1 433 ta, buyruq qatori uchun 30 ta. Shulardan **328 tasi** alohida PostgreSQL bazasini talab qiladi.
 
 30 ta yangi sinovdan 17 tasi navbatdagi uzilishlarni va bir xabarda bir nechta havolani tekshiradi. Ular orasida tasdiq yo‘qolishi, qayta yozish paytida birinchi tranzaksiyaning yakunlanishi, ishchi almashishi va yuborilgan faylning takrorlanmasligi bor. Yana 10 ta sinov ulashish havolasidagi to‘liq kod, kirish cheklovi va video mosligini, 3 tasi esa Instagram 403 javobidagi aniq sababni tekshiradi.
@@ -30,9 +44,10 @@ Rust, Cargo, FFmpeg va FFprobe kerak. FFmpeg va FFprobe buyruqlari `PATH` orqali
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo test --locked --example music_stats
 ```
 
-`cargo test --locked` PostgreSQL talab qiladigan testlarni o‘tkazib yuboradi. Linux’da bunday sinovlar soni 328 ta. Barcha testlarni bajarish uchun `TEST_DATABASE_URL` ni **alohida test bazasiga** yo‘naltiring. Quyidagi misollardagi foydalanuvchi, port va baza nomini o‘z muhitingizga moslang.
+`cargo test --locked` Linux’da 1 160 ta testni bajaradi va PostgreSQL talab qiladigan 355 ta sinovni o‘tkazib yuboradi. Barcha testlarni bajarish uchun `TEST_DATABASE_URL` ni **alohida test bazasiga** yo‘naltiring. Quyidagi misollardagi foydalanuvchi, port va baza nomini o‘z muhitingizga moslang.
 
 Linux uchun buyruqlar
 

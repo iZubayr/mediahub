@@ -112,6 +112,11 @@ cases! { invalid;
     too_short_song("MUSIC_FULL_MAX_DURATION_SECONDS","59");
     too_long_song("MUSIC_FULL_MAX_DURATION_SECONDS","1201");
     too_large_song("MUSIC_FULL_MAX_SIZE_MB","49");
+    excessive_audio_ram("AUDIO_RAM_MAX_MB","1025");
+    negative_audio_ram("AUDIO_RAM_MAX_MB","-1");
+    too_many_songs("MUSIC_CONCURRENCY","6");
+    too_many_full_downloads("MUSIC_FULL_CONCURRENCY","6");
+    too_many_audio_conversions("AUDIO_CONCURRENCY","6");
     no_upload_budget("MAX_MEDIA_SIZE_MB","0");
     too_large_upload("MAX_MEDIA_SIZE_MB","51");
     no_download_deadline("DOWNLOAD_TIMEOUT_SECONDS","0");
@@ -238,6 +243,28 @@ fn independent_upload_and_song_budgets() {
     ])
     .unwrap();
     assert_eq!((c.size, c.song_size), (52_428_800, 25_165_824));
+}
+#[test]
+fn old_limits_and_disabled_audio_ram_are_still_supported() {
+    let c = read(&[
+        ("MUSIC_CONCURRENCY", "4"),
+        ("AUDIO_CONCURRENCY", "2"),
+        ("MUSIC_FULL_CONCURRENCY", "1"),
+        ("WEBHOOK_UPDATE_WORKERS", "4"),
+        ("USE_RAM_TEMP", "false"),
+    ])
+    .unwrap();
+    assert_eq!(c.updates, 4);
+    assert_eq!(c.defaults["music_concurrency"], 4);
+    assert_eq!(c.defaults["audio_concurrency"], 2);
+    assert_eq!(c.defaults["music_full_concurrency"], 1);
+    assert_eq!(c.audio_ram_budget(), 0);
+    assert_eq!(
+        read(&[("AUDIO_RAM_MAX_MB", "0")])
+            .unwrap()
+            .audio_ram_budget(),
+        0
+    );
 }
 #[test]
 fn disable_all_shared_media_caches() {

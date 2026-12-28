@@ -33,6 +33,9 @@ struct Telegram {
     responses: HashMap<String, VecDeque<Value>>,
     delays: HashMap<String, Duration>,
     video_response: Option<std::time::Instant>,
+    audio_response: Option<std::time::Instant>,
+    audio_pause: Option<Arc<Semaphore>>,
+    audio_started: usize,
 }
 struct World {
     app: App,
@@ -47,6 +50,16 @@ impl World {
             "/{method}",
             post(
                 move |Path(method): Path<String>, Json(payload): Json<Value>| async move {
+                    if method == "sendAudio" {
+                        let pause = {
+                            let mut state = log.lock().unwrap();
+                            state.audio_started += 1;
+                            state.audio_pause.clone()
+                        };
+                        if let Some(pause) = pause {
+                            pause.acquire().await.unwrap().forget();
+                        }
+                    }
                     let delay = log.lock().unwrap().delays.get(&method).copied();
                     if let Some(delay) = delay {
                         tokio::time::sleep(delay).await;
@@ -54,6 +67,9 @@ impl World {
                     let mut mock = log.lock().unwrap();
                     if method == "sendVideo" {
                         mock.video_response = Some(std::time::Instant::now());
+                    }
+                    if method == "sendAudio" {
+                        mock.audio_response = Some(std::time::Instant::now());
                     }
                     mock.sent.push((method.clone(), payload));
                     let reply = mock
@@ -249,6 +265,7 @@ mod resilience;
 mod bot;
 
 mod delivery;
+mod music;
 
 mod verified_video;
 

@@ -1,5 +1,7 @@
 # Rust botida videoni Telegramga tez yetkazish
 
+«Qo‘shiqni topish» va «Video audiosi» tugmalari uchun [alohida o‘lchovlar](MUSIC_SPEED.md) bor. Ularda Shazam izi, audio qidirish, Rust’da MP3 tayyorlash, kesh va Telegram javobining vaqtlari ajratilgan.
+
 ## Jo‘natish tartibi
 
 Bot avval postga kirishni tekshiradi. Oldin yuborilgan faylning `file_id` qiymati o‘z-o‘zidan ruxsat bermaydi. Yopiq sessiyalar umumiy keshga yozilmaydi.
@@ -49,6 +51,9 @@ cargo build --release --locked
 | `INSTAGRAM_STREAM_FIRST` | `true` | Mos bitta video uchun MP4 tekshiruvini yuborish oqimi bilan birlashtiradi. URL birinchi bo‘lib sinaladi. |
 | `TELEGRAM_PROGRESS_DELAY_MS` | `900` | Bitta post uchun bo‘sh ishchi bo‘lsa yoki xabarda bir nechta post bo‘lsa, bot ularni holat xabarini kutmasdan navbatga oladi. Ish cho‘zilsa, ishchi holat xabarini chiqaradi. `0` darhol xabar berishni yoqadi. |
 | `USE_RAM_TEMP` | `true` | Linux’da audio uchun yetarli joy bo‘lsa `/dev/shm` ichida yopiq papka ochadi. Aks holda `TEMP_DIR` ishlatiladi. Oddiy video diskka yozilmaydi. |
+| `AUDIO_RAM_MAX_MB` | `192` | Barcha audio ishlariga birgalikda ajratiladigan vaqtinchalik fayllar chegarasi, MiB hisobida. `0` faqat diskdan foydalanadi. |
+| `WEBHOOK_UPDATE_WORKERS` | `8` | Standart qiymatda audio so‘rovlari 7 tagacha ishchi oladi. Bitta ishchi boshqa buyruqlar uchun qoladi. |
+| `MUSIC_CONCURRENCY`, `MUSIC_FULL_CONCURRENCY`, `AUDIO_CONCURRENCY` | `5` | Audio so‘rovlari, YouTube va audio ishlovi. [Admin panelida](MUSIC_SPEED.md#beshta-faol-yuklash) uchalasini 1 dan 5 gacha birga o‘zgartirish mumkin. Bazada saqlangan qiymatlar ustun turadi. |
 | `TELEGRAM_BOT_API_BASE` | `https://api.telegram.org` | Standart xizmat Cloud Bot API. Mahalliy xizmat uchun faqat loopback HTTP manzili va port qabul qilinadi. |
 
 Yordamchi 120 soniya ishlatilmaganda ham yopilmaydi. 24 ta muvaffaqiyatli so‘rovdan, 10 daqiqalik tanaffusdan yoki manba rad javobidan so‘ng faqat anonim mijoz yangilanadi. Jarayon uzilsa Rust yangi yordamchini keyingi so‘rovda yoki navbatdagi 5 soniyalik tekshiruvda ochadi. Muddati tugagan so‘rovning javobi keyingi foydalanuvchiga o‘tmaydi.

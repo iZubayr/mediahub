@@ -437,7 +437,7 @@ impl App {
         };
         self.send_file_id(key, &id, method, kind, fields).await
     }
-    async fn send_file_id(
+    pub(crate) async fn send_file_id(
         &self,
         key: &str,
         id: &str,
@@ -795,7 +795,7 @@ impl App {
                 if j.audio {
                     progress.await;
                     if r.items[i].video {
-                        self.audio_for(j.chat, &src, i, false, j.status).await?
+                        self.post_audio(j.chat, &src, i).await?
                     }
                 } else {
                     Self::with_progress(self.upload(j, &delivery, i, primed.take()), progress)

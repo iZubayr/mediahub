@@ -75,6 +75,32 @@ fn track(tag: &[u8; 4], extended: bool, prefix: &[u8]) -> Vec<u8> {
     atom(b"trak", &[prefix, &mdia].concat(), extended)
 }
 
+fn prefix(version: u8, scale: u32, ticks: u64, bytes: u64, expected: Option<u64>) {
+    let mut header = vec![version];
+    header.resize(if version == 1 { 20 } else { 12 }, 0);
+    header.extend_from_slice(&scale.to_be_bytes());
+    if version == 1 {
+        header.extend_from_slice(&ticks.to_be_bytes());
+    } else {
+        header.extend_from_slice(&(ticks as u32).to_be_bytes());
+    }
+    let movie = atom(b"moov", &atom(b"mvhd", &header, false), true);
+    assert_eq!(super::music_prefix(&movie, bytes), expected);
+    for i in 0..movie.len() {
+        assert_eq!(super::music_prefix(&movie[..i], bytes), None);
+    }
+}
+cases! { prefix;
+    mp4_music_v0(0, 1000, 40000, 6000000, Some(2400000));
+    mp4_music_v1(1, 100000000, 6000000000, 6000000, Some(1600000));
+    mp4_music_unknown_version(2, 1000, 40000, 6000000, None);
+    mp4_music_zero_scale(0, 0, 40000, 6000000, None);
+    mp4_music_unknown_duration(1, 1000, u64::MAX, 6000000, None);
+    mp4_music_short(0, 1000, 23999, 6000000, None);
+    mp4_music_tiny(0, 1000, 40000, 300000, None);
+    mp4_music_overflow(1, 1000, 40000, u64::MAX, None);
+}
+
 fn handlers(tags: &[&[u8; 4]], extended: bool, audio: Option<bool>) {
     let body = tags
         .iter()

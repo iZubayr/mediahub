@@ -34,13 +34,28 @@ async fn health(State(app): State<App>) -> Result<Json<Value>, StatusCode> {
     ) {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
+    let db_ms = start.elapsed().as_millis();
+    let [requests, youtube, audio] = tokio::time::timeout(
+        Duration::from_secs(3),
+        app.load_settings(crate::ui::SONG_LIMITS),
+    )
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let (active, waiting) = app.audio.usage();
+    let (youtube_active, audio_active) = app.audio.processing();
+    let (reserved, peak, tools) = crate::scratch::usage();
     Ok(Json(
-        json!({"status":"ok","database":"ok","database_ms":start.elapsed().as_millis(),"mode":"webhook","runtime":"rust",
+        json!({"status":"ok","database":"ok","database_ms":db_ms,"mode":"webhook","runtime":"rust",
             "delivery":"stream","workers":"embedded","revision":crate::REVISION,
             "resident_extractors":app.public_worker.capacity(),
             "telegram_api":if app.cfg.telegram_base == crate::config::CLOUD_BOT_API {"cloud"} else {"local"},
             "media_worker_slots":{"active":app.job_count.load(Ordering::Relaxed),"capacity":app.cfg.workers},
             "update_worker_slots":{"active":app.update_count.load(Ordering::Relaxed),"capacity":app.cfg.updates},
+            "music_slots":{"active":active, "waiting":waiting,"capacity":requests,
+                "youtube_active":youtube_active, "audio_active":audio_active,
+                "youtube_capacity":youtube,"audio_capacity":audio},
+            "audio_memory":{"limit_mib":app.cfg.audio_ram_budget() >> 20,
+                "reserved_kib":reserved >> 10,"peak_reserved_kib":peak >> 10,"tracked_tools":tools},
             "database_pool":{"size":app.db.size(),"idle":app.db.num_idle(),"max_size":app.cfg.pool_max},
             "public_story_provider":app.cfg.provider,"owner_alerts_enabled":app.cfg.alerts.is_some(),
             "full_music_verification":if app.cfg.verify{"fingerprint"}else{"metadata"}

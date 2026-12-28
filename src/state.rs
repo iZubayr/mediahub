@@ -104,9 +104,11 @@ pub struct Inner {
     pub relays: Arc<Semaphore>,
     pub job_count: AtomicUsize,
     pub update_count: AtomicUsize,
+    pub audio_updates: Semaphore,
     pub audio: crate::audio::Queue,
     pub messages: Cache<String>,
     pub settings: Cache<i32>,
+    pub settings_lock: tokio::sync::RwLock<()>,
     pub alerts: Cache<bool>,
 }
 impl App {
@@ -138,6 +140,13 @@ impl App {
         public_worker: crate::public_worker::Pool,
     ) -> Self {
         let slots = cfg.workers.clamp(1, 3);
+        // Keep a general-purpose worker when all five music slots and
+        // the short in-process queue are occupied. Respect smaller pools.
+        let audio_updates = if cfg.updates > 5 {
+            cfg.updates - 1
+        } else {
+            cfg.updates
+        };
         Self(Arc::new(Inner {
             cfg,
             db,
@@ -163,9 +172,11 @@ impl App {
             relays: Arc::new(Semaphore::new(2)),
             job_count: AtomicUsize::new(0),
             update_count: AtomicUsize::new(0),
+            audio_updates: Semaphore::new(audio_updates),
             audio: Default::default(),
             messages: Cache::new(100),
             settings: Cache::new(16),
+            settings_lock: Default::default(),
             alerts: Cache::new(32),
         }))
     }
@@ -175,6 +186,9 @@ impl App {
     // A cold request needs all these limits. Keep each key's own expiry
     // and admin invalidation, but acquire just one connection for misses.
     pub(crate) async fn load_settings<const N: usize>(&self, keys: [&str; N]) -> [i32; N] {
+        // An older database read must not overwrite an admin change after
+        // that change has committed and woken queued audio requests.
+        let _read = self.settings_lock.read().await;
         let cached = keys.map(|key| self.settings.get(key));
         let missing: Vec<_> = keys
             .iter()
@@ -204,6 +218,7 @@ impl App {
             let v = crate::ui::limit(key).map_or(v, |def| v.clamp(def.min_value, def.max_value));
             // A transient database error must not prime other settings with defaults.
             if cacheable {
+                self.audio.resize(key, v);
                 self.settings.put(key.into(), v, 10);
             }
             v

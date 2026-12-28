@@ -84,6 +84,34 @@ fn find_box<'a>(mut input: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
         }
     }
 }
+
+// A complete front-loaded movie header lets us estimate a useful first
+// read. Variable bitrate means that only the decoder can confirm the sample.
+pub(crate) fn music_prefix(header: &[u8], bytes: u64) -> Option<u64> {
+    let movie = find_box(header, b"moov")?;
+    let mvhd = find_box(movie, b"mvhd")?;
+    let read32 = |start| -> Option<u32> {
+        Some(u32::from_be_bytes(
+            mvhd.get(start..start + 4)?.try_into().ok()?,
+        ))
+    };
+    let (scale, ticks) = match mvhd.first()? {
+        0 => (read32(12)?, u64::from(read32(16)?)),
+        1 => (
+            read32(20)?,
+            u64::from_be_bytes(mvhd.get(24..32)?.try_into().ok()?),
+        ),
+        _ => return None,
+    };
+    let seconds = ticks.checked_div(u64::from(scale))?;
+    if !(24..=3600).contains(&seconds) {
+        return None;
+    }
+    // Budget four extra seconds for bitrate variation. Avoid an extra
+    // decoder invocation when it could save less than 256 KiB.
+    let target = bytes.checked_mul(16)?.div_ceil(seconds).max(256 * 1024);
+    (bytes.saturating_sub(target) >= 256 * 1024).then_some(target)
+}
 #[derive(Debug, PartialEq, Eq)]
 struct Tracks {
     audio: bool,
