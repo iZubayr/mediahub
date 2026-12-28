@@ -2,7 +2,7 @@ use super::*;
 use axum::{Json, Router, body::Bytes, http::HeaderMap, routing::post};
 use std::sync::Mutex;
 
-async fn delivery_attempts(code: u16, expect: &[&str]) {
+async fn delivery_attempts(code: u16, stream_first: bool, expect: &[&str]) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let capture = calls.clone();
     let base = crate::regressions::server(Router::new().route(
@@ -39,6 +39,7 @@ async fn delivery_attempts(code: u16, expect: &[&str]) {
     let mut app = crate::regressions::app();
     let inner = Arc::get_mut(&mut app.0).unwrap();
     inner.cfg.file_ttl = 0;
+    inner.cfg.stream_first = stream_first;
     inner.cfg.telegram_base = base;
     inner.telegram = format!("{}/bot{}", inner.cfg.telegram_base, inner.cfg.token);
     inner.telegram_http = crate::state::bot_client(&inner.cfg).unwrap();
@@ -88,10 +89,11 @@ async fn delivery_attempts(code: u16, expect: &[&str]) {
 }
 
 async_cases! { delivery_attempts;
-    url_first_even_if_a_stream_is_ready(200, &["url", "url"]);
-    explicit_rejection_replays_bytes_and_remembers_exact_url(400, &["url","multipart","multipart"]);
-    ambiguous_result_never_uploads_again(0, &["url", "url"]);
-    no_fallback_after_server_error(502, &["url", "url"]);
-    no_fallback_after_rate_limit(429, &["url", "url"]);
-    no_fallback_after_forbidden(403, &["url", "url"]);
+    stream_first_reuses_each_open_body_once(200, true, &["multipart", "multipart"]);
+    url_first_when_stream_first_is_disabled(200, false, &["url", "url"]);
+    explicit_rejection_replays_bytes_and_remembers_exact_url(400, false, &["url","multipart","multipart"]);
+    ambiguous_result_never_uploads_again(0, false, &["url", "url"]);
+    no_fallback_after_server_error(502, false, &["url", "url"]);
+    no_fallback_after_rate_limit(429, false, &["url", "url"]);
+    no_fallback_after_forbidden(403, false, &["url", "url"]);
 }

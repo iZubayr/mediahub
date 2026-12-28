@@ -201,6 +201,21 @@ fn mp4_size(status: StatusCode, headers: &header::HeaderMap) -> Option<u64> {
 }
 
 impl Tracks {
+    fn quality(&self) -> (u64, u64) {
+        let (w, h) = self.dimensions.unwrap_or_default();
+        (u64::from(w) * u64::from(h), self.mp4_bytes.unwrap_or(0))
+    }
+    fn improves(&self, item: &Item, limit: u64) -> bool {
+        if !self.audio || self.mp4_bytes.is_some_and(|n| n == 0 || n > limit) {
+            return false;
+        }
+        let current = Tracks {
+            audio: item.audible == Some(true),
+            dimensions: item.dimensions,
+            mp4_bytes: item.mp4_bytes,
+        };
+        !current.audio || (self.dimensions.is_some() && self.quality() > current.quality())
+    }
     fn apply(self, item: &mut Item) {
         item.audible = Some(self.audio);
         item.dimensions = self.dimensions;
@@ -238,20 +253,34 @@ where
     Fut: Future<Output = Option<Tracks>>,
 {
     use futures_util::{StreamExt, stream};
-    let mut attempts = stream::iter(urls.iter().take(3).cloned())
-        .map(|url| {
+    let mut attempts = stream::iter(urls.iter().take(3).cloned().enumerate())
+        .map(|(index, url)| {
             let check = probe(url.clone());
-            async move { (url, check.await) }
+            async move { (index, url, check.await) }
         })
-        .buffered(if single { 3 } else { 1 });
-    while let Some((url, meta)) = attempts.next().await {
-        if let Some(meta) = meta
-            && meta.audio
-        {
-            return Some((url, meta));
+        .buffer_unordered(if single { 3 } else { 1 });
+    let mut best = None;
+    let mut rank = None;
+    // A slow CDN must not hide an already verified higher quality variant.
+    let budget = Duration::from_millis(if single { 1500 } else { 15000 });
+    let _ = tokio::time::timeout(budget, async {
+        while let Some((index, url, meta)) = attempts.next().await {
+            if let Some(meta) = meta
+                && meta.audio
+            {
+                let q = (meta.quality(), std::cmp::Reverse(index));
+                if rank.is_none_or(|old| q > old) {
+                    rank = Some(q);
+                    best = Some((url, meta));
+                }
+                if !single {
+                    break;
+                }
+            }
         }
-    }
-    None
+    })
+    .await;
+    best
 }
 
 impl App {
@@ -365,6 +394,9 @@ impl App {
             meta.apply(it);
         }
         if it.audible != Some(false) {
+            if single {
+                self.prefer_rendition(it).await;
+            }
             return;
         }
         self.inspect_alternatives(s, it, single).await;
@@ -372,7 +404,9 @@ impl App {
     async fn inspect_alternatives(&self, s: &Source, it: &mut Item, single: bool) {
         let start = Instant::now();
         let alternate = audible_variant(&it.alternatives, single, |url| async move {
-            self.inspect_tracks(&url).await
+            self.inspect_tracks(&url)
+                .await
+                .filter(|m| m.mp4_bytes.is_none_or(|n| (1..=self.cfg.size).contains(&n)))
         })
         .await;
         tracing::info!(
@@ -524,10 +558,52 @@ impl App {
         item.audible == Some(false) && self.can_replace_audio(item, true)
     }
     pub(crate) async fn prime_scoped(&self, item: &mut Item) -> Fetch<Option<Primed>> {
-        match self.prime(item).await {
-            Err(Problem::Missing) => Ok(None),
-            result => result,
+        let stream = match self.prime(item).await {
+            Err(Problem::Missing) => None,
+            result => result?,
+        };
+        if stream.is_none() {
+            self.check_scoped_variants(item).await;
+            Ok(None)
+        } else if self.prefer_rendition(item).await {
+            Ok(None)
+        } else {
+            Ok(stream)
         }
+    }
+
+    pub(crate) async fn check_scoped_variants(&self, item: &mut Item) {
+        if let Some(meta) = self.inspect_tracks(&item.url).await {
+            meta.apply(item);
+        }
+        self.prefer_rendition(item).await;
+    }
+
+    // Omitted dimensions on the direct MP4 formats make list order
+    // unreliable. Reuse the primary socket unless a verified, audible
+    // alternative wins. Timeouts keep the best result already available.
+    async fn prefer_rendition(&self, item: &mut Item) -> bool {
+        if item.alternatives.is_empty() {
+            return false;
+        }
+        let current = &*item;
+        let best = audible_variant(&current.alternatives, true, |url| async move {
+            if cdn_origin(&url) != Some(Cdn::Instagram) || url == current.url {
+                return None;
+            }
+            self.inspect_tracks(&url)
+                .await
+                .filter(|meta| meta.improves(current, self.cfg.size))
+        })
+        .await;
+        if let Some((url, meta)) = best {
+            item.alternatives.retain(|u| u != &url);
+            item.alternatives
+                .push(std::mem::replace(&mut item.url, url));
+            meta.apply(item);
+            return true;
+        }
+        false
     }
     pub(crate) async fn prepare_stream(
         &self,
@@ -550,7 +626,7 @@ impl App {
             // alternatives, never attach the old body to a replacement URL.
             drop(stream);
             self.inspect_alternatives(source, item, true).await;
-        } else {
+        } else if !self.prefer_rendition(item).await {
             *slot = Some(stream);
         }
         Ok(true)

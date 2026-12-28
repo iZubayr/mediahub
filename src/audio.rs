@@ -27,6 +27,8 @@ use music_timing::{Stage, Timing};
 #[path = "mp3.rs"]
 mod codec;
 use codec::mp3;
+#[path = "video_buttons.rs"]
+mod video_buttons;
 
 #[cfg(test)]
 #[path = "spec/sound.rs"]
@@ -35,6 +37,10 @@ mod sound;
 #[cfg(test)]
 #[path = "spec/recordings.rs"]
 mod recordings;
+
+#[cfg(test)]
+#[path = "spec/music_reliability.rs"]
+mod music_reliability;
 
 #[derive(Default)]
 struct Occupancy {
@@ -164,6 +170,37 @@ fn words(s: &str) -> HashSet<String> {
         .map(String::from)
         .collect()
 }
+fn provider_blocked(err: &anyhow::Error) -> bool {
+    matches!(
+        err.downcast_ref::<Problem>(),
+        Some(Problem::Login | Problem::Limited)
+    )
+}
+
+fn listen_link(id: Option<&str>, title: &str, artist: &str) -> String {
+    if let Some(id) = id.filter(|id| id.len() == 11 && identifier(id)) {
+        return format!("https://www.youtube.com/watch?v={id}");
+    }
+    let mut link = url::Url::parse("https://www.youtube.com/results").unwrap();
+    link.query_pairs_mut()
+        .append_pair("search_query", &format!("{artist} - {title}"));
+    link.into()
+}
+
+fn retry_offsets(duration: Option<f64>) -> Vec<u64> {
+    // Use full 12 s windows where possible. On short clips an offset of
+    // exactly 12 s often yielded an empty or unusably short sample.
+    match duration
+        .filter(|v| v.is_finite() && *v > 0.)
+        .map(|v| v as u64)
+    {
+        Some(0..=12) => vec![],
+        Some(n @ 13..=21) => vec![(n - 12).max(2)],
+        Some(n @ 22..=29) => vec![n - 12, (n - 12) / 2],
+        Some(n) => vec![12, (n - n / 3).min(n - 12)],
+        None => vec![12],
+    }
+}
 fn candidate(entry: &Value, title: &str, artist: &str, max: u64) -> Option<(usize, String)> {
     let id = entry["id"].as_str()?;
     let seconds = entry["duration"].as_f64()?;
@@ -244,12 +281,20 @@ impl App {
         &self,
         user: i64,
         data: &str,
+        message: &Value,
         received: Option<std::time::Instant>,
         handler_started: std::time::Instant,
     ) -> Result<()> {
         let mut timing = Timing::new();
         timing.handler_started = Some(handler_started);
-        let Some((find, src, i)) = parse_button(data) else {
+        let Some((find, src, i)) = self.button_target(user, data, message) else {
+            if data.contains(":link:") {
+                self.say(
+                    user,
+                    "Bu tugma eskirgan. Instagram havolasini qayta yuboring.",
+                )
+                .await?;
+            }
             return Ok(());
         };
         if find && !self.cfg.music {
@@ -417,9 +462,7 @@ impl App {
         let find = ready.is_some();
         timing.find = find;
         timing.enter(Stage::Resolve);
-        let r = self
-            .resolve(src, self.cfg.private_admin(user, user))
-            .await?;
+        let r = self.resolve_button_media(src, user).await?;
         timing.public = !r.session && !src.scoped();
         timing.metadata_hit = r.metadata_hit;
         timing.verified = find && self.cfg.full && self.cfg.verify;
@@ -518,8 +561,10 @@ impl App {
                     timing.enter(Stage::Video);
                     timing.video_bytes = rest.finish().await?.0;
                 }
-                if let Some(track) = self.recognize(&src_path, 12, timing).await? {
-                    return Ok(track);
+                for at in retry_offsets(codec::duration(&src_path).await) {
+                    if let Some(track) = self.recognize(&src_path, at, timing).await? {
+                        return Ok(track);
+                    }
                 }
                 Err(Problem::Missing.into())
             })
@@ -536,11 +581,14 @@ impl App {
         drop(_guard);
         let title = track["title"].as_str().context("title")?;
         let artist = track["artist"].as_str().context("artist")?;
+        let mut best_id = None;
         let failure = if self.cfg.full {
             let _ = ready.send(track.clone());
             let outcome = timeout(
                 Duration::from_secs(self.cfg.full_timeout),
-                self.song(user, &track, ttl, timing),
+                // The recognized commercial track has its own key. Never cache
+                // the private source, its extracted audio, or its recognition.
+                self.song(user, &track, self.cfg.full_ttl, timing, &mut best_id),
             )
             .await;
             // Cache storage may time out after Telegram has confirmed the
@@ -550,9 +598,7 @@ impl App {
             }
             timing.failed();
             let why = match outcome {
-                Ok(Err(e)) if e.downcast_ref() == Some(&Problem::Limited) => {
-                    "music_source_unavailable"
-                }
+                Ok(Err(e)) if provider_blocked(&e) => "music_source_unavailable",
                 Ok(Err(e)) if e.downcast_ref() == Some(&Problem::Missing) => "full_music_not_found",
                 _ => "full_music_error",
             };
@@ -570,11 +616,17 @@ impl App {
             found.push('\n');
             found.push_str(&escape(&self.text(why).await));
         }
-        self.tg(
-            "sendMessage",
-            json!({"chat_id":user,"text":found,"parse_mode":"HTML"}),
-        )
-        .await?;
+        let mut msg = json!({"chat_id":user,"text":found,"parse_mode":"HTML"});
+        if failure.is_some() {
+            let label = if best_id.is_some() {
+                "▶️ YouTube’da tinglash"
+            } else {
+                "🔎 YouTube’da qidirish"
+            };
+            msg["reply_markup"] = json!({"inline_keyboard":[[{"text":label,
+                "url":listen_link(best_id.as_deref(),title,artist)}]]});
+        }
+        self.tg("sendMessage", msg).await?;
         timing.accepted("text");
         Ok(())
     }
@@ -697,7 +749,14 @@ impl App {
         }
         Ok(dir)
     }
-    async fn song(&self, chat: i64, t: &Value, ttl: u64, timing: &mut Timing) -> Result<()> {
+    async fn song(
+        &self,
+        chat: i64,
+        t: &Value,
+        ttl: u64,
+        timing: &mut Timing,
+        best_id: &mut Option<String>,
+    ) -> Result<()> {
         let title = t["title"].as_str().context("title")?;
         let artist = t["artist"].as_str().context("artist")?;
         let label = format!("{title} - {artist}");
@@ -731,6 +790,26 @@ impl App {
             }
             rejected = Some(id);
         };
+        let filename = format!(
+            "{}.mp3",
+            label
+                .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")
+                .chars()
+                .take(100)
+                .collect::<String>()
+        );
+        if let Some(path) = self.library_song(t, timing).await {
+            timing.enter(Stage::Upload);
+            self.send_audio(&path, &fields, &filename).await?;
+            timing.accepted("library");
+            return Ok(());
+        }
+        // Recheck the file cache and licensed library on every request,
+        // including waiters for a song just denied by the upstream service.
+        if let Some(id) = self.denied_songs.get(&key) {
+            *best_id = Some(id);
+            bail!(Problem::Limited);
+        }
         timing.enter(Stage::YoutubeQueue);
         let _slot = self
             .audio
@@ -755,6 +834,8 @@ impl App {
         let mut seen = HashSet::new();
         ids.retain(|(_, id)| seen.insert(id.clone()));
         timing.candidates = ids.len();
+        *best_id = ids.first().map(|(_, id)| id.clone());
+        let mut last_error = None;
         for (_, id) in ids.into_iter().take(3) {
             timing.enter(Stage::HeavyQueue);
             let heavy = self
@@ -769,25 +850,63 @@ impl App {
                     drop(heavy);
                     drop(_slot);
                     temp.ready("input.media", &out).await;
-                    let filename = format!(
-                        "{}.mp3",
-                        label
-                            .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")
-                            .chars()
-                            .take(100)
-                            .collect::<String>()
-                    );
                     timing.enter(Stage::Upload);
                     let file = self.send_audio(&out, &fields, &filename).await?;
                     timing.accepted("upload");
                     self.put_file(&key, &file, "audio", ttl).await;
                     return Ok(());
                 }
-                Err(e) if e.downcast_ref() == Some(&Problem::Limited) => return Err(e),
-                _ => continue,
+                Err(e) if provider_blocked(&e) => {
+                    if let Some(id) = best_id.as_ref() {
+                        self.denied_songs.put(key.clone(), id.clone(), 45);
+                    }
+                    return Err(e);
+                }
+                Err(e) => last_error = Some(e),
             }
         }
-        bail!(Problem::Missing)
+        Err(last_error.unwrap_or_else(|| Problem::Missing.into()))
+    }
+    async fn library_song(&self, track: &Value, timing: &mut Timing) -> Option<PathBuf> {
+        let id = track["id"].as_str().filter(|id| numeric(id))?;
+        if self.cfg.music_library.is_empty() {
+            return None;
+        }
+        let path = Path::new(&self.cfg.music_library).join(format!("{id}.mp3"));
+        let meta = tokio::fs::symlink_metadata(&path).await.ok()?;
+        if !meta.is_file() || !(1..=self.cfg.song_size.min(self.cfg.size)).contains(&meta.len()) {
+            return None;
+        }
+        timing.enter(Stage::HeavyQueue);
+        let _permit = self
+            .audio
+            .heavy
+            .take(self.setting("audio_concurrency").await)
+            .await;
+        timing.enter(Stage::Validate);
+        let duration = codec::library_duration(&path, self.cfg.duration).await?;
+        self.verify_song(&path, duration, track, timing)
+            .await
+            .ok()?;
+        Some(path)
+    }
+    async fn verify_song(
+        &self,
+        path: &Path,
+        duration: f64,
+        track: &Value,
+        timing: &mut Timing,
+    ) -> Result<()> {
+        if self.cfg.verify {
+            for offset in [duration as u64 / 4, duration as u64 / 2] {
+                let actual = self
+                    .recognize(path, offset, timing)
+                    .await?
+                    .context("verification")?;
+                ensure!(actual["id"] == track["id"], "wrong song")
+            }
+        }
+        Ok(())
     }
     async fn prepare(
         &self,
@@ -848,15 +967,7 @@ impl App {
             (60.0..=self.cfg.duration as f64).contains(&duration),
             "duration"
         );
-        if self.cfg.verify {
-            for offset in [duration as u64 / 4, duration as u64 / 2] {
-                let actual = self
-                    .recognize(&path, offset, timing)
-                    .await?
-                    .context("verification")?;
-                ensure!(actual["id"] == track["id"], "wrong song")
-            }
-        }
+        self.verify_song(&path, duration, track, timing).await?;
         let out = dir.join("song.mp3");
         mp3(
             &self.cfg.ffmpeg,

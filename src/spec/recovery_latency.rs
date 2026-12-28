@@ -138,6 +138,33 @@ fn candidate(audio: bool) -> Tracks {
 }
 
 #[tokio::test]
+async fn a_later_higher_resolution_with_audio_wins_even_if_first_finishes_early() {
+    let urls = ["small".into(), "hd".into(), "large-silent".into()];
+    let best = audible_variant(&urls, true, |url| async move {
+        let mut meta = candidate(url != "large-silent");
+        meta.dimensions = Some(match url.as_str() {
+            "small" => (360, 478),
+            "hd" => (1080, 1440),
+            _ => (2160, 2880),
+        });
+        Some(meta)
+    })
+    .await
+    .unwrap();
+    assert_eq!(best.0, "hd");
+    let mut video = crate::media::item(
+        &serde_json::json!({"video_url":"https://edge.cdninstagram.com/v.mp4"}),
+        "reel",
+    )
+    .unwrap();
+    candidate(true).apply(&mut video);
+    assert!(best.1.improves(&video, 9000));
+    assert!(!best.1.improves(&video, 5000));
+    assert!(!candidate(false).improves(&video, 9000));
+    assert!(!candidate(true).improves(&video, 9000));
+}
+
+#[tokio::test]
 async fn variants_overlap_without_preferring_low_quality() {
     use tokio::sync::Notify;
     let second_started = Notify::new();

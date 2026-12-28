@@ -607,6 +607,34 @@ impl App {
         self.resolve_inner(s, private_admin, None).await
     }
 
+    // Signed shares are usable only from an owner-bound button or the
+    // original private chat delivery. Neither path calls the recovery API.
+    pub(crate) async fn resolve_button_media(&self, s: &Source, user: i64) -> Fetch<Resolved> {
+        if !s.scoped() {
+            return self.resolve(s, self.cfg.private_admin(user, user)).await;
+        }
+        let mut items = self.scoped_items(s).await?;
+        self.check_scoped_variants(&mut items[0]).await;
+        Ok(Resolved {
+            items,
+            session: true,
+            metadata_hit: false,
+        })
+    }
+
+    async fn scoped_items(&self, s: &Source) -> Fetch<Vec<Item>> {
+        let _slot = self
+            .extractors
+            .acquire()
+            .await
+            .map_err(|_| Problem::Unavailable)?;
+        let mut items = public_post(self, s).await?;
+        items[0]
+            .alternatives
+            .retain(|url| cdn_origin(url) == Some(Cdn::Instagram));
+        Ok(items)
+    }
+
     pub(crate) async fn resolve_inner(
         &self,
         s: &Source,
@@ -618,17 +646,14 @@ impl App {
             // anonymous grant for every private-chat relay. No inline use,
             // aliases, cookies, recovery provider or shared file cache.
             let dst = relay.ok_or(Problem::DirectChat)?;
-            let _slot = self
-                .extractors
-                .acquire()
-                .await
-                .map_err(|_| Problem::Unavailable)?;
-            let mut items = public_post(self, s).await?;
+            let mut items = self.scoped_items(s).await?;
             if self.cfg.stream_first {
                 *dst = self
                     .prime_scoped(&mut items[0])
                     .await?
                     .map(|stream| Transfer::Stream(Box::new(stream)));
+            } else {
+                self.check_scoped_variants(&mut items[0]).await;
             }
             return Ok(Resolved {
                 metadata_hit: false,

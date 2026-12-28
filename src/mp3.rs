@@ -179,34 +179,73 @@ struct Encoded {
 
 impl Encoded {
     fn validate(mut self, stop: &CancellationToken) -> Result<NamedTempFile> {
-        let mut decoder = Mp3Decoder::new();
-        let mut bytes = [0; 16384];
-        let mut count = 0;
-        self.file.rewind()?;
+        validate_mp3(
+            self.file.as_file_mut(),
+            stop,
+            Some((self.rate, self.channels, self.packets)),
+            f64::INFINITY,
+        )?;
+        Ok(self.file)
+    }
+}
+
+pub(super) async fn library_duration(path: &Path, limit: u64) -> Option<f64> {
+    let path = path.to_owned();
+    let stop = CancellationToken::new();
+    let _guard = stop.clone().drop_guard();
+    spawn_blocking(move || {
+        let mut file = File::open(path).ok()?;
+        let seconds = validate_mp3(&mut file, &stop, None, limit as f64 + 0.1).ok()?;
+        (seconds >= 60.).then_some(seconds)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn validate_mp3(
+    file: &mut File,
+    stop: &CancellationToken,
+    expected: Option<(u32, u16, usize)>,
+    limit: f64,
+) -> Result<f64> {
+    let mut decoder = Mp3Decoder::new();
+    let mut bytes = [0; 16384];
+    let mut count = 0;
+    file.rewind()?;
+    let mut seconds = 0.;
+    loop {
+        ensure!(!stop.is_cancelled(), Problem::Timeout);
+        let n = file.read(&mut bytes)?;
+        if n == 0 {
+            decoder.flush();
+        } else {
+            decoder.push(&bytes[..n]);
+        }
         loop {
-            ensure!(!stop.is_cancelled(), Problem::Timeout);
-            let n = self.file.read(&mut bytes)?;
-            if n == 0 {
-                decoder.flush();
-            } else {
-                decoder.push(&bytes[..n]);
-            }
-            loop {
-                match decoder.next_frame() {
-                    Ok(frame) => {
+            match decoder.next_frame() {
+                Ok(frame) => {
+                    if let Some((rate, channels, _)) = expected {
                         ensure!(
-                            frame.sample_rate == self.rate && frame.channels == self.channels,
+                            frame.sample_rate == rate && frame.channels == channels,
                             Problem::Audio
                         );
-                        count += 1;
                     }
-                    Err(Error::Again) => break,
-                    Err(Error::Eof) => {
-                        ensure!(count > 1 && count == self.packets, Problem::Audio);
-                        return Ok(self.file);
-                    }
-                    Err(e) => return Err(e.into()),
+                    seconds += frame.samples.len() as f64
+                        / f64::from(frame.channels)
+                        / f64::from(frame.sample_rate);
+                    ensure!(seconds <= limit, Problem::Size);
+                    count += 1;
                 }
+                Err(Error::Again) => break,
+                Err(Error::Eof) => {
+                    ensure!(
+                        count > 1 && expected.is_none_or(|(_, _, packets)| count == packets),
+                        Problem::Audio
+                    );
+                    return Ok(seconds);
+                }
+                Err(e) => return Err(e.into()),
             }
         }
     }

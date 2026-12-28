@@ -63,6 +63,24 @@ fn reject_a_truncated_mp3_before_sending() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn full_library_files_must_decode_and_fit_the_duration_limit() -> Result<()> {
+    let input = wave()?;
+    let stop = CancellationToken::new();
+    let encoded = encode(input.path(), output(65536)?, &stop, false)?;
+    let file = encoded.validate(&stop)?;
+    assert!(library_duration(file.path(), 600).await.is_none());
+    let mut full = NamedTempFile::new()?;
+    let bytes = std::fs::read(file.path())?;
+    for _ in 0..61 {
+        full.write_all(&bytes)?;
+    }
+    full.flush()?;
+    assert!(library_duration(full.path(), 600).await.is_some());
+    assert!(library_duration(full.path(), 60).await.is_none());
+    Ok(())
+}
+
 #[test]
 fn parallel_producer_exits_on_size_limit_or_cancellation() -> Result<()> {
     let input = wave()?;

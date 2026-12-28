@@ -290,7 +290,7 @@
   {
     "key": "music_source_unavailable",
     "label": "YouTube vaqtincha chekladi",
-    "default": "YouTube vaqtincha javob bermayapti. Birozdan keyin qayta urinib ko‘ring.",
+    "default": "YouTube hozir botga faylni olishga ruxsat bermadi. Qo‘shiqni pastdagi havola orqali ochishingiz mumkin.",
     "help": "YouTube umumiy cheklov qaytarganda.",
     "group": "music",
     "group_label": "🎵 Qo‘shiq"

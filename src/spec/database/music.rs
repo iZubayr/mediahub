@@ -25,6 +25,8 @@ async fn seed(w: &World) -> Result<()> {
     .await?;
     let key = hash(format!("song:v1:7878:false:{}", track["id"]));
     w.app.put_file(&key, "confirmed", "audio", 3600).await;
+    // A fresh authorized file always wins even during a provider cooldown.
+    w.app.denied_songs.put(key, "aBc_1234-fG".into(), 45);
     Ok(())
 }
 
@@ -319,6 +321,8 @@ async fn cached_music_respects_subscription_check() -> Result<()> {
 
 async fn rejected_id(w: World, code: u16) -> Result<()> {
     seed(&w).await?;
+    let key = hash(format!("song:v1:7878:false:{}", json!("42")));
+    w.app.denied_songs.remove(&key);
     w.reject("sendAudio", code);
     w.app.handle(request(USER)).await?;
     assert_eq!(w.one("sendAudio")["audio"], "confirmed");
@@ -326,6 +330,13 @@ async fn rejected_id(w: World, code: u16) -> Result<()> {
         .count("SELECT count(*) FROM mediahub_telegram_file_cache WHERE file_id='confirmed'")
         .await?;
     assert_eq!(still_cached, i64::from(code != 400));
+    let response = w.one("sendMessage");
+    assert!(
+        response["reply_markup"]["inline_keyboard"][0][0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("https://www.youtube.com/results?search_query=")
+    );
     assert!(
         w.one("sendMessage")["text"]
             .as_str()

@@ -347,7 +347,15 @@ impl App {
             && it.expires.is_none()
             && Self::same_video(s, it)
             && cdn_origin(&it.url) == Some(Cdn::Instagram))
-        .then(|| self.versioned_key(s, it, "v5-audio"))
+        .then(|| {
+            if it.alternatives.is_empty() {
+                return Some(self.versioned_key(s, it, "v5-audio"));
+            }
+            // A cached low-resolution video cannot win before stream selection.
+            let (w, h) = it.dimensions?;
+            let bytes = it.mp4_bytes?;
+            Some(self.versioned_key(s, it, &format!("v6-{w}-{h}-{bytes}")))
+        })?
     }
     pub fn cache_key(&self, s: &Source, it: &Item) -> String {
         if it.audible == Some(true)
@@ -510,7 +518,7 @@ impl App {
                 let mut saved = fields.clone();
                 set_video_fields(&mut saved, None);
                 if j.user == j.chat {
-                    saved["reply_markup"] = crate::audio::buttons(s, index, self.cfg.music);
+                    saved["reply_markup"] = self.video_buttons(j.user, s, index, true);
                 }
                 let api = Instant::now();
                 if self.send_file_id(&key, &id, method, kind, &saved).await? {
@@ -529,8 +537,9 @@ impl App {
         };
         if it.video {
             set_video_fields(&mut fields, it.dimensions);
-            if j.user == j.chat && !s.story() && !s.scoped() && it.audible != Some(false) {
-                fields["reply_markup"] = crate::audio::buttons(s, index, self.cfg.music);
+            if j.user == j.chat && !s.story() {
+                fields["reply_markup"] =
+                    self.video_buttons(j.user, s, index, it.audible != Some(false));
             }
         }
         let ttl = if r.session || (s.story() && it.identity.is_empty()) || (!s.story() && n > 1) {
@@ -580,7 +589,8 @@ impl App {
         if !it.valid() {
             return Err(Problem::Expired.into());
         }
-        let direct = can_send_url(&it, s, r.session, self.cfg.size)
+        let direct = (!self.cfg.stream_first || primed.is_none())
+            && can_send_url(&it, s, r.session, self.cfg.size)
             && self.rejected_urls.get(&hash(&it.url)).is_none();
         if direct {
             let api = Instant::now();
@@ -634,9 +644,9 @@ impl App {
                                 fields.as_object_mut().unwrap().remove(key);
                             }
                             set_video_fields(&mut fields, it.dimensions);
-                            if j.user == j.chat && !s.story() && it.audible != Some(false) {
+                            if j.user == j.chat && !s.story() {
                                 fields["reply_markup"] =
-                                    crate::audio::buttons(s, index, self.cfg.music);
+                                    self.video_buttons(j.user, s, index, it.audible != Some(false));
                             }
                         }
                         continue;
@@ -747,7 +757,7 @@ impl App {
                 // Caption settings are independent of source discovery. Take
                 // one snapshot for the entire carousel and preserve ordering.
                 let caption = async {
-                    if j.audio || src.scoped() {
+                    if j.audio {
                         String::new()
                     } else {
                         self.caption(&src).await
