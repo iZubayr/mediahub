@@ -1,11 +1,14 @@
 """Select a checked Rust launcher at the existing site path or restore the previous one."""
+import asyncio
 import fcntl
 import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import requests
@@ -58,6 +61,8 @@ def health(expected, idle):
     assert state["revision"] == expected
     if expected == release:
         assert state["telegram_api"] == "cloud" and state["resident_extractors"] == 1
+        assert state["update_worker_slots"]["capacity"] == 8
+        assert state["audio_memory"]["limit_mib"] == 192
     if idle:
         assert all(state[k]["active"] == 0 for k in ("media_worker_slots", "update_worker_slots"))
     settings = dotenv_values(".env")
@@ -76,21 +81,120 @@ def health(expected, idle):
     print("Health, PostgreSQL, webhook and delivery mode verified.")
 
 
+KEYS = ("music_concurrency", "music_full_concurrency", "audio_concurrency")
+EXPECTED = {KEYS[0]: 4, KEYS[1]: 2}
+TARGET = dict.fromkeys(KEYS, 5)
+snapshot = new / "previous-limits.json"
+
+
+async def limits_transaction(db, restore):
+    async def read_rows():
+        rows = await db.fetch(
+            "SELECT setting_key,setting_value,updated_by,updated_at FROM mediahub_runtime_settings "
+            "WHERE setting_key=ANY($1::text[]) FOR UPDATE", list(KEYS))
+        return {key: [value, actor, when.isoformat()] for key, value, actor, when in rows}
+
+    async with db.transaction():
+        await db.execute("SET LOCAL lock_timeout='3s'")
+        # Protect the absent third override as well as the two rows just checked.
+        await db.execute("LOCK TABLE mediahub_runtime_settings IN SHARE ROW EXCLUSIVE MODE")
+        rows = await read_rows()
+        values = {k: v[0] for k, v in rows.items()}
+        if restore:
+            assert snapshot.is_file() and not snapshot.is_symlink()
+            saved = json.loads(snapshot.read_text())
+            before = saved["before"]
+            assert saved["revision"] == release and {k: v[0] for k, v in before.items()} == EXPECTED
+            if rows == before:
+                return
+            if rows != saved["after"]:
+                raise SystemExit("New admin edits detected. The saved limits were not restored.")
+            await db.execute("DELETE FROM mediahub_runtime_settings WHERE setting_key=ANY($1::text[])", list(KEYS))
+            for key, (value, actor, stamp) in before.items():
+                await db.execute(
+                    "INSERT INTO mediahub_runtime_settings(setting_key,setting_value,updated_by,updated_at) "
+                    "VALUES($1,$2,$3,$4::text::timestamptz)", key, value, actor, stamp)
+            assert await read_rows() == before
+            return
+
+        if values == TARGET:
+            print("All three audio limits are already five.")
+            return
+        if values != EXPECTED:
+            raise SystemExit("Audio limits changed since preflight. No settings were changed.")
+        if snapshot.exists() or snapshot.is_symlink():
+            assert snapshot.is_file() and not snapshot.is_symlink()
+            saved = json.loads(snapshot.read_text())
+            assert saved["revision"] == release and rows == saved["before"]
+        await db.execute(
+            "INSERT INTO mediahub_runtime_settings(setting_key,setting_value,updated_by) "
+            "SELECT unnest($1::text[]),5,NULL ON CONFLICT(setting_key) DO UPDATE "
+            "SET setting_value=5,updated_by=NULL,updated_at=now()", list(KEYS))
+        after = await read_rows()
+        assert {k: v[0] for k, v in after.items()} == TARGET
+        # Publish a private, recoverable snapshot before committing the transaction.
+        with tempfile.NamedTemporaryFile(dir=new, prefix=".limits-", mode="w", delete=False) as f:
+            json.dump({"revision": release, "before": rows, "after": after}, f)
+            f.flush()
+            os.fchmod(f.fileno(), 0o600)
+            os.fsync(f.fileno())
+        os.replace(f.name, snapshot)
+
+
+def set_limits(restore=False):
+    async def update():
+        import asyncpg
+        db = await asyncpg.connect(dotenv_values(".env")["DATABASE_URL"], timeout=12, command_timeout=10)
+        try:
+            await limits_transaction(db, restore)
+        finally:
+            await db.close(timeout=6)
+
+    try:
+        asyncio.run(update())
+    except Exception:
+        raise SystemExit("Could not confirm the three audio settings. No private details logged.") from None
+    print("Previous audio limits restored." if restore else "Audio limits confirmed at 5 / 5 / 5.")
+
+
+def check_capacities():
+    # Runtime setting reads have a ten-second TTL.
+    for _ in range(8):
+        response = requests.get("https://zubayr.alwaysdata.net/health", timeout=12, allow_redirects=False)
+        assert response.status_code == 200
+        live = response.json()
+        assert live["revision"] == release and live["status"] == live["database"] == "ok"
+        assert live["runtime"] == "rust" and live["update_worker_slots"]["capacity"] == 8
+        assert live["audio_memory"]["limit_mib"] == 192
+        slots = live["music_slots"]
+        if all(slots[k] == 5 for k in ("capacity", "audio_capacity", "youtube_capacity")):
+            print("Live Rust music limits 5 / 5 / 5, 8 workers, 192 MiB temporary audio budget.")
+            return
+        time.sleep(2)
+    raise SystemExit("The service has not confirmed all three music limits.")
+
+
 assert revision(old / "mediahub") == previous
 if operation == "rollback":
     assert start.read_bytes() == forward and backup.is_file() and not backup.is_symlink()
     assert hashlib.sha256(backup.read_bytes()).hexdigest() == (new / "previous-start.sha256").read_text().strip()
+    if snapshot.exists():
+        set_limits(restore=True)
     replace(backup.read_bytes())
     assert revision(start) == previous
     print("Previous launcher restored for the next restart.")
     sys.exit(0)
 
-assert operation in {"prepare", "verify"}
+assert operation in {"prepare", "activate", "verify"}
 assert revision(candidate) == release
 assert hashlib.sha256((new / "mediahub").read_bytes()).hexdigest() == (new / "mediahub.sha256").read_text().split()[0]
-if operation == "verify":
+if operation in {"activate", "verify"}:
+    assert start.read_bytes() == forward and revision(start) == release
     health(release, idle=False)
     subprocess.run([candidate, "verify"], check=True, capture_output=True, timeout=40)
+    if operation == "activate":
+        set_limits()
+    check_capacities()
     print("The new Rust release is serving the Telegram webhook.")
     sys.exit(0)
 

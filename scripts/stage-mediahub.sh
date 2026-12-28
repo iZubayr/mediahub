@@ -39,7 +39,10 @@ export INSTAGRAM_STREAM_FIRST=true USE_RAM_TEMP=true
 export TELEGRAM_PROGRESS_DELAY_MS=900 TELEGRAM_BOT_API_BASE=https://api.telegram.org
 """
 assert source.count(flags)==1
-(stage/"start").write_text(source)
+limits = ("export WEBHOOK_UPDATE_WORKERS=8 MUSIC_CONCURRENCY=5 MUSIC_FULL_CONCURRENCY=5 "
+          "AUDIO_CONCURRENCY=5 AUDIO_RAM_MAX_MB=192\n")
+assert "export WEBHOOK_UPDATE_WORKERS=" not in source
+(stage/"start").write_text(source.replace(flags, flags+limits))
 PY
 chmod 700 "$stage/start"
 bash -n "$stage/start"
@@ -70,28 +73,3 @@ else
 fi
 test "$("$dest/start" revision)" = "$sha"
 echo 'Ready to switch. The active command and production database were not changed.'
-# Optional external public source check. Keep URLs and upstream details out of logs.
-.venv/bin/python -I - "$dest" <<'PY'
-from pathlib import Path
-import json, re, subprocess, sys
-url="https://www.instagram.com/reel/Dd1GcxHMJyQ/"
-try:
-    p=subprocess.run([str(Path(sys.argv[1])/"start"),"probe-cold",url,url],capture_output=True,text=True,timeout=100)
-    lines=re.sub(r"\x1b\[[0-9;]*m","",p.stdout+p.stderr).splitlines()
-    slots=[]
-    for line in lines:
-        if line.startswith("{"):
-            d=json.loads(line)
-            if "resolve_ms" in d:
-                v=d["items"][0]
-                assert v["kind"]=="video" and v["dimensions"]==[720,1280]
-                slots.append(int(d["resolve_ms"]))
-        if "lookup_ms=" in line:
-            print("Worker times",[(k,int(v)) for k,v in re.findall(r"\b(startup_ms|init_ms|lookup_ms|queue_ms)=(\d+)",line)])
-    if p.returncode==0 and len(slots)==2:
-        print("Verified public MP4 720x1280, uncached resolve_ms",slots)
-    else:
-        print("No complete pair of public probes, no Telegram message sent.")
-except Exception:
-    print("Public probe inconclusive, no Telegram message sent.")
-PY
