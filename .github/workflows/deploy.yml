@@ -1,12 +1,12 @@
-name: Read MediaHub service diagnostics
+name: Release MediaHub Reel streaming and audio
 on:
   workflow_dispatch:
     inputs:
       operation:
         type: choice
         description: Choose the operation for this pinned release
-        options: [diagnose]
-        default: diagnose
+        options: [stage, prepare, status, verify, rollback]
+        default: verify
         required: true
 permissions:
   contents: read
@@ -15,26 +15,35 @@ concurrency:
   group: mediahub-rust-staging
   cancel-in-progress: false
 jobs:
-  launcher:
-    if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/reel-quality-music-20261228'
+  stage:
+    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/reel-quality-music-20261228'
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 9
     env:
-      OPERATION: ${{ inputs.operation }}
-      REVISION: 'fff14b49540eb104a0aadd2bcbb3ea706e380bfb'
-
+      CI_RUN: '52347030328'
+      REVISION: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
+      PREVIOUS: 'fff14b49540eb104a0aadd2bcbb3ea706e380bfb'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check the selected operation and revision
+      - name: Require the verified release commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$OPERATION" = diagnose
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN" > "$RUNNER_TEMP/ci.json"
+          jq -e --arg sha "$REVISION" '.head_sha == $sha and .conclusion == "success" and .head_branch == "main" and .event == "push" and .path == ".github/workflows/deploy.yml" and .head_repository.full_name == "iZubayr/mediahub"' "$RUNNER_TEMP/ci.json"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Read redacted runtime diagnostics
+          bash -n scripts/stage-mediahub.sh
+      - name: Retrieve only the binary and checksum from Rust CI
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.CI_RUN }}
+          name: mediahub-linux-${{ env.REVISION }}
+          path: release
+      - name: Stage and check without restarting
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
@@ -53,4 +62,56 @@ jobs:
           printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
           ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
           remote="$DEPLOY_USER@$DEPLOY_HOST"
-          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$REVISION'" < scripts/audio-check.py
+          cd release
+          test "$(ls -A | wc -l)" -eq 2
+          test -f mediahub && test ! -L mediahub
+          grep -Exq '[0-9a-f]{64}  mediahub' mediahub.sha256
+          test "$(wc -l <mediahub.sha256)" -eq 1
+          test "$(cat mediahub.sha256)" = "2ca45f6bde02c9b15f11f6d19e720421323cd53dcdf309bce6ed576e7ba29350  mediahub"
+          sha256sum -c mediahub.sha256
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          incoming="/home/zubayr/mediahub/.runtime/.stage-$run"
+          ssh "${ssh_opts[@]}" "$remote" "set -eu; umask 077; cd /home/zubayr/mediahub; test ! -L .runtime; mkdir -- '$incoming'"
+          scp -q "${ssh_opts[@]}" mediahub mediahub.sha256 "$remote:$incoming/"
+          ssh "${ssh_opts[@]}" "$remote" "bash -se -- '$REVISION' '$PREVIOUS' '$run'" < ../scripts/stage-mediahub.sh
+  launcher:
+    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/reel-quality-music-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    env:
+      OPERATION: ${{ inputs.operation }}
+      REVISION: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
+      PREVIOUS: 'fff14b49540eb104a0aadd2bcbb3ea706e380bfb'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the selected operation and revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$OPERATION" =~ ^(prepare|status|verify|rollback)$ ]]
+          if [[ "$OPERATION" != rollback ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
+          fi
+      - name: Manage the selected MediaHub launcher
+        env:
+          DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DEPLOY_HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_USER: ${{ secrets.SSH_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "$DEPLOY_KEY" "$DEPLOY_HOST" "$DEPLOY_USER"
+          test "$DEPLOY_HOST" = "ssh-zubayr.alwaysdata.net"
+          test "$DEPLOY_USER" = "zubayr"
+          mkdir -m 700 "$RUNNER_TEMP/mediahub-ssh"
+          key="$RUNNER_TEMP/mediahub-ssh/id"
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$key"
+          unset DEPLOY_KEY
+          printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
+          ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
+          remote="$DEPLOY_USER@$DEPLOY_HOST"
+          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$OPERATION' '$PREVIOUS' '$REVISION'" < scripts/select-mediahub.py

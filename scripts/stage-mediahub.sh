@@ -41,8 +41,8 @@ export TELEGRAM_PROGRESS_DELAY_MS=900 TELEGRAM_BOT_API_BASE=https://api.telegram
 assert source.count(flags)==1
 limits = ("export WEBHOOK_UPDATE_WORKERS=8 MUSIC_CONCURRENCY=5 MUSIC_FULL_CONCURRENCY=5 "
           "AUDIO_CONCURRENCY=5 AUDIO_RAM_MAX_MB=192\n")
-assert "export WEBHOOK_UPDATE_WORKERS=" not in source
-(stage/"start").write_text(source.replace(flags, flags+limits))
+assert source.count(limits) == 1
+(stage/"start").write_text(source)
 PY
 chmod 700 "$stage/start"
 bash -n "$stage/start"
