@@ -1,12 +1,16 @@
-name: Align the original audio access message with the deployed default
+name: Compare standalone yt-dlp format listings
 on:
   workflow_dispatch:
     inputs:
+      video:
+        description: Public YouTube ID for a format-only check
+        required: true
+        type: string
       operation:
         type: choice
         description: Choose the operation for this pinned release
-        options: [align_message]
-        default: align_message
+        options: [diagnose]
+        default: diagnose
         required: true
 permissions:
   contents: read
@@ -16,7 +20,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   launcher:
-    if: inputs.operation == 'align_message' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
+    if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
@@ -32,9 +36,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$OPERATION" = align_message
+          test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Check the current release and migrate only the exact previous default
+      - name: Run standalone yt-dlp without downloading content
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
@@ -53,4 +57,6 @@ jobs:
           printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
           ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
           remote="$DEPLOY_USER@$DEPLOY_HOST"
-          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$REVISION'" < scripts/audio-check.py
+          item=$(jq -er '.inputs.video' "$GITHUB_EVENT_PATH")
+          [[ "$item" =~ ^[a-zA-Z0-9_-]{11}$ ]]
+          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && bash -s -- '$REVISION' '$item'" < scripts/standalone-formats.sh
