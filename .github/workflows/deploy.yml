@@ -1,12 +1,12 @@
-name: Read MediaHub service diagnostics
+name: Align the original audio access message with the deployed default
 on:
   workflow_dispatch:
     inputs:
       operation:
         type: choice
         description: Choose the operation for this pinned release
-        options: [diagnose]
-        default: diagnose
+        options: [align_message]
+        default: align_message
         required: true
 permissions:
   contents: read
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   launcher:
-    if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
+    if: inputs.operation == 'align_message' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
@@ -32,9 +32,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$OPERATION" = diagnose
+          test "$OPERATION" = align_message
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Read redacted runtime diagnostics
+      - name: Check the current release and migrate only the exact previous default
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
