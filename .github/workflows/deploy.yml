@@ -1,4 +1,4 @@
-name: Count historical audio outcomes and check control metadata
+name: Measure recorded upload phases without sending messages
 on:
   workflow_dispatch:
     inputs:
@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Read aggregate outcomes and test control metadata only
+      - name: Read aggregate timings only
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
