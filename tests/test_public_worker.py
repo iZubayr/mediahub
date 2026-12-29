@@ -53,18 +53,23 @@ def frames(*urls):
     return result
 
 
-def test_each_link_runs_the_extractor_again_and_private_stops_the_pipe():
+def test_private_response_resets_the_session_before_the_next_link():
     prefix = "https://www.instagram.com/reel/"
     replies = frames(*(prefix + c + "/" for c in ("A", "B", "A", "Private", "C")))
-    assert [t for t, _ in replies] == [b"V", b"V", b"V", b"E"]
-    assert b"private" in replies[-1][1]
+    assert [t for t, _ in replies] == [b"V", b"V", b"V", b"E", b"V"]
+    assert b"private" in replies[3][1]
     for n, (code, (_, raw)) in enumerate(zip("ABA", replies), 1):
         item = json.loads(raw)
         assert (item["id"], item["title"]) == (code, str(n))
         assert (item["width"], item["height"], item["acodec"]) == (720, 1280, "aac")
+    # The persistent pipe remains open. A new extractor must handle C.
+    next_item = json.loads(replies[4][1])
+    assert (next_item["id"], next_item["title"]) == ("C", "1")
 
 
-def test_pipe_rejects_noncanonical_input_and_expires_after_24_requests():
+def test_pipe_rejects_noncanonical_input_and_rotates_sessions_after_24_requests():
     url = "https://www.instagram.com/p/Valid/"
     assert not frames("https://example.invalid/p/Bad/", url)
-    assert len(frames(*([url] * 25))) == 24
+    replies = frames(*([url] * 26))
+    assert [tag for tag, _ in replies] == [b"V"] * 26
+    assert [int(json.loads(raw)["title"]) for _, raw in replies] == [*range(1, 25), 1, 2]
