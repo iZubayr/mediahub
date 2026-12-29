@@ -1,4 +1,4 @@
-name: Release MediaHub Reel streaming and audio
+name: Release verified YouTube matching and error handling
 on:
   workflow_dispatch:
     inputs:
@@ -16,13 +16,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
-    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/reel-quality-music-20261228'
+    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-youtube-metadata-20261228'
     runs-on: ubuntu-24.04
     timeout-minutes: 9
     env:
-      CI_RUN: '52347030328'
-      REVISION: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
-      PREVIOUS: 'fff14b49540eb104a0aadd2bcbb3ea706e380bfb'
+      CI_RUN: '52437420898'
+      REVISION: '206c9d26713fa08e2224544619b744f204711ae7'
+      PREVIOUS: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +67,7 @@ jobs:
           test -f mediahub && test ! -L mediahub
           grep -Exq '[0-9a-f]{64}  mediahub' mediahub.sha256
           test "$(wc -l <mediahub.sha256)" -eq 1
-          test "$(cat mediahub.sha256)" = "2ca45f6bde02c9b15f11f6d19e720421323cd53dcdf309bce6ed576e7ba29350  mediahub"
+          test "$(cat mediahub.sha256)" = "ae5b3fa1471e9c1b846055aa5f27ae29646bddb7a2cc636a78662b999867c7c1  mediahub"
           sha256sum -c mediahub.sha256
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           incoming="/home/zubayr/mediahub/.runtime/.stage-$run"
@@ -75,13 +75,13 @@ jobs:
           scp -q "${ssh_opts[@]}" mediahub mediahub.sha256 "$remote:$incoming/"
           ssh "${ssh_opts[@]}" "$remote" "bash -se -- '$REVISION' '$PREVIOUS' '$run'" < ../scripts/stage-mediahub.sh
   launcher:
-    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/reel-quality-music-20261228'
+    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-youtube-metadata-20261228'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
-      PREVIOUS: 'fff14b49540eb104a0aadd2bcbb3ea706e380bfb'
+      REVISION: '206c9d26713fa08e2224544619b744f204711ae7'
+      PREVIOUS: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
