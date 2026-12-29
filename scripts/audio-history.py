@@ -1,23 +1,6 @@
-"""Check only non-music metadata. Do not fetch media or send messages."""
+"""Read the prerequisites for isolated client tests, without accessing the bot settings."""
 from pathlib import Path
-import json, re, subprocess, sys, time
-
-
-def metadata(release):
-    started=time.monotonic()
-    try:
-        result=subprocess.run([release/"yt-dlp","--ignore-config","--no-plugin-dirs","--no-cache-dir",
-            "--no-progress","--socket-timeout","10","--retries","0","--extractor-retries","0",
-            "--skip-download","--simulate","--no-check-formats","--no-playlist","-J","--",
-            "https://www.youtube.com/watch?v=jNQXAC9IVRw"],timeout=28,capture_output=True)
-    except subprocess.TimeoutExpired:
-        print("CHECK metadata_only_control timeout")
-        return
-    err=result.stderr.lower()
-    formats=json.loads(result.stdout).get("formats",[]) if result.returncode==0 else []
-    print("CHECK metadata_only_control exit",result.returncode,"formats",len(formats),
-          "sign_in",b"sign in" in err,"bot_check",b"not a bot" in err,
-          "elapsed_ms",round((time.monotonic()-started)*1000))
+import os, platform, re, shutil, subprocess, sys, time
 
 
 def main(sha):
@@ -34,7 +17,15 @@ def main(sha):
     version = subprocess.check_output([release/"yt-dlp","--ignore-config","--version"], text=True, timeout=15).strip()
     assert version == "2026.12.12"
     print("CHECK cli", version)
-    metadata(release)
+    print("CHECK platform",platform.machine(),platform.libc_ver(),sys.version_info[:2])
+    print("CHECK tools",*[os.access(release/name,os.X_OK) for name in ("ffmpeg","ffprobe")])
+    node=shutil.which("node")
+    version=subprocess.check_output([node, "--version"],text=True,timeout=12,stderr=subprocess.DEVNULL).strip() if node else "none"
+    assert re.fullmatch(r"none|v[0-9.]+",version)
+    print("CHECK node",version)
+    print("CHECK runtime_space",shutil.disk_usage(base/".runtime").free>=160*1024*1024)
+    print("CHECK tmp",os.access("/dev/shm",os.W_OK),shutil.disk_usage("/dev/shm").free>=12*1024*1024)
+    print("CHECK idle",health["music_slots"]["active"]==0,health["music_slots"]["waiting"]==0)
 
 
 if __name__=="__main__":
