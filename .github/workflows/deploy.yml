@@ -1,4 +1,4 @@
-name: Measure recorded upload phases without sending messages
+name: Verify 2026.12.12 with non-music control metadata
 on:
   workflow_dispatch:
     inputs:
@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: '206c9d26713fa08e2224544619b744f204711ae7'
+      REVISION: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Read aggregate timings only
+      - name: Request metadata only using the live CLI
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
