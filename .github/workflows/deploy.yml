@@ -1,4 +1,4 @@
-name: Release verified YouTube matching and error handling
+name: Release and verify the isolated yt-dlp 2026.12.12 upgrade
 on:
   workflow_dispatch:
     inputs:
@@ -16,13 +16,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
-    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-youtube-metadata-20261228'
+    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-ytdlp-20261229'
     runs-on: ubuntu-24.04
-    timeout-minutes: 9
+    timeout-minutes: 14
     env:
-      CI_RUN: '52437420898'
-      REVISION: '206c9d26713fa08e2224544619b744f204711ae7'
-      PREVIOUS: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
+      CI_RUN: '52527593014'
+      REVISION: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
+      PREVIOUS: '206c9d26713fa08e2224544619b744f204711ae7'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,6 +36,26 @@ jobs:
           jq -e --arg sha "$REVISION" '.head_sha == $sha and .conclusion == "success" and .head_branch == "main" and .event == "push" and .path == ".github/workflows/deploy.yml" and .head_repository.full_name == "iZubayr/mediahub"' "$RUNNER_TEMP/ci.json"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
           bash -n scripts/stage-mediahub.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REVISION }}
+          path: verified-app
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /requirements-worker.txt
+            /install-extractor.sh
+            /src/public_worker.py
+            /tests/worker_offline.py
+      - name: Verify the worker files from the same commit
+        run: |
+          set -euo pipefail
+          test "$(git -C verified-app rev-parse HEAD)" = "$REVISION"
+          cd verified-app
+          grep -Fx 'yt-dlp[default,curl-cffi]==2026.12.12' requirements-worker.txt
+          grep -Fx 'curl-cffi==0.17.0' requirements-worker.txt
+          test -s src/public_worker.py && test -s tests/worker_offline.py
+          bash -n install-extractor.sh
       - name: Retrieve only the binary and checksum from Rust CI
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -43,6 +63,12 @@ jobs:
           run-id: ${{ env.CI_RUN }}
           name: mediahub-linux-${{ env.REVISION }}
           path: release
+      - name: Check site restart access without changing the site
+        continue-on-error: true
+        env:
+          SITE_ACCOUNT: ${{ secrets.ALWAYSDATA_ACCOUNT }}
+          SITE_TOKEN: ${{ secrets.ALWAYSDATA_API_TOKEN }}
+        run: python3 -I scripts/site-check.py
       - name: Stage and check without restarting
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
@@ -67,21 +93,26 @@ jobs:
           test -f mediahub && test ! -L mediahub
           grep -Exq '[0-9a-f]{64}  mediahub' mediahub.sha256
           test "$(wc -l <mediahub.sha256)" -eq 1
-          test "$(cat mediahub.sha256)" = "ae5b3fa1471e9c1b846055aa5f27ae29646bddb7a2cc636a78662b999867c7c1  mediahub"
+          test "$(cat mediahub.sha256)" = "0a898aa587cbc05bb9975b594a9fd3b13eb77a22983da21e1c2215eeb39e363e  mediahub"
           sha256sum -c mediahub.sha256
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           incoming="/home/zubayr/mediahub/.runtime/.stage-$run"
           ssh "${ssh_opts[@]}" "$remote" "set -eu; umask 077; cd /home/zubayr/mediahub; test ! -L .runtime; mkdir -- '$incoming'"
           scp -q "${ssh_opts[@]}" mediahub mediahub.sha256 "$remote:$incoming/"
+          mkdir -p ../worker/src ../worker/tests
+          for f in requirements-worker.txt install-extractor.sh src/public_worker.py tests/worker_offline.py; do
+            install -m 600 "../verified-app/$f" "../worker/$f"
+          done
+          scp -q -r "${ssh_opts[@]}" ../worker/requirements-worker.txt ../worker/install-extractor.sh ../worker/src ../worker/tests "$remote:$incoming/"
           ssh "${ssh_opts[@]}" "$remote" "bash -se -- '$REVISION' '$PREVIOUS' '$run'" < ../scripts/stage-mediahub.sh
   launcher:
-    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-youtube-metadata-20261228'
+    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-ytdlp-20261229'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: '206c9d26713fa08e2224544619b744f204711ae7'
-      PREVIOUS: 'a4a68e159a67ac6f6e78746f2c9bfd4eee3f1f53'
+      REVISION: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
+      PREVIOUS: '206c9d26713fa08e2224544619b744f204711ae7'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

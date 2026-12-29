@@ -162,6 +162,19 @@ if operation == "verify":
     health(release, idle=False)
     subprocess.run([candidate, "verify"], check=True, capture_output=True, timeout=40)
     check_capacities()
+    worker = root / ".runtime" / ("extractor-" + release)
+    assert worker.resolve() == worker
+    assert (worker / ".owner").read_text().strip() == release
+    assert (new / "yt-dlp").resolve() == (worker / "bin/yt-dlp").resolve()
+    assert f"export INSTAGRAM_PUBLIC_PYTHON={worker}/bin/python\n" in candidate.read_text()
+    assert 'export YT_DLP_BINARY="$here/yt-dlp"\n' in candidate.read_text()
+    cli = subprocess.check_output([new / "yt-dlp", "--ignore-config", "--version"],
+                                  stderr=subprocess.DEVNULL, text=True, timeout=20)
+    libs = subprocess.check_output([worker / "bin/python", "-I", "-c",
+        "import yt_dlp.version, curl_cffi;print(yt_dlp.version.__version__,curl_cffi.__version__)"],
+        stderr=subprocess.DEVNULL, text=True, timeout=20)
+    assert cli.strip() == "2026.12.12" and libs.strip() == "2026.12.12 0.17.0"
+    print("Live launcher verified with yt-dlp 2026.12.12 and curl-cffi 0.17.0.")
     print("The new Rust release is serving the Telegram webhook.")
     sys.exit(0)
 
