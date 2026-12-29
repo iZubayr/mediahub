@@ -1,4 +1,4 @@
-name: Check runtimes for the isolated non-music client comparison
+name: Compare two clients with a fixed speech-only control on the live host
 on:
   workflow_dispatch:
     inputs:
@@ -15,10 +15,53 @@ concurrency:
   group: mediahub-rust-staging
   cancel-in-progress: false
 jobs:
+  package:
+    if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 22
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
+          path: pinned
+          persist-credentials: false
+          sparse-checkout: src
+      - name: Prepare the same Rust codec and locked JS dependencies
+        working-directory: scripts/speech-control
+        run: |
+          set -euo pipefail
+          cp ../../pinned/src/mp3.rs src/mp3.rs
+          echo '6ad10328c2469daeb88e65b46c13a20d0487b3f384215d0851c146006d7cca28  src/mp3.rs' | sha256sum -c -
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --check control.mjs
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Compile the fixed probe
+        working-directory: scripts/speech-control
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --quiet -j 3
+          cp target/release/mediahub-zoo-check .
+          tar -czf ../../comparison.tgz --exclude=.bin mediahub-zoo-check control.mjs compare.py node_modules
+          cd ../..
+          sha256sum comparison.tgz > comparison.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: speech-control
+          path: |
+            comparison.tgz
+            comparison.sha256
+          if-no-files-found: error
+          retention-days: 1
   launcher:
+    needs: package
     if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 10
     env:
       OPERATION: ${{ inputs.operation }}
       REVISION: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
@@ -34,7 +77,10 @@ jobs:
           set -euo pipefail
           test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Check Rust and Node runtime requirements
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: speech-control
+      - name: Run the comparison without restarting or contacting any chat
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
@@ -53,4 +99,15 @@ jobs:
           printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
           ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
           remote="$DEPLOY_USER@$DEPLOY_HOST"
-          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$REVISION'" < scripts/audio-history.py
+          sha256sum -c comparison.sha256
+          digest=$(sha256sum comparison.tgz | cut -d ' ' -f1)
+          label="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          [[ "$label" =~ ^[0-9]+-[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
+          archive="/home/zubayr/mediahub/.runtime/.speech-test-$label.tgz"
+          ssh "${ssh_opts[@]}" "$remote" "set -euC; umask 077; cat > '$archive'" < comparison.tgz
+          function cleanup() {
+            ssh "${ssh_opts[@]}" "$remote" "rm -f -- '$archive'"
+            rm -f -- "$key"
+          }
+          trap cleanup EXIT
+          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I -B - '$REVISION' '$label' '$digest'" < scripts/audio-history.py
