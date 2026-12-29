@@ -1,12 +1,12 @@
-name: Measure one authorized private Telegram audio upload
+name: Measure recorded upload phases without sending messages
 on:
   workflow_dispatch:
     inputs:
       operation:
         type: choice
         description: Choose the operation for this pinned release
-        options: [measure]
-        default: measure
+        options: [diagnose]
+        default: diagnose
         required: true
 permissions:
   contents: read
@@ -16,11 +16,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   launcher:
-    if: inputs.operation == 'measure' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 15
+    if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
     env:
-      RUSTUP_TOOLCHAIN: 1.95.0
       OPERATION: ${{ inputs.operation }}
       REVISION: '206c9d26713fa08e2224544619b744f204711ae7'
 
@@ -33,30 +32,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$OPERATION" = measure
+          test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ env.REVISION }}
-          path: rust-app
-      - name: Verify approved synthetic signal in an isolated Rust test
-        working-directory: rust-app
-        run: |
-          set -euo pipefail
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$(git rev-parse HEAD)" = "$REVISION"
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
-          install -m 600 ../scripts/measure-upload.rs src/measured_upload.rs
-          printf '\n#[cfg(test)]\n#[path = "measured_upload.rs"]\nmod upload_test;\n' >> src/audio.rs
-          cargo test --locked --release --no-run --bin mediahub --message-format=json > "$RUNNER_TEMP/built.jsonl"
-          runner=$(jq -rs -e '[.[] | select(.reason=="compiler-artifact" and .target.name=="mediahub" and .profile.test and .executable!=null) | .executable] | if length==1 then .[0] else error("unexpected artifacts") end' "$RUNNER_TEMP/built.jsonl")
-          test -x "$runner"
-          install -m 700 "$runner" "$RUNNER_TEMP/measurement"
-          "$RUNNER_TEMP/measurement" --exact --ignored audio::upload_test::measured_upload --nocapture 2>&1 | tee "$RUNNER_TEMP/checked"
-          grep -Fq 'CHECK validated_signal bytes=1221120' "$RUNNER_TEMP/checked"
-          grep -Fq '1 passed; 0 failed' "$RUNNER_TEMP/checked"
-      - name: One private admin delivery from the verified host
+      - name: Read aggregate timings only
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}
@@ -75,17 +53,4 @@ jobs:
           printf '%s\n' 'ssh-zubayr.alwaysdata.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMYE80baN21FB1CAKDMqQ5jY/K2a19Bu0A6fZtM2jlSM' > "$key.hosts"
           ssh_opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$key.hosts" -i "$key")
           remote="$DEPLOY_USER@$DEPLOY_HOST"
-          digest=$(sha256sum "$RUNNER_TEMP/measurement" | cut -d' ' -f1)
-          [[ $digest =~ ^[a-f0-9]{64}$ ]]
-          ssh "${ssh_opts[@]}" "$remote" "bash -euc '
-            umask 077
-            cd /home/zubayr/mediahub
-            test -d .runtime && test ! -L .runtime
-            test ! -e .runtime/qa-206c9d2-signal.once
-            exe=\$(mktemp .runtime/qa-upload.XXXXXXXX)
-            trap \"rm -f -- \$exe\" EXIT
-            cat > \"\$exe\"
-            echo \"$digest  \$exe\" | sha256sum -c -
-            chmod 700 \"\$exe\"
-            MEDIAHUB_QA_ONCE=$REVISION timeout 90 \"\$exe\" --ignored --exact audio::upload_test::measured_upload --nocapture
-          '" < "$RUNNER_TEMP/measurement"
+          ssh "${ssh_opts[@]}" "$remote" "cd /home/zubayr/mediahub && .venv/bin/python -I - '$REVISION'" < scripts/audio-history.py
