@@ -173,7 +173,7 @@ fn words(s: &str) -> HashSet<String> {
 fn provider_blocked(err: &anyhow::Error) -> bool {
     matches!(
         err.downcast_ref::<Problem>(),
-        Some(Problem::Login | Problem::Limited)
+        Some(Problem::YoutubeSignIn | Problem::Limited)
     )
 }
 
@@ -222,6 +222,14 @@ fn candidate(entry: &Value, title: &str, artist: &str, max: u64) -> Option<(usiz
         value => words(value.as_str()?),
     };
     let credits = &actual | &channel;
+    // A generic live performance can share 75% of the words of an
+    // acoustic live release. Do not link a different recording in its place.
+    if ["live", "acoustic"]
+        .iter()
+        .any(|&kind| !performer.contains(kind) && actual.contains(kind) != song.contains(kind))
+    {
+        return None;
+    }
     let count = actual.intersection(&song).count();
     let artists = credits.intersection(&performer).count();
     let featured_match = || {
@@ -247,6 +255,8 @@ fn candidate(entry: &Value, title: &str, artist: &str, max: u64) -> Option<(usiz
         "nightcore",
         "reaction",
         "karaoke",
+        "кавер",
+        "караоке",
     ]
     .iter()
     .any(|&v| actual.contains(v) && !song.contains(v))
@@ -598,7 +608,9 @@ impl App {
             }
             timing.failed();
             let why = match outcome {
-                Ok(Err(e)) if provider_blocked(&e) => "music_source_unavailable",
+                Ok(Err(e)) if provider_blocked(&e) || e.downcast_ref() == Some(&Problem::Login) => {
+                    "music_source_unavailable"
+                }
                 Ok(Err(e)) if e.downcast_ref() == Some(&Problem::Missing) => "full_music_not_found",
                 _ => "full_music_error",
             };
@@ -806,9 +818,10 @@ impl App {
         }
         // Recheck the file cache and licensed library on every request,
         // including waiters for a song just denied by the upstream service.
-        if let Some(id) = self.denied_songs.get(&key) {
+        if let Some((id, reason)) = self.denied_songs.get(&key) {
+            timing.denial_hit = true;
             *best_id = Some(id);
-            bail!(Problem::Limited);
+            bail!(reason);
         }
         timing.enter(Stage::YoutubeQueue);
         let _slot = self
@@ -816,27 +829,40 @@ impl App {
             .youtube
             .take(self.setting("music_full_concurrency").await)
             .await;
-        let tool = crate::scratch::reserve_tool().await;
-        timing.enter(Stage::Search);
-        let mut search = downloader(&self.cfg.ytdlp);
-        search
-            .args(["--flat-playlist", "-J", "--"])
-            .arg(format!("ytsearch10:{artist} - {title} full audio"));
-        let entries: Value = serde_json::from_slice(&execute(&mut search, 40, 2 << 20).await?)?;
-        drop(tool);
-        let mut ids: Vec<_> = entries["entries"]
-            .as_array()
-            .context("search")?
-            .iter()
-            .filter_map(|e| candidate(e, title, artist, self.cfg.duration))
-            .collect();
-        ids.sort_by_key(|v| std::cmp::Reverse(v.0));
-        let mut seen = HashSet::new();
-        ids.retain(|(_, id)| seen.insert(id.clone()));
+        // Store only the ranked public YouTube IDs, never signed media URLs,
+        // user data, or the Reel link. A short refusal is independent of the
+        // positive search cache, so expiry allows a new check of the source.
+        let ids = if let Some(ids) = self.youtube_matches.get(&key) {
+            timing.youtube_hit = true;
+            ids
+        } else {
+            let tool = crate::scratch::reserve_tool().await;
+            timing.enter(Stage::Search);
+            let mut search = downloader(&self.cfg.ytdlp);
+            search
+                .args(["--flat-playlist", "-J", "--"])
+                .arg(format!("ytsearch10:{artist} - {title} full audio"));
+            let entries: Value = serde_json::from_slice(&execute(&mut search, 40, 2 << 20).await?)?;
+            drop(tool);
+            let mut ids: Vec<_> = entries["entries"]
+                .as_array()
+                .context("search")?
+                .iter()
+                .filter_map(|e| candidate(e, title, artist, self.cfg.duration))
+                .collect();
+            ids.sort_by_key(|v| std::cmp::Reverse(v.0));
+            let mut seen = HashSet::new();
+            ids.retain(|(_, id)| seen.insert(id.clone()));
+            let ids: Vec<_> = ids.into_iter().take(3).map(|(_, id)| id).collect();
+            if !ids.is_empty() {
+                self.youtube_matches.put(key.clone(), ids.clone(), 600);
+            }
+            ids
+        };
         timing.candidates = ids.len();
-        *best_id = ids.first().map(|(_, id)| id.clone());
         let mut last_error = None;
-        for (_, id) in ids.into_iter().take(3) {
+        for id in ids {
+            *best_id = Some(id.clone());
             timing.enter(Stage::HeavyQueue);
             let heavy = self
                 .audio
@@ -856,15 +882,37 @@ impl App {
                     self.put_file(&key, &file, "audio", ttl).await;
                     return Ok(());
                 }
-                Err(e) if provider_blocked(&e) => {
-                    if let Some(id) = best_id.as_ref() {
-                        self.denied_songs.put(key.clone(), id.clone(), 45);
+                Err(e) => {
+                    if let Some(&reason @ (Problem::YoutubeSignIn | Problem::Limited)) =
+                        e.downcast_ref::<Problem>()
+                    {
+                        let seconds = if reason == Problem::YoutubeSignIn {
+                            180
+                        } else {
+                            45
+                        };
+                        self.denied_songs.put(key, (id, reason), seconds);
+                        return Err(e);
                     }
-                    return Err(e);
+                    if matches!(
+                        e.downcast_ref::<Problem>(),
+                        Some(
+                            Problem::Missing
+                                | Problem::Login
+                                | Problem::Age
+                                | Problem::Private
+                                | Problem::Audience
+                        )
+                    ) {
+                        *best_id = None;
+                    }
+                    last_error = Some(e);
                 }
-                Err(e) => last_error = Some(e),
             }
         }
+        // Discard stale results when all the individual videos failed.
+        // A subsequent request must be able to discover fresh matches.
+        self.youtube_matches.remove(&key);
         Err(last_error.unwrap_or_else(|| Problem::Missing.into()))
     }
     async fn library_song(&self, track: &Value, timing: &mut Timing) -> Option<PathBuf> {

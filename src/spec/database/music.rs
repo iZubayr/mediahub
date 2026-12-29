@@ -26,7 +26,11 @@ async fn seed(w: &World) -> Result<()> {
     let key = hash(format!("song:v1:7878:false:{}", track["id"]));
     w.app.put_file(&key, "confirmed", "audio", 3600).await;
     // A fresh authorized file always wins even during a provider cooldown.
-    w.app.denied_songs.put(key, "aBc_1234-fG".into(), 45);
+    w.app.denied_songs.put(
+        key,
+        ("aBc_1234-fG".into(), crate::media::Problem::YoutubeSignIn),
+        180,
+    );
     Ok(())
 }
 

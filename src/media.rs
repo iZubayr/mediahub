@@ -19,6 +19,7 @@ pub enum Problem {
     Invalid,
     Expired,
     Login,
+    YoutubeSignIn,
     NotPublic,
     DirectChat,
     Age,
@@ -50,6 +51,7 @@ impl Problem {
             Self::Login => {
                 "Instagram bu havola uchun hisobga kirishni so‘radi. Bot ochiq videolarni yuklay oladi."
             }
+            Self::YoutubeSignIn => "YouTube botdan hisobga kirishni talab qildi.",
             Self::NotPublic => {
                 "Instagram bu havolada videoni ko‘rsatmadi. Post sizda ochilsa, «Havolani nusxalash» orqali to‘liq havolani yuboring."
             }
@@ -81,7 +83,14 @@ pub type Fetch<T> = Result<T, Problem>;
 pub fn classify(s: &str) -> Problem {
     let s = s.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
-    if s.contains("instagram sent an empty media response. check if this post is accessible") {
+    if s.lines().any(|line| {
+        line.contains("[youtube]")
+            && line.contains("sign in to confirm")
+            && line.contains("not a bot")
+    }) {
+        Problem::YoutubeSignIn
+    } else if s.contains("instagram sent an empty media response. check if this post is accessible")
+    {
         // yt-dlp's generic advice mentions authentication, even when no
         // login requirement was established by the upstream response.
         Problem::NotPublic
