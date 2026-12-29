@@ -101,7 +101,7 @@ TEST_DATABASE_URL="$RUST_TEST_DSN" cargo test --locked -- --include-ignored
 MEDIAHUB_REVISION="$(git rev-parse HEAD)" cargo build --locked --release
 ```
 
-`target/release/mediahub check` sozlamalar, yt-dlp (kamida 2026.08.19), FFmpeg,
+`target/release/mediahub check` sozlamalar, yt-dlp (kamida 2026.12.12), FFmpeg,
 ffprobe va vaqtinchalik papkani tekshiradi. `serve` Telegram buyruqlari va webhookni
 qayta o‘rnatadi, PostgreSQL sxemasini qo‘llaydi va ishchilarni ishga tushiradi.
 Sinov uchun alohida baza va sun’iy Telegram qabul qiluvchisidan foydalaning.
@@ -121,7 +121,7 @@ vaqt foydalanuvchi telefonida video ko‘ringan vaqtni bildirmaydi.
 `bash install-extractor.sh` doimiy yordamchi uchun ajratilgan Python muhitini o‘rnatadi.
 `INSTAGRAM_PUBLIC_PYTHON=auto` hamda bo‘sh qiymat mos muhitni avtomatik topishga
 urinadi. Muhit topilmasa ogohlantirish bilan CLI ishlaydi. Mutlaq yo‘l berilsa
-`check` yordamchini ishga tushirib, yt-dlp 2026.08.19 mavjudligini talab qiladi.
+`check` yordamchini ishga tushirib, aynan yt-dlp 2026.12.12 mavjudligini talab qiladi.
 
 Har bir keshsiz so‘rovda postga kirish qayta tekshiriladi. Xizmatda band
 yordamchi bo‘shashini kutish `queue_ms` bilan o‘lchanadi. Har 24 ta muvaffaqiyatli

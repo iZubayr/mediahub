@@ -24,6 +24,11 @@ Uzun ulashish havolasi shaxsiy chatda ishlaydi. Yordamchi Instagram aynan shu to
 
 Linux uchun Python 3.12, PostgreSQL, Rust, FFmpeg va FFprobe bilan quyidagilarni loyiha katalogida ishga tushiring.
 
+Instagram yordamchisi `yt-dlp 2026.12.12` bilan tekshirilgan va aynan shu versiyani talab qiladi.
+Tashqi CLI uchun eng eski qo‘llab-quvvatlanadigan versiya ham `2026.12.12`.
+`requirements-worker.txt` faylida `curl-cffi 0.17.0` ham belgilangan. Yangi muhitda
+`python tests/worker_offline.py` tarmoqqa ulanmasdan yordamchining ishini tekshiradi.
+
 ```sh
 bash install-extractor.sh
 cargo build --locked --release

@@ -29,6 +29,20 @@ const REVISION: &str = match option_env!("MEDIAHUB_REVISION") {
     Some(s) => s,
     None => "local",
 };
+
+const MIN_YT_DLP: [u32; 3] = [2026, 12, 12];
+
+// The external CLI accepts newer releases. The embedded Instagram adapter
+// calls private Python APIs and requires the exact tested version instead.
+fn yt_dlp_release(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.trim().split('.');
+    Some([
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ])
+}
+
 async fn public_pool(c: &Config, serve: bool) -> Result<public_worker::Pool> {
     if c.public_python == "off" {
         return Ok(public_worker::Pool::default());
@@ -89,14 +103,10 @@ async fn check(c: &Config, serve: bool) -> Result<public_worker::Pool> {
         let version = String::from_utf8_lossy(&out);
         let v = version.lines().next().unwrap_or_default();
         if name == "yt-dlp" {
-            let parts: Vec<u32> = v
-                .split('.')
-                .take(3)
-                .filter_map(|n| n.parse().ok())
-                .collect();
+            let [year, month, day] = MIN_YT_DLP;
             ensure!(
-                parts.as_slice() >= [2026, 8, 19].as_slice(),
-                "yt-dlp 2026.08.19 or newer required"
+                yt_dlp_release(v).is_some_and(|release| release >= MIN_YT_DLP),
+                "yt-dlp {year}.{month:02}.{day:02} or newer required"
             );
         }
         println!("{v}");

@@ -35,6 +35,33 @@ pub(crate) fn app() -> App {
 }
 
 #[test]
+fn extractor_versions_match_the_installed_worker() {
+    let [year, month, day] = crate::MIN_YT_DLP;
+    let version = format!("{year}.{month:02}.{day:02}");
+    let manifest = include_str!("../requirements-worker.txt");
+    let package = manifest.lines().find(|s| s.starts_with("yt-dlp[")).unwrap();
+    assert_eq!(package.split_once("==").unwrap().1, version);
+}
+
+#[test]
+fn cli_requires_a_complete_compatible_release_date() {
+    let supported = |s| crate::yt_dlp_release(s).is_some_and(|v| v >= crate::MIN_YT_DLP);
+    for s in [
+        "",
+        "2027",
+        "2026.12",
+        "2027.bad.12",
+        "2026.08.19",
+        "2026.12.11",
+    ] {
+        assert!(!supported(s), "{s}");
+    }
+    for s in ["2026.12.12", "2026.12.12.123456", "2027.01.01"] {
+        assert!(supported(s), "{s}");
+    }
+}
+
+#[test]
 fn multiple_links_preserve_order_and_deduplicate_normalized_posts() {
     let found = links(
         "First https://www.instagram.com/reels/Ab12/?utm_source=test, then https://instagram.com/reel/Ab12/ and https://instagram.com/p/Xy_9/.",

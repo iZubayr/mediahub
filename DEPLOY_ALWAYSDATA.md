@@ -58,10 +58,14 @@ git pull --ff-only
 .venv/bin/python -m pip install --pre -r requirements.txt
 ```
 
-`.venv`ni o‘chirib qayta yaratish shart emas, lekin yuqoridagi `pip install`
-buyrug‘i majburiy: u buzilgan eski `yt-dlp 2026.07.04`ni logged-in Instagram
-tuzatmasi bor pinlangan `2026.08.19`ga almashtiradi. FFmpeg arxivini yuklamang.
-Birinchi o‘rnatishda Python 3.12 muhiti va `python3 -m venv .venv` kerak bo‘ladi.
+Python botining `requirements.txt` fayli umumiy `requirements-worker.txt` orqali
+`yt-dlp 2026.12.12` va `curl-cffi 0.17.0` ni o‘rnatadi. Birinchi o‘rnatishda
+Python 3.12 muhiti va `python3 -m venv .venv` kerak bo‘ladi.
+
+Rust xizmatida ishlayotgan Python muhitini saqlab, yangi versiya uchun alohida
+muhit yarating. `INSTAGRAM_PUBLIC_PYTHON` va `YT_DLP_BINARY` shu muhitdagi
+`bin/python` va `bin/yt-dlp` ni ko‘rsatishi kerak. `mediahub check` muvaffaqiyatli
+tugagach, Rust dasturi va uning yordamchisini birga ishga tushiring.
 
 ## 2. `.env`ni sozlang
 

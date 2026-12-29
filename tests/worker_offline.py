@@ -80,6 +80,13 @@ def exercise(bench):
     keys = ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'PROGRAMDATA', 'TEMP', 'TMP')
     env = {k: os.environ[k] for k in keys if k in os.environ}
     prefix = [sys.executable, '-I', '-u', '-c']
+    # The adapter uses private extractor APIs. A different installation
+    # must exit before it sends a ready frame, even on a warm start.
+    mismatch = subprocess.run(
+        [*prefix, FIXTURE + "\nyt_dlp.version.__version__ = '0.0.0'\n" + HELPER, *OPTIONS],
+        input=b'', capture_output=True, env={**env, 'MEDIAHUB_WARM_SESSION': '1'}, timeout=20,
+    )
+    assert mismatch.returncode == 2 and not mismatch.stdout, 'incompatible worker started'
     samples = []
     start = perf_counter()
     with subprocess.Popen(

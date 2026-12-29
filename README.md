@@ -318,9 +318,10 @@ xabar o‘chirish huquqi kerak. O‘chirishdagi xato yuborilgan mediani takrorla
 `TEMP_DIR` yozish mumkin bo‘lgan katalog bo‘lishi kerak; tavsiya:
 `TEMP_DIR=/tmp/mediahub`. Audio ajratish muddati `VIDEO_PROCESSING_TIMEOUT_SECONDS`
 (standart 180 soniya). Oddiy video yuborish o‘zgarmaydi.
-Deploy paytida `pip install -r requirements.txt`
-albatta bajarilishi kerak: Instagram logged-in extraction tuzatmasi bor
-`yt-dlp 2026.08.19` o‘rnatiladi. Keyin Service restart qilinadi.
+Python botini yangilashda `python -m pip install -r requirements.txt` buyrug‘i
+`requirements-worker.txt` orqali `yt-dlp 2026.12.12` va `curl-cffi 0.17.0` ni
+o‘rnatadi. Rust xizmatida shu paketlar uchun `bash install-extractor.sh` ishlatiladi.
+Yangi dastur va yordamchini birga tekshirib, xizmatni qayta ishga tushiring.
 
 ```env
 INSTAGRAM_COOKIES_FILE=/srv/secrets/instagram-cookies.txt
@@ -375,7 +376,7 @@ faylni konvertatsiya qilmaydi. Telefonga mos kelmaydigan manbani ushbu
 rejim tuzata olmaydi. Yuqori sifatli alohida DASH video/ovoz oqimlari
 serverda birlashtirilmaydi; tayyor, to‘liq MP4 afzal ko‘riladi.
 Server logida `delivery=stream disk_cache=False transcode=False
-yt_dlp=2026.08.19 media_workers=10 update_workers=4 db_pool_min=2 db_pool_max=20`
+yt_dlp=2026.12.12 media_workers=10 update_workers=4 db_pool_min=2 db_pool_max=20`
 va media uchun `stream_upload_started` / `stream_upload_completed` chiqadi.
 
 Ovoz yo‘qolishidan himoya: Instagram CDN’dagi MP4 yuborilishidan oldin

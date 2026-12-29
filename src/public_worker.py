@@ -12,7 +12,7 @@ from yt_dlp.extractor.instagram import InstagramIE as BaseInstagramIE
 from yt_dlp.version import __version__
 
 # Lock the CLI semantics to the release exercised with this adapter.
-if __version__ != '2026.08.19':
+if __version__ != '2026.12.12':
     sys.exit(2)
 options = yt_dlp.parse_options(sys.argv[1:]).ydl_opts
 if options.get('cookiefile') or options.get('cookiesfrombrowser'):
