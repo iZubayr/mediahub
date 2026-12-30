@@ -216,7 +216,7 @@ async fn rustypipe_control() -> Result<()> {
         println!("ZOO {}", json!({"stage":"audio","status":"no_audio"}));
         return Ok(());
     };
-    let url = reqwest::Url::parse(&s.url)?;
+    let url = reqwest::Url::parse(&s.url).context("bad source")?;
     ensure!(
         url.scheme() == "https"
             && url
@@ -224,12 +224,13 @@ async fn rustypipe_control() -> Result<()> {
                 .is_some_and(|h| h.ends_with(".googlevideo.com"))
             && url.username().is_empty()
             && url.password().is_none()
-            && url.port().is_none()
+            && url.port().is_none(),
+        "bad source"
     );
     let mut reply = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(25))
         .build()?
         .get(url)
         .send()
@@ -246,19 +247,28 @@ async fn rustypipe_control() -> Result<()> {
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    ensure!(kind.starts_with("audio/webm") || kind.starts_with("audio/mp4"));
+    // reqwest's size hint becomes zero once the response body has been drained.
+    let expected = reply.content_length();
+    println!(
+        "ZOO {}",
+        json!({"stage":"headers","status":"ok","http":200,"itag":s.itag,
+        "media_bytes":s.size,"header_bytes":expected,"ms":now.elapsed().as_millis()})
+    );
+    ensure!(
+        kind.starts_with("audio/webm") || kind.starts_with("audio/mp4"),
+        "not audio"
+    );
+    ensure!(expected.is_none_or(|size| size <= MAX), "oversize");
+    let transfer = Instant::now();
     let mut buf = Vec::new();
     while let Some(chunk) = reply.chunk().await? {
-        ensure!(buf.len() + chunk.len() <= MAX as usize);
+        ensure!(buf.len() + chunk.len() <= MAX as usize, "oversize");
         buf.extend_from_slice(&chunk);
     }
     let count = buf.len() as u64;
     ensure!(
-        count > 0
-            && (s.size == 0 || s.size == count)
-            && reply
-                .content_length()
-                .is_none_or(|expected| expected == count)
+        count > 0 && (s.size == 0 || s.size == count) && expected.is_none_or(|n| n == count),
+        "length mismatch"
     );
     OpenOptions::new()
         .create_new(true)
@@ -268,7 +278,7 @@ async fn rustypipe_control() -> Result<()> {
     println!(
         "ZOO {}",
         json!({"stage":"audio","status":"ok","bytes":count,"itag":s.itag,
-        "duration_ms":s.duration_ms,"ms":now.elapsed().as_millis()})
+        "duration_ms":s.duration_ms,"ms":now.elapsed().as_millis(),"body_ms":transfer.elapsed().as_millis()})
     );
     Ok(())
 }
@@ -282,12 +292,29 @@ async fn main() {
     };
     if let Err(err) = result {
         let message = err.to_string();
-        let status = match message.as_str() {
-            "incomplete audio" => "incomplete",
-            "duration" => "duration",
-            "Audio" => "invalid",
-            "Timeout" => "timeout",
-            _ => "validation_error",
+        let status = if let Some(network) = err.downcast_ref::<reqwest::Error>() {
+            if network.is_timeout() {
+                "timeout"
+            } else if network.is_connect() {
+                "connect_error"
+            } else if network.is_body() {
+                "body_error"
+            } else {
+                "request_error"
+            }
+        } else {
+            match message.as_str() {
+                "length mismatch" => "length_mismatch",
+                "bad source" => "unexpected_source",
+                "not audio" => "not_audio",
+                "oversize" => "oversize",
+                "mp3 invalid" => "decoder_validation",
+                "incomplete audio" => "incomplete",
+                "duration" => "duration",
+                "Audio" => "invalid",
+                "Timeout" => "timeout",
+                _ => "validation_error",
+            }
         };
         println!(
             "ZOO {}",

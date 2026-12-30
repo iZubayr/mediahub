@@ -10,13 +10,14 @@ let stage = 'bootstrap';
 let last = performance.now();
 function mark(status, fields = {}) {
   const now = performance.now();
-  console.log('ZOO ' + JSON.stringify({stage, status, ms: Math.round(now - last), ...fields}));
+  console.log('ZOO ' + JSON.stringify({stage, status, peak_kib:process.resourceUsage().maxRSS, ms: Math.round(now - last), ...fields}));
   last = now;
 }
 function reason(error) {
   const s = [error?.name, error?.message, error?.info?.reason, error?.cause?.code, error?.code, error?.reason, error?.status, String(error)].join(' ').toLowerCase();
   if (s.includes('not a bot') || s.includes('captcha')) return 'bot_check';
   if (s.includes('sign in') || s.includes('login_required')) return 'login_required';
+  if (s.includes('unplayable')) return 'unplayable';
   if (s.includes('429') || s.includes('rate limit')) return 'rate_limit';
   if (s.includes('no valid url')) return 'no_player_url';
   if (s.includes('player script')) return 'player_runtime';
@@ -31,7 +32,10 @@ function reason(error) {
   return 'client_error';
 }
 async function main() {
+  mark("loaded");
   const yt = await Innertube.create({
+    // The optional web player parser alone exceeds this shared hosting account's RAM.
+    retrieve_player: false,
     fetch: async (target, options) => {
       const url = new URL(target instanceof Request ? target.url : target);
       if (url.protocol !== 'https:' || url.port || url.username || url.password ||
