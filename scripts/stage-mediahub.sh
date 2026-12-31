@@ -62,7 +62,15 @@ limits = ("export WEBHOOK_UPDATE_WORKERS=8 MUSIC_CONCURRENCY=5 MUSIC_FULL_CONCUR
 assert source.count(limits) == 1
 worker=Path(sys.argv[4])
 assert worker.resolve()==worker and (worker/"bin/python").is_file()
-assert source.count('export YT_DLP_BINARY="$here/yt-dlp"') == 1
+directive = 'export YT_DLP_BINARY="$here/yt-dlp"'
+print("YT_DLP_BINARY path occurrences", source.count(directive), "standalone exports", source.splitlines().count(directive))
+# Older launchers can also set FFmpeg on the same export line. Pin the
+# effective setting immediately before the unique exec, leave other flags intact.
+entry = 'exec "$here/mediahub"'
+assert source.count(directive + "\n" + entry) == 1
+source = ''.join(line for line in source.splitlines(keepends=True) if line.rstrip() != directive)
+source = source.replace(entry, directive + '\n' + entry)
+assert source.splitlines().count(directive) == 1 and source.count(directive + "\n" + entry) == 1
 (stage/"start").write_text(source)
 PY
 chmod 700 "$stage/start"
@@ -97,4 +105,16 @@ else
     mv -T -- "$stage" "$dest"
 fi
 test "$("$dest/start" revision)" = "$sha"
+# Only the abandoned preflight directory for this identical CI artifact.
+stale="$root/.runtime/.stage-53024699322-1"
+if test -d "$stale" && test ! -L "$stale" && test ! -e "$stale/start" && \
+   cmp -s "$stale/mediahub" "$dest/mediahub" && cmp -s "$stale/mediahub.sha256" "$dest/mediahub.sha256"; then
+    for f in mediahub mediahub.sha256 install-extractor.sh requirements-worker.txt yt-dlp ffmpeg ffprobe; do
+        rm -f -- "$stale/$f"
+    done
+    if test ! -L "$stale/src" && test ! -L "$stale/tests"; then
+        rm -f -- "$stale/src/public_worker.py" "$stale/tests/worker_offline.py"
+        rmdir -- "$stale/src" "$stale/tests" "$stale" || :
+    fi
+fi
 echo 'Ready to switch. The active command and production database were not changed.'
