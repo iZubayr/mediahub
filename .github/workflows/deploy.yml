@@ -19,13 +19,14 @@ jobs:
     timeout-minutes: 4
     env:
       REVISION: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
+      ADAPTER: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.REVISION }}
+          ref: ${{ env.ADAPTER }}
           path: verified-app
           persist-credentials: false
           sparse-checkout-cone-mode: false
@@ -39,8 +40,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-          test "$(git -C verified-app rev-parse HEAD)" = "$REVISION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$ADAPTER"
+          test "$(git -C verified-app rev-parse HEAD)" = "$ADAPTER"
           python3 -I -m py_compile scripts/reel-timing.py
       - name: Report numeric timings, public access and error categories
         env:

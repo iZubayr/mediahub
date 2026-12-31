@@ -66,7 +66,7 @@ try:
 finally:
     k.unlink()
     folder.rmdir()
-assert len(codes)==1 and all(re.fullmatch('[a-zA-Z0-9_-]{11}',c) for c in codes)
+assert len(codes)==2 and all(re.fullmatch('[a-zA-Z0-9_-]{11}',c) for c in codes)
 print('DIAG one-time input removed',flush=True)
 import io,struct
 def frame(pipe):
@@ -111,7 +111,7 @@ def checked(self, req):
         return res
     except Exception as e:
         note(endpoint=endpoint,ms=round((monotonic()-now)*1000),error=type(e).__name__,status=getattr(e,'status',None))
-        if getattr(e,'status',None)==429: raise SystemExit(29)
+        if getattr(e,'status',None)==429: note(has_retry_after=bool(e.response.headers.get('Retry-After')))
         raise
 yt_dlp.YoutubeDL.urlopen=checked
 def inspected(self, url, *args, **kwargs):
@@ -127,32 +127,37 @@ def inspected(self, url, *args, **kwargs):
     return ans
 Base._download_json=inspected
 """
-for i,raw in enumerate(codes):
-    code=raw.strip()
-    if len(code)!=11: continue
-    whitelisted={k:os.environ[k] for k in ('PATH','SYSTEMROOT','SYSTEMDRIVE','WINDIR','PROGRAMDATA','TEMP','TMP','HOME','LANG') if k in os.environ}
-    whitelisted['PYTHONIOENCODING']='utf-8'
-    t=time.monotonic()
-    try:
-        proc=subprocess.run([sys.executable,'-I','-u','-c',CODE+'\n'+worker['HELPER'],*worker['OPTIONS']],input=(worker['BASE']+code+'/\n').encode(),capture_output=True,timeout=49,env=whitelisted)
-    except subprocess.TimeoutExpired:
-        print('DIAG case',i+1,'timeout')
-        continue
-    print('DIAG case',i+1,'total_ms',round((time.monotonic()-t)*1000),'exit',proc.returncode)
-    for line in proc.stderr.splitlines():
-        if line.startswith(b'safe-result '): print('DIAG http',json.loads(line[12:]))
-    if proc.returncode==29: break
-    if not proc.returncode and len(proc.stdout)>=18:
-        pipe=io.BytesIO(proc.stdout)
-        worker['frame'](pipe)
-        tag,data,init=worker['frame'](pipe)
-        print('DIAG worker',tag,'init_ms',init)
-        if tag==b'V':
-            obj=json.loads(data)
-            print('DIAG result id_ok',obj.get('id')==code,'formats',len(obj.get('formats') or []),'public_or_unknown',obj.get('availability') in ('public',None),'adult',(obj.get('age_limit') or 0)>=18)
-        else:
-            e=data.lower()
-            print('DIAG error flags',[x for x in ['audiences','available to everyone','private','login','empty media response','rate-limit','429','age-restricted','network','timed out','restricted video','not found','login page','ssl','please wait','access denied'] if x.encode() in e])
-            if b'429' in e or b'please wait' in e: break
-    else:
-        print('DIAG frames bytes',len(proc.stdout),'stderr lines',len(proc.stderr.splitlines()))
+
+env={k:os.environ[k] for k in ('PATH','HOME','LANG') if k in os.environ}
+# Stop this standalone test at the first actual throttle, as the Rust pool
+# does. No new session or second post may be requested while cooling down.
+source=worker['HELPER'].replace("    out.flush()", "    out.flush()\n    if tag==b'L': raise SystemExit(0)")
+assert source!=worker['HELPER']
+t=time.monotonic()
+try:
+    proc=subprocess.run([sys.executable,'-I','-B','-u','-c',CODE+'\n'+source,*worker['OPTIONS']],
+        input=''.join(worker['BASE']+code+'/\n' for code in codes).encode(),
+        capture_output=True,timeout=59,env=env)
+except subprocess.TimeoutExpired:
+    sys.exit('DIAG metadata timed out')
+print('DIAG elapsed_ms',round((time.monotonic()-t)*1000),'rc',proc.returncode)
+for row in proc.stderr.splitlines():
+    if row.startswith(b'safe-result '):
+        print('DIAG HTTP',json.loads(row[12:]))
+assert proc.returncode==0
+stream=io.BytesIO(proc.stdout)
+assert worker['frame'](stream)==(b'R',b'',0)
+for index,code in enumerate(codes,1):
+    tag,body,init=worker['frame'](stream)
+    assert tag in (b'E',b'L',b'V',b'S')
+    item={'case':index,'result':tag.decode(),'init_ms':init}
+    if tag==b'V':
+        data=json.loads(body)
+        item.update({'match':data.get('id')==code,'formats':len(data.get('formats') or [])})
+    if tag==b'E':
+        item['gate']=b"available to everyone" in body.lower()
+        item['login']=b"login" in body.lower()
+    if tag==b'L':
+        item['wait_s']=int.from_bytes(body,'big')
+    print('DIAG metadata',item)
+    if tag==b'L':break
