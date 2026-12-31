@@ -162,9 +162,9 @@ if operation == "verify":
     health(release, idle=False)
     subprocess.run([candidate, "verify"], check=True, capture_output=True, timeout=40)
     check_capacities()
-    worker = root / ".runtime" / ("extractor-" + release)
+    worker = root / ".runtime" / ("extractor-" + previous)
     assert worker.resolve() == worker
-    assert (worker / ".owner").read_text().strip() == release
+    assert (worker / ".owner").read_text().strip() == previous
     assert (new / "yt-dlp").resolve() == (worker / "bin/yt-dlp").resolve()
     assert f"export INSTAGRAM_PUBLIC_PYTHON={worker}/bin/python\n" in candidate.read_text()
     assert 'export YT_DLP_BINARY="$here/yt-dlp"\n' in candidate.read_text()

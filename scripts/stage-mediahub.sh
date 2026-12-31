@@ -19,29 +19,20 @@ echo 'Old launcher verified.'
 (cd "$stage" && sha256sum -c mediahub.sha256)
 chmod 700 "$stage/mediahub"
 test "$("$stage/mediahub" revision)" = "$sha"
-worker="$root/.runtime/extractor-$sha"
+# This release changes the embedded adapter, not the dependency set.
+# Reuse the checked environment without updating or reinstalling any package.
+worker="$root/.runtime/extractor-$previous"
 test -x .venv/bin/python
-test ! -L "$worker"
-if [[ ! -e "$worker" ]]; then
-    mkdir -m 700 "$worker"
-    printf '%s\n' "$sha" > "$worker/.owner"
-fi
-test -d "$worker" && test -f "$worker/.owner" && test ! -L "$worker/.owner"
-test "$(cat "$worker/.owner")" = "$sha"
+test -d "$worker" && test ! -L "$worker"
+test -f "$worker/.owner" && test ! -L "$worker/.owner"
+test "$(cat "$worker/.owner")" = "$previous"
+test -f "$worker/.ready"
 test -f "$stage/requirements-worker.txt"
 test -f "$stage/src/public_worker.py"
 test -f "$stage/tests/worker_offline.py"
-echo 'Installing an isolated yt-dlp 2026.12.12 and curl-cffi 0.17.0.'
-.venv/bin/python -I -c 'import sys; print("Extractor Python", sys.version.split()[0]); assert sys.version_info >= (3, 11)'
-if [[ ! -f "$worker/.ready" ]]; then
-    if ! PYTHON="$root/.venv/bin/python" PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_COMPILE=1 PIP_DEFAULT_TIMEOUT=45 \
-        timeout 330 bash "$stage/install-extractor.sh" "$worker" >"$stage/worker-check.log" 2>&1; then
-        grep -Ei 'error:|requires python|not found|quota|no space|module|failed|denied|no such file' "$stage/worker-check.log" | sed -E 's#https?://[^ ]+#[url]#g' | tail -5 || :
-        echo 'Isolated extractor installation failed. Old environment unchanged.'
-        exit 1
-    fi
-    rm -- "$stage/worker-check.log"
-fi
+cmp -s "$old/requirements-worker.txt" "$stage/requirements-worker.txt"
+test "$(readlink -e "$old/yt-dlp")" = "$(readlink -e "$worker/bin/yt-dlp")"
+echo 'Reusing the verified anonymous extractor runtime.'
 test -x "$worker/bin/python" && test -x "$worker/bin/yt-dlp"
 export PYTHONDONTWRITEBYTECODE=1
 "$worker/bin/python" -I -B -c 'import curl_cffi, yt_dlp.version; assert (yt_dlp.version.__version__, curl_cffi.__version__)==("2026.12.12","0.17.0")'
@@ -58,9 +49,9 @@ from pathlib import Path
 import sys
 old,stage=map(Path,sys.argv[1:3])
 source=(old/"start").read_text()
-assert "dirname" in source and sys.argv[3] not in source
+assert "dirname" in source and ("rust-" + sys.argv[3]) not in source
 assert source.count('exec "$here/mediahub"')==1
-flags="""export INSTAGRAM_PUBLIC_PYTHON=/home/zubayr/mediahub/.venv/bin/python
+flags=f"""export INSTAGRAM_PUBLIC_PYTHON={sys.argv[4]}/bin/python
 export INSTAGRAM_PUBLIC_WORKERS=1 INSTAGRAM_PREWARM_SESSION=true
 export INSTAGRAM_STREAM_FIRST=true USE_RAM_TEMP=true
 export TELEGRAM_PROGRESS_DELAY_MS=900 TELEGRAM_BOT_API_BASE=https://api.telegram.org
@@ -71,9 +62,7 @@ limits = ("export WEBHOOK_UPDATE_WORKERS=8 MUSIC_CONCURRENCY=5 MUSIC_FULL_CONCUR
 assert source.count(limits) == 1
 worker=Path(sys.argv[4])
 assert worker.resolve()==worker and (worker/"bin/python").is_file()
-source=source.replace('export INSTAGRAM_PUBLIC_PYTHON=/home/zubayr/mediahub/.venv/bin/python',
-                      f'export INSTAGRAM_PUBLIC_PYTHON={worker}/bin/python')
-source=source.replace('exec "$here/mediahub"', 'export YT_DLP_BINARY="$here/yt-dlp"\nexec "$here/mediahub"')
+assert source.count('export YT_DLP_BINARY="$here/yt-dlp"') == 1
 (stage/"start").write_text(source)
 PY
 chmod 700 "$stage/start"
