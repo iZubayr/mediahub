@@ -1,4 +1,4 @@
-name: Verify Node startup only on a separate standard Ubuntu runner
+name: Verify 2026.12.12 with non-music control metadata
 on:
   workflow_dispatch:
     inputs:
@@ -12,12 +12,12 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: mediahub-node-prerequisite
+  group: mediahub-rust-staging
   cancel-in-progress: false
 jobs:
   launcher:
     if: inputs.operation == 'diagnose' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/ops/mediahub-audio-check-20261228'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           test "$OPERATION" = diagnose
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$REVISION"
-      - name: Check Rust and Node runtime requirements
+      - name: Request metadata only using the live CLI
         env:
           DEPLOY_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           DEPLOY_HOST: ${{ secrets.SSH_HOST }}

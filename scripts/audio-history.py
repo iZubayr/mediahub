@@ -1,6 +1,23 @@
-"""Read the prerequisites for isolated client tests, without accessing the bot settings."""
+"""Check only non-music metadata. Do not fetch media or send messages."""
 from pathlib import Path
-import os, tempfile, platform, re, shutil, subprocess, sys, time
+import json, re, subprocess, sys, time
+
+
+def metadata(release):
+    started=time.monotonic()
+    try:
+        result=subprocess.run([release/"yt-dlp","--ignore-config","--no-plugin-dirs","--no-cache-dir",
+            "--no-progress","--socket-timeout","10","--retries","0","--extractor-retries","0",
+            "--skip-download","--simulate","--no-check-formats","--no-playlist","-J","--",
+            "https://www.youtube.com/watch?v=jNQXAC9IVRw"],timeout=28,capture_output=True)
+    except subprocess.TimeoutExpired:
+        print("CHECK metadata_only_control timeout")
+        return
+    err=result.stderr.lower()
+    formats=json.loads(result.stdout).get("formats",[]) if result.returncode==0 else []
+    print("CHECK metadata_only_control exit",result.returncode,"formats",len(formats),
+          "sign_in",b"sign in" in err,"bot_check",b"not a bot" in err,
+          "elapsed_ms",round((time.monotonic()-started)*1000))
 
 
 def main(sha):
@@ -17,34 +34,7 @@ def main(sha):
     version = subprocess.check_output([release/"yt-dlp","--ignore-config","--version"], text=True, timeout=15).strip()
     assert version == "2026.12.12"
     print("CHECK cli", version)
-    print("CHECK platform",platform.machine(),platform.libc_ver(),sys.version_info[:2])
-    print("CHECK tools",*[os.access(release/name,os.X_OK) for name in ("ffmpeg","ffprobe")])
-    node=shutil.which("node")
-    version=subprocess.check_output([node, "--version"],text=True,timeout=12,stderr=subprocess.DEVNULL).strip() if node else "none"
-    assert re.fullmatch(r"none|v[0-9.]+",version)
-    print("CHECK node",version)
-    # The login shell can expose a version manager instead of the actual executable.
-    assert node
-    with tempfile.TemporaryDirectory(dir=base/".runtime",prefix="node-test-") as tmp:
-        entry=Path(tmp)/"ok.mjs"
-        entry.write_text("console.log(process.version);")
-        env=dict(HOME=tmp,TMPDIR=tmp,PATH="/usr/local/bin:/usr/bin:/bin",LANG="C.UTF-8")
-        script=[node,"-p","process.execPath"]
-        real=Path(subprocess.check_output(script,stderr=subprocess.DEVNULL,text=True,timeout=12,cwd=tmp).strip())
-        assert real.is_absolute() and real.is_file() and os.access(real,os.X_OK)
-        print("CHECK node_wrapper",real.resolve()!=Path(node).resolve())
-        for name,path in [("wrapper",node),("binary",real)]:
-            proc=subprocess.run([path,"--max-old-space-size=60",entry],cwd=tmp,env=env,capture_output=True,timeout=12)
-            flags=[f for f in ("not found","no such file","not set","alwaysdata","invalid","unsupported","permission denied","executable","version","environment","available","bad option","unknown option","memory","user","home","missing","path","cannot","command") if f in proc.stderr.decode(errors="ignore").lower()]
-            print("CHECK node_test",name,proc.returncode,proc.stdout.strip()==version.encode(),flags)
-    for file in ("memory.max","memory.current","memory.high"):
-        path=Path("/sys/fs/cgroup")/file
-        if path.is_file():
-            value=path.read_text().strip()
-            print("CHECK cgroup",file,int(value)//1048576 if value.isdecimal() else "unbounded")
-    print("CHECK runtime_space",shutil.disk_usage(base/".runtime").free>=160*1024*1024)
-    print("CHECK tmp",os.access("/dev/shm",os.W_OK),shutil.disk_usage("/dev/shm").free>=12*1024*1024)
-    print("CHECK idle",health["music_slots"]["active"]==0,health["music_slots"]["waiting"]==0)
+    metadata(release)
 
 
 if __name__=="__main__":
