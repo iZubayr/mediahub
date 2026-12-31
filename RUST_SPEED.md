@@ -61,7 +61,15 @@ cargo build --release --locked
 | `MUSIC_CONCURRENCY`, `MUSIC_FULL_CONCURRENCY`, `AUDIO_CONCURRENCY` | `5` | Audio so‘rovlari, YouTube va audio ishlovi. [Admin panelida](MUSIC_SPEED.md#beshta-faol-yuklash) uchalasini 1 dan 5 gacha birga o‘zgartirish mumkin. Bazada saqlangan qiymatlar ustun turadi. |
 | `TELEGRAM_BOT_API_BASE` | `https://api.telegram.org` | Standart xizmat Cloud Bot API. Mahalliy xizmat uchun faqat loopback HTTP manzili va port qabul qilinadi. |
 
-Yordamchi 120 soniya ishlatilmaganda ham yopilmaydi. 24 ta muvaffaqiyatli so‘rovdan, 10 daqiqalik tanaffusdan yoki manba rad javobidan so‘ng faqat anonim mijoz yangilanadi. Jarayon uzilsa Rust yangi yordamchini keyingi so‘rovda yoki navbatdagi 5 soniyalik tekshiruvda ochadi. Muddati tugagan so‘rovning javobi keyingi foydalanuvchiga o‘tmaydi.
+Yordamchi 120 soniya ishlatilmaganda ham yopilmaydi. 24 ta so‘rovdan yoki 10 daqiqalik tanaffusdan so‘ng anonim mijoz yangilanadi. Jarayon uzilsa Rust yangi yordamchini keyingi so‘rovda yoki navbatdagi 5 soniyalik tekshiruvda ochadi. Muddati tugagan so‘rovning javobi keyingi foydalanuvchiga o‘tmaydi.
+
+### Reel cheklovlari va qayta urinish
+
+Oddiy Reel uchun Instagram auditoriya yoki yosh cheklovini aniq bildirsa, yordamchi shu postni tekshirishni darhol tugatadi. Keyingi ochiq post tayyor anonim sessiyadan foydalanadi. Bitta manzil uchun rad javobi tezkor xotirada ko‘pi bilan 15 soniya turadi. `INSTAGRAM_RESOLVE_CACHE_TTL_SECONDS=0` buni ham o‘chiradi. Uzun maxsus havola uchun har safar alohida ruxsat tekshiriladi.
+
+Doimiy yordamchi `429` olsa, Rust `Retry-After` muddati tugaguncha yangi so‘rovlarni anonim yordamchilarga uzatmaydi. Sarlavha yo‘q bo‘lsa, tanaffus 30 soniya. Navbatda turgan so‘rov ham yordamchiga uzatilishidan oldin tekshiriladi. Hali amaldagi ochiq post ma’lumoti keshdan ishlatilishi mumkin. Oddiy postning GraphQL so‘rovida `502`, `503` yoki `504` qaytsa va server kutish muddatini ko‘rsatmasa, yordamchi 150 ms dan keyin bir marta qayta urinadi.
+
+Shaxsiy chatda vaqtinchalik xatodan keyin **Qayta urinish** tugmasi chiqadi. Kutish tugashidan oldin bosilsa, bot qolgan vaqtni ko‘rsatadi. Tugma havolani yuborgan kishiga tegishli va bir marta ishlaydi. U odatiy obuna, limit va navbat tekshiruvlaridan o‘tadi. Tugma ma’lumoti xotirada kutish tugaganidan keyin yana 10 daqiqagacha saqlanadi. Kontent cheklanganida bot havolani Instagram’da ochishni taklif qiladi.
 
 `/health` dagi `resident_extractors` ishga tushirilgan yordamchilar uchun joylar sonini, `telegram_api` esa `cloud` yoki `local` rejimini ko‘rsatadi. `resident_extractors=0` bo‘lsa, bot CLI ishlatmoqda. Eski versiyada bu maydonlar yo‘q.
 

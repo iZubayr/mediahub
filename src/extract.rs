@@ -512,7 +512,15 @@ async fn public_post(app: &App, s: &Source) -> Fetch<Vec<Item>> {
     let problem = match extracted {
         Ok(items) => return Ok(items),
         Err(e) if s.scoped() => return Err(e),
-        Err(e @ (Problem::Age | Problem::Audience | Problem::Private | Problem::Limited)) => {
+        Err(
+            e @ (Problem::Age
+            | Problem::Audience
+            | Problem::Private
+            | Problem::Limited
+            | Problem::Login),
+        ) => {
+            // A login redirect already identifies the problem. A second
+            // anonymous endpoint can mask it with an unrelated rate limit.
             return Err(e);
         }
         Err(e) => e,
@@ -596,9 +604,11 @@ impl App {
 
     pub(crate) fn invalidate_media(&self, s: &Source) {
         self.metadata.remove(&s.link());
+        self.post_gates.remove(&s.link());
         self.authorized_videos.remove(&s.link());
         if let Some(alias) = Self::video_alias(s) {
             self.metadata.remove(&alias);
+            self.post_gates.remove(&alias);
             self.authorized_videos.remove(&alias);
         }
     }
@@ -710,8 +720,19 @@ impl App {
                 "instagram" => instagram_story(&self.http, INSTAGRAM, s, None).await,
                 _ => Err(Problem::Login),
             }
+        } else if let Some(reason) = self.post_gates.get(&key) {
+            // Only a decision about this exact post. Keep the separate
+            // opt-in admin flow below, never share a session or video.
+            Err(reason)
         } else {
-            public_post(self, s).await
+            let lookup = public_post(self, s).await;
+            if ttl > 0
+                && s.code.len() <= 11
+                && let Err(issue @ (Problem::Audience | Problem::Age | Problem::Private)) = lookup
+            {
+                self.post_gates.put(key.clone(), issue, ttl.min(15));
+            }
+            lookup
         };
         let problem = match result {
             Ok(mut items) => {

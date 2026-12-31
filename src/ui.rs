@@ -548,8 +548,7 @@ impl App {
         if let Some(c) = cb {
             let answer = self.tg("answerCallbackQuery", json!({"callback_query_id":c["id"]}));
             let data = c["data"].as_str().unwrap_or("");
-            if user == chat
-                && (data.starts_with("music:") || data.starts_with("audio:"))
+            let own_button = user == chat
                 && m["from"]["id"] == self.cfg.bot
                 && m["reply_markup"]["inline_keyboard"]
                     .as_array()
@@ -558,8 +557,43 @@ impl App {
                             .filter_map(Value::as_array)
                             .flatten()
                             .any(|b| b["callback_data"] == data)
-                    })
+                    });
+            if own_button
+                && data.starts_with("retry:")
+                && data.len() <= 64
+                && m["date"].as_i64().is_some_and(|v| v > 0)
             {
+                let key = format!("{user}:{data}");
+                let wait = self.public_worker.retry_after();
+                if wait > 0 || self.pending.get(&key).is_none() {
+                    let text = if wait > 0 {
+                        format!("{wait} soniyadan keyin qayta urinib ko‘ring.")
+                    } else {
+                        "Tugma eskirgan. Havolani qayta yuboring.".to_owned()
+                    };
+                    let _ = self
+                        .tg(
+                            "answerCallbackQuery",
+                            json!({"callback_query_id":c["id"], "text":text}),
+                        )
+                        .await;
+                    return Ok(());
+                }
+                let action = async {
+                    // Atomically consume the user-bound URL once. Use the
+                    // normal subscription, quota and queue path on every retry.
+                    if access.await?
+                        && let Some(url) = self.pending.take(&key)
+                    {
+                        self.submit(user, chat, None, &url, received).await?;
+                        let _ = self.tg("editMessageReplyMarkup",
+                            json!({"chat_id":chat,"message_id":m["message_id"],"reply_markup":{"inline_keyboard":[]}})).await;
+                    }
+                    Ok(())
+                };
+                return tokio::join!(biased; answer, action).1;
+            }
+            if own_button && (data.starts_with("music:") || data.starts_with("audio:")) {
                 // Telegram's button acknowledgement is independent of access
                 // checks. The latter must still complete before any work.
                 let action = async {

@@ -2,6 +2,12 @@
 
 ## Hozirgi Rust to‘plami
 
+2027-01-01 kuni Linux x64 uchun asosiy dasturda 1 516 ta, buyruq qatorida 30 ta va jurnal tahlilida 3 ta sinov bor. Jami **1 549 ta Rust sinovi**. Asosiy sinovlarning 364 tasi alohida PostgreSQL bazasini talab qiladi.
+
+Reel sinovlari ulashish parametrlarini olib tashlash, login sahifasini haqiqiy `429` javobidan ajratish, kutish muddatini navbatga qo‘llash va shaxsiy chatdagi tugmalarni tekshiradi. Mahalliy Telegram API bilan tugma ikki marta bosilganda bitta ish ochilishi va bitta video yuborilishi tekshiriladi. `tests/worker_offline.py` haqiqiy yt-dlp bilan ishlaydi. Tarmoq javoblari sun’iy bo‘lib, alohida sinovda auditoriya cheklangan postdan keyin ochiq post tekshiriladi. Bu Python sinovi Rust hisobiga kirmaydi.
+
+## 2026-12-28 dagi parallel yuklash sinovlari
+
 2026-12-28 holatida Linux x64 da **1 515 ta asosiy sinov** bor. Dastur uchun 1 485 ta va buyruq qatori uchun 30 ta. Shulardan 355 tasi PostgreSQL bilan ishlaydi. Rust 1.95.0 da barchasi o‘tdi. Jurnal tahlilining 3 ta alohida sinovini qo‘shganda 1 518 ta bo‘ladi.
 
 Keyingi 18 ta sinov bir vaqtda beshta so‘rovni bajarish, oltinchisini navbatga olish, admin panel orqali limitni o‘zgartirish, ruxsatlar, sozlamalar va RAM yetmaganda ishlashni tekshiradi. 8 tasi alohida PostgreSQL sxemasidan foydalanadi. [Parallel yuklama va xotira o‘lchovlari](MUSIC_SPEED.md#beshta-faol-yuklash) alohida keltirilgan.

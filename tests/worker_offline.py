@@ -76,6 +76,107 @@ def frame(pipe):
     return kind, data, init
 
 
+# Run the pinned Instagram extractor itself. Only the HTTP transport is fake.
+HTTP_FIXTURE = r"""
+import io, json, os, sys, urllib.parse
+import yt_dlp
+from yt_dlp.extractor.instagram import _pk_to_id
+from yt_dlp.networking.common import Response
+from yt_dlp.networking.exceptions import HTTPError
+
+def offline(event, _):
+    if event in ('socket.connect', 'socket.getaddrinfo'):
+        raise RuntimeError('Unexpected network access')
+sys.addaudithook(offline)
+def fake_http(self, request):
+    url = request.url
+    path = urllib.parse.urlsplit(url)
+    def respond(data, status=200, headers=None):
+        res = Response(io.BytesIO(data), url, headers or {}, status=status)
+        if status != 200:
+            raise HTTPError(res)
+        return res
+    if path.path == '/':
+        print('HTTP init', file=sys.stderr)
+        if os.environ.get('FIXTURE_LIMIT_INIT'):
+            return respond(b'', 429, {'Retry-After': '45'})
+        return respond(b'<script id="__eqmc">{"l":"fixture"}</script>')
+    if path.path.endswith('/get_ruling_for_content/'):
+        pk = urllib.parse.parse_qs(path.query)['target_id'][0]
+        code = _pk_to_id(pk)
+        print('HTTP ruling', code, file=sys.stderr)
+        if code == 'StopAtLimit':
+            return respond(b'', 429, {'Retry-After': '42'})
+        if code == 'OnlyForSome':
+            return respond(b'''{"status":"ok","title":"This content isn't available to everyone","description":"It can't be seen by certain audiences."}''')
+        return respond(b'{"status":"ok"}')
+    if path.path == '/api/graphql':
+        pk = json.loads(urllib.parse.parse_qs(request.data.decode())['variables'][0])['media_id']
+        code = _pk_to_id(pk)
+        print('HTTP graphql', code, file=sys.stderr)
+        if code == 'JsonLimited':
+            return respond(b'{"status":"fail","message":"Please wait a few minutes before you try again."}')
+        if code == 'TryOnceMore' and not getattr(self, 'retried', False):
+            self.retried = True
+            return respond(b'', 503)
+        gated = code in ('OnlyForSome', 'GatedNoItem')
+        item = {'code': code, 'pk': pk, 'title':'test','user':{'is_private': False},
+                'video_versions':[{'url':'https://fixture.cdninstagram.com/video.mp4'}]}
+        return respond(json.dumps({'data':{'xig_polaris_media':{
+            'code':code,'gating_ruling':{'blocked':True} if gated else None,
+            'if_not_gated_logged_out':None if gated else item,
+        }}}).encode())
+    print('HTTP unexpected', file=sys.stderr)
+    return respond(b'')
+yt_dlp.YoutubeDL.urlopen = fake_http
+"""
+
+
+def check_access_sequence(prefix, env):
+    import io
+    codes = ['OnlyForSome', 'PublicVideo', 'GatedNoItem', 'TryOnceMore', 'JsonLimited', 'StopAtLimit']
+    result = subprocess.run(
+        [*prefix, HTTP_FIXTURE + HELPER, *OPTIONS], capture_output=True, env=env, timeout=30,
+        input=''.join(f'{BASE}{code}/\n' for code in codes).encode(),
+    )
+    trace = [s for s in result.stderr.decode('utf-8', 'replace').splitlines() if s.startswith('HTTP ')]
+    assert result.returncode == 0, trace
+    pipe = io.BytesIO(result.stdout)
+    assert frame(pipe) == (b'R', b'', 0)
+    replies = {code: frame(pipe)[:2] for code in codes}
+    assert not pipe.read()
+    assert 'HTTP graphql OnlyForSome' not in trace, trace
+    assert trace[:4] == ['HTTP init', 'HTTP ruling OnlyForSome',
+                        'HTTP ruling PublicVideo', 'HTTP graphql PublicVideo'], trace
+    assert 'HTTP unexpected' not in trace, trace
+    for code in ['OnlyForSome', 'GatedNoItem']:
+        tag, body = replies[code]
+        assert tag == b'E' and b"available to everyone" in body, (code, tag)
+    for code in ['PublicVideo', 'TryOnceMore']:
+        tag, body = replies[code]
+        assert tag == b'V' and json.loads(body)['id'] == code, (code, tag, trace)
+    assert trace.count('HTTP graphql TryOnceMore') == 2, trace
+    for code in ['JsonLimited', 'StopAtLimit']:
+        tag, body = replies[code]
+        assert tag == b'L' and len(body) == 4 and int.from_bytes(body, 'big') > 0, (code, tag)
+    assert int.from_bytes(replies['StopAtLimit'][1], 'big') == 42
+    assert 'HTTP graphql StopAtLimit' not in trace, trace
+
+    # A startup 429 used to be swallowed by warmup; do not initialize a
+    # second session or look up the first user's URL during Retry-After.
+    limited = subprocess.run(
+        [*prefix, HTTP_FIXTURE + HELPER, *OPTIONS], capture_output=True, timeout=30,
+        env={**env, 'FIXTURE_LIMIT_INIT':'1', 'MEDIAHUB_WARM_SESSION':'1'},
+        input=f'{BASE}PublicVideo/\n'.encode(),
+    )
+    assert limited.returncode == 0
+    assert limited.stderr.count(b'HTTP init') == 1 and b'HTTP ruling' not in limited.stderr
+    pipe = io.BytesIO(limited.stdout)
+    assert frame(pipe) == (b'R', b'', 0)
+    tag, body, _ = frame(pipe)
+    assert tag == b'L' and 40 <= int.from_bytes(body, 'big') <= 45 and not pipe.read()
+
+
 def exercise(bench):
     keys = ('PATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'PROGRAMDATA', 'TEMP', 'TMP')
     env = {k: os.environ[k] for k in keys if k in os.environ}
@@ -87,6 +188,7 @@ def exercise(bench):
         input=b'', capture_output=True, env={**env, 'MEDIAHUB_WARM_SESSION': '1'}, timeout=20,
     )
     assert mismatch.returncode == 2 and not mismatch.stdout, 'incompatible worker started'
+    check_access_sequence(prefix, env)
     samples = []
     start = perf_counter()
     with subprocess.Popen(

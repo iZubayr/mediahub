@@ -269,6 +269,9 @@ mod music;
 
 mod verified_video;
 
+#[cfg(unix)]
+mod reel_retry;
+
 mod inline;
 
 mod maintenance;

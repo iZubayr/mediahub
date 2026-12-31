@@ -10,6 +10,8 @@ fn canonical(raw: &str, path: &str) {
 cases! { canonical;
     post_bare_domain("https://instagram.com/p/ABC123/", "p/ABC123");
     reel_with_share_metadata("https://www.instagram.com/reel/ABC123/?igsh=abc", "reel/ABC123");
+    reel_with_cnvx("https://www.instagram.com/reel/DbA_XYZ9876/?cnvx=c2FtcGxlMQ==", "reel/DbA_XYZ9876");
+    reel_with_dmpr("https://www.instagram.com/reel/DbA_XYZ9876/?dmpr=c2FtcGxlMg==", "reel/DbA_XYZ9876");
     plural_reels_normalizes("https://instagram.com/reels/X-y_z", "reel/X-y_z");
     tv_fragment("https://instagram.com/tv/Video#fragment", "tv/Video");
     short_host("https://instagr.am/p/Photo", "p/Photo");

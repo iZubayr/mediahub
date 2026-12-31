@@ -89,6 +89,18 @@ pub fn classify(s: &str) -> Problem {
             && line.contains("not a bot")
     }) {
         Problem::YoutubeSignIn
+    } else if s.trim() == "429"
+        || has(&[
+            "http 429",
+            "http error 429",
+            "status code 429",
+            "feedback_required",
+            "too many requests",
+            "please wait a few minutes",
+        ])
+    {
+        // Concrete server feedback wins over the extractor's generic hints.
+        Problem::Limited
     } else if s.contains("instagram sent an empty media response. check if this post is accessible")
     {
         // yt-dlp's generic advice mentions authentication, even when no
@@ -119,17 +131,11 @@ pub fn classify(s: &str) -> Problem {
         Problem::Audience
     } else if has(&["private", "who follow this account"]) {
         Problem::Private
-    } else if s.trim() == "429"
-        || has(&[
-            "http 429",
-            "http error 429",
-            "status code 429",
-            "feedback_required",
-            "too many requests",
-            "please wait a few minutes",
-        ])
+    } else if s.contains("redirected to the login page")
+        && s.contains("you have exceeded the rate-limit for accessing posts anonymously")
     {
-        Problem::Limited
+        // yt-dlp adds the second sentence on any login redirect, even a 200.
+        Problem::Login
     } else if has(&["requested content is not available, rate-limit reached or login required"]) {
         // yt-dlp lists possible causes here. Try the independent anonymous metadata request.
         Problem::Unavailable

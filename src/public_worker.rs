@@ -19,6 +19,7 @@ pub struct Pool(Option<Arc<Workers>>);
 struct Workers {
     launch: Launch,
     slots: Vec<Mutex<Option<Worker>>>,
+    limited_until: std::sync::Mutex<Option<Instant>>,
 }
 struct Launch {
     python: String,
@@ -86,6 +87,9 @@ impl Worker {
         let tag = out.read_u8().await.map_err(|_| Problem::Tool)?;
         let size = out.read_u32().await.map_err(|_| Problem::Tool)?;
         let init = out.read_u32().await.map_err(|_| Problem::Tool)?;
+        if tag == b'L' && size != 4 {
+            return Err(Problem::Tool);
+        }
         if size > 8 << 20 || (tag == b'E' && size > 65536) {
             return Err(Problem::Size);
         }
@@ -98,10 +102,27 @@ impl Worker {
     }
 }
 impl Workers {
+    fn retry_after(&self) -> u64 {
+        self.limited_until
+            .lock()
+            .unwrap()
+            .and_then(|until| until.checked_duration_since(Instant::now()))
+            .map_or(0, |left| left.as_secs() + 1)
+    }
+
+    fn limit(&self, seconds: u32) {
+        let until = Instant::now() + Duration::from_secs(seconds.max(1).into());
+        let mut guard = self.limited_until.lock().unwrap();
+        *guard = Some(guard.map_or(until, |prev| prev.max(until)));
+    }
+
     // Never take a busy pipe away from its owner. A timeout, cancellation,
     // broken pipe or crashed interpreter leaves a slot empty for recovery.
     async fn repair(&self) {
         for slot in &self.slots {
+            if self.retry_after() > 0 {
+                return;
+            }
             let Ok(mut slot) = slot.try_lock() else {
                 continue;
             };
@@ -119,6 +140,9 @@ impl Workers {
     }
 }
 impl Pool {
+    pub(crate) fn retry_after(&self) -> u64 {
+        self.0.as_ref().map_or(0, |pool| pool.retry_after())
+    }
     pub(crate) fn capacity(&self) -> usize {
         self.0.as_ref().map_or(0, |workers| workers.slots.len())
     }
@@ -140,6 +164,7 @@ impl Pool {
         .await?;
         let pool = Arc::new(Workers {
             launch,
+            limited_until: Default::default(),
             slots: workers.into_iter().map(|w| Mutex::new(Some(w))).collect(),
         });
         let weak = Arc::downgrade(&pool);
@@ -170,6 +195,9 @@ impl Pool {
             return Some(Err(Problem::Invalid));
         }
         let workers = self.0.as_ref()?;
+        if self.retry_after() > 0 {
+            return Some(Err(Problem::Limited));
+        }
         Some(
             async {
                 // Queue behind the first available interpreter. The caller's
@@ -186,6 +214,10 @@ impl Pool {
                     guard
                 };
                 let queue_ms = queued.elapsed().as_millis() as u64;
+                // A preceding request can receive a Retry-After while we wait.
+                if workers.retry_after() > 0 {
+                    return Err(Problem::Limited);
+                }
                 let start = Instant::now();
                 // Ownership across awaits prevents an abandoned frame from ever
                 // being consumed by the next request.
@@ -208,6 +240,11 @@ impl Pool {
                 let (tag, body, init_ms) = worker.frame().await?;
                 let result = match tag {
                     b'V' => parse(&body),
+                    b'L' => {
+                        let wait = u32::from_be_bytes(body.try_into().map_err(|_| Problem::Tool)?);
+                        workers.limit(wait);
+                        Err(Problem::Limited)
+                    }
                     b'E' => Err(classify(&String::from_utf8_lossy(&body))),
                     b'S' => Err(Problem::Size),
                     _ => return Err(Problem::Tool),
@@ -222,6 +259,8 @@ impl Pool {
                     process_ready = ready,
                     reused = worker.uses > 0,
                     success = result.is_ok(),
+                    reason = ?result.as_ref().err(),
+                    retry_after_s = workers.retry_after(),
                     "anonymous extractor"
                 );
                 worker.uses = worker.uses.saturating_add(1);
@@ -272,6 +311,32 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn instagram_wait_stops_the_next_queued_lookup() {
+        let pool = fixture(
+            r#"read -r line
+printf 'L\000\000\000\004\000\000\000\000\000\000\000\052'
+while read -r line; do printf 'V\000\000\000\001\000\000\000\000X'; done"#,
+        )
+        .await;
+        let first = source();
+        let second = Source::post("reel", "Another").unwrap();
+        let (a, b) = tokio::join!(
+            pool.try_post(&first, |_| Ok(())),
+            pool.try_post(&second, |_| Ok(()))
+        );
+        assert_eq!(a, Some(Err(Problem::Limited)));
+        assert_eq!(b, Some(Err(Problem::Limited)));
+        let workers = pool.0.as_ref().unwrap();
+        assert_eq!(workers.slots[0].lock().await.as_ref().unwrap().uses, 1);
+        workers.limit(1);
+        assert!((40..=42).contains(&pool.retry_after()));
+        *workers.limited_until.lock().unwrap() = Some(Instant::now() - Duration::from_secs(1));
+        assert_eq!(pool.retry_after(), 0);
+        assert_eq!(pool.try_post(&second, |b| Ok(b[0])).await, Some(Ok(b'X')));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn one_process_survives_multiple_client_rotations() {
         let pool =
             fixture(r#"while read -r line; do printf 'V\000\000\000\001\000\000\000\000X'; done"#)
@@ -313,6 +378,7 @@ mod tests {
             .spawn()
             .unwrap();
         Pool(Some(Arc::new(Workers {
+            limited_until: Default::default(),
             launch: Launch {
                 python: "/no/second/process".into(),
                 args: Vec::new(),

@@ -270,6 +270,52 @@ impl App {
             self.edit(chat, id, text).await;
         }
     }
+    // Offer a retry only before an upload starts. A lost Telegram reply
+    // after the upload could otherwise lead to a duplicate delivery.
+    async fn lookup_notice(&self, j: &Job, id: i64, reason: Problem) -> Option<()> {
+        let src = Source::parse(&j.source).ok()?;
+        if j.chat != j.user
+            || j.audio
+            || !matches!(src.kind.as_str(), "p" | "reel" | "tv")
+            || src.code.len() > 11
+        {
+            return None;
+        }
+        let mut text = reason.message().to_owned();
+        let button = match reason {
+            Problem::Limited | Problem::Timeout | Problem::Unavailable => {
+                let wait = self.public_worker.retry_after();
+                if reason == Problem::Limited && wait > 0 {
+                    text = format!(
+                        "Instagram so‘rovlarni vaqtincha chekladi. {wait} soniyadan keyin qayta urinib ko‘ring."
+                    );
+                }
+                let data = format!("retry:{}", j.id.simple());
+                self.pending.put(
+                    format!("{}:{data}", j.user),
+                    src.link(),
+                    wait.saturating_add(600),
+                );
+                json!({"text":"🔄 Qayta urinish","callback_data":data})
+            }
+            Problem::Audience | Problem::Login => {
+                json!({"text":"Instagram’da ochish","url":src.link()})
+            }
+            _ => return None,
+        };
+        let markup = json!({"inline_keyboard":[[button]]});
+        if id == 0 {
+            let _ = self.message(j.chat, &text, markup).await;
+        } else {
+            let _ = self
+                .tg(
+                    "editMessageText",
+                    json!({"chat_id":j.chat,"message_id":id,"text":text,"reply_markup":markup}),
+                )
+                .await;
+        }
+        Some(())
+    }
     pub async fn edit(&self, chat: i64, id: i64, text: &str) {
         let _ = self
             .tg(
@@ -741,6 +787,7 @@ impl App {
             return Ok(false);
         }
         let started = Instant::now();
+        let mut resolving = true;
         let work = async {
             let source = Source::parse(&j.source)?;
             let resolve = async {
@@ -775,6 +822,7 @@ impl App {
             };
             let resolved = Self::with_progress(resolve, checking).await;
             let (src, r, mut primed, caption) = resolved?;
+            resolving = false;
             let delivery = Delivery {
                 source: &src,
                 media: &r,
@@ -847,6 +895,12 @@ impl App {
                 worker_ms = started.elapsed().as_millis() as u64,
                 "delivery failed"
             );
+            if resolving
+                && let Some(problem) = reason
+                && self.lookup_notice(j, status, problem).await.is_some()
+            {
+                return Ok(false);
+            }
             self.status_notice(j.chat, status, msg).await;
             if matches!(reason, Some(Problem::Session | Problem::Tool) | None) {
                 self.alert(msg).await
