@@ -1,4 +1,4 @@
-name: Stage and verify the Rust Reel recovery and retry release
+name: Stage and verify automatic delivery from the approved MP3 library
 on:
   workflow_dispatch:
     inputs:
@@ -16,13 +16,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
-    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-ig-20261231'
+    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-reel-music-20270102'
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     env:
-      CI_RUN: '53023783586'
-      REVISION: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
-      PREVIOUS: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
+      CI_RUN: '53277513087'
+      REVISION: '7d18086b1c713ca0c31ed519b8942311fed4d391'
+      PREVIOUS: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +93,7 @@ jobs:
           test -f mediahub && test ! -L mediahub
           grep -Exq '[0-9a-f]{64}  mediahub' mediahub.sha256
           test "$(wc -l <mediahub.sha256)" -eq 1
-          test "$(cat mediahub.sha256)" = "8879f1d3719445155ffc104d6b689cd599029766e7be7a9c905f77fa676fb9ba  mediahub"
+          test "$(cat mediahub.sha256)" = "78d0d5510a0d4f112d9ecb664cadc7db023faf295dd7c318be90b4650e15b272  mediahub"
           sha256sum -c mediahub.sha256
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           incoming="/home/zubayr/mediahub/.runtime/.stage-$run"
@@ -106,13 +106,13 @@ jobs:
           scp -q -r "${ssh_opts[@]}" ../worker/requirements-worker.txt ../worker/install-extractor.sh ../worker/src ../worker/tests "$remote:$incoming/"
           ssh "${ssh_opts[@]}" "$remote" "bash -se -- '$REVISION' '$PREVIOUS' '$run'" < ../scripts/stage-mediahub.sh
   launcher:
-    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-ig-20261231'
+    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-reel-music-20270102'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
-      PREVIOUS: '3e272271a7acbc3467aacdad5ba7c0061478bdb9'
+      REVISION: '7d18086b1c713ca0c31ed519b8942311fed4d391'
+      PREVIOUS: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

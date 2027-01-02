@@ -19,13 +19,14 @@ echo 'Old launcher verified.'
 (cd "$stage" && sha256sum -c mediahub.sha256)
 chmod 700 "$stage/mediahub"
 test "$("$stage/mediahub" revision)" = "$sha"
-# This release changes the embedded adapter, not the dependency set.
+# Keep the extractor environment pinned independently of Rust revisions.
 # Reuse the checked environment without updating or reinstalling any package.
-worker="$root/.runtime/extractor-$previous"
+owner=3e272271a7acbc3467aacdad5ba7c0061478bdb9
+worker="$root/.runtime/extractor-$owner"
 test -x .venv/bin/python
 test -d "$worker" && test ! -L "$worker"
 test -f "$worker/.owner" && test ! -L "$worker/.owner"
-test "$(cat "$worker/.owner")" = "$previous"
+test "$(cat "$worker/.owner")" = "$owner"
 test -f "$worker/.ready"
 test -f "$stage/requirements-worker.txt"
 test -f "$stage/src/public_worker.py"
@@ -105,16 +106,10 @@ else
     mv -T -- "$stage" "$dest"
 fi
 test "$("$dest/start" revision)" = "$sha"
-# Only the abandoned preflight directory for this identical CI artifact.
-stale="$root/.runtime/.stage-53024699322-1"
-if test -d "$stale" && test ! -L "$stale" && test ! -e "$stale/start" && \
-   cmp -s "$stale/mediahub" "$dest/mediahub" && cmp -s "$stale/mediahub.sha256" "$dest/mediahub.sha256"; then
-    for f in mediahub mediahub.sha256 install-extractor.sh requirements-worker.txt yt-dlp ffmpeg ffprobe; do
-        rm -f -- "$stale/$f"
-    done
-    if test ! -L "$stale/src" && test ! -L "$stale/tests"; then
-        rm -f -- "$stale/src/public_worker.py" "$stale/tests/worker_offline.py"
-        rmdir -- "$stale/src" "$stale/tests" "$stale" || :
-    fi
-fi
+.venv/bin/python -I - <<'PY'
+from pathlib import Path
+from dotenv import dotenv_values
+configured = (dotenv_values(Path(".env")).get("MUSIC_LIBRARY_DIR") or "").strip()
+print("Music library setting:", "configured" if configured else "not configured")
+PY
 echo 'Ready to switch. The active command and production database were not changed.'
