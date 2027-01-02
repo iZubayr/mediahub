@@ -1,4 +1,4 @@
-name: Stage and verify automatic delivery from the approved MP3 library
+name: Stage and verify button-only MP3 delivery
 on:
   workflow_dispatch:
     inputs:
@@ -16,12 +16,12 @@ concurrency:
   cancel-in-progress: false
 jobs:
   stage:
-    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-reel-music-20270102'
+    if: inputs.operation == 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-button-20270102'
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     env:
-      CI_RUN: '53277513087'
-      REVISION: '7d18086b1c713ca0c31ed519b8942311fed4d391'
+      CI_RUN: '53290569450'
+      REVISION: 'ea992489ef24eb5c4790240c4b7cf06da6d427f0'
       PREVIOUS: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,7 +93,7 @@ jobs:
           test -f mediahub && test ! -L mediahub
           grep -Exq '[0-9a-f]{64}  mediahub' mediahub.sha256
           test "$(wc -l <mediahub.sha256)" -eq 1
-          test "$(cat mediahub.sha256)" = "78d0d5510a0d4f112d9ecb664cadc7db023faf295dd7c318be90b4650e15b272  mediahub"
+          test "$(cat mediahub.sha256)" = "af8b7b8aae934db5d4777eb144cbec7711c64b08ef84f47cb96841d22ab9624e  mediahub"
           sha256sum -c mediahub.sha256
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           incoming="/home/zubayr/mediahub/.runtime/.stage-$run"
@@ -106,12 +106,12 @@ jobs:
           scp -q -r "${ssh_opts[@]}" ../worker/requirements-worker.txt ../worker/install-extractor.sh ../worker/src ../worker/tests "$remote:$incoming/"
           ssh "${ssh_opts[@]}" "$remote" "bash -se -- '$REVISION' '$PREVIOUS' '$run'" < ../scripts/stage-mediahub.sh
   launcher:
-    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-reel-music-20270102'
+    if: inputs.operation != 'stage' && github.repository == 'iZubayr/mediahub' && github.ref == 'refs/heads/deploy/mediahub-button-20270102'
     runs-on: ubuntu-24.04
     timeout-minutes: 4
     env:
       OPERATION: ${{ inputs.operation }}
-      REVISION: '7d18086b1c713ca0c31ed519b8942311fed4d391'
+      REVISION: 'ea992489ef24eb5c4790240c4b7cf06da6d427f0'
       PREVIOUS: '79f6a28e8e72eaa56387d47c9fe1ccb175f126d0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
