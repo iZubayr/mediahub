@@ -26,11 +26,9 @@ async fn seed(w: &World) -> Result<()> {
     let key = hash(format!("song:v1:7878:false:{}", track["id"]));
     w.app.put_file(&key, "confirmed", "audio", 3600).await;
     // A fresh authorized file always wins even during a provider cooldown.
-    w.app.denied_songs.put(
-        key,
-        ("aBc_1234-fG".into(), crate::media::Problem::YoutubeSignIn),
-        180,
-    );
+    w.app
+        .denied_songs
+        .put(key, crate::media::Problem::YoutubeSignIn, 180);
     Ok(())
 }
 
@@ -335,12 +333,14 @@ async fn rejected_id(w: World, code: u16) -> Result<()> {
         .await?;
     assert_eq!(still_cached, i64::from(code != 400));
     let response = w.one("sendMessage");
+    assert!(response.get("reply_markup").is_none());
     assert!(
-        response["reply_markup"]["inline_keyboard"][0][0]["url"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://www.youtube.com/results?search_query=")
+        !response
+            .to_string()
+            .to_ascii_lowercase()
+            .contains("youtube")
     );
+    assert!(response["text"].as_str().unwrap().contains("MP3"));
     assert!(
         w.one("sendMessage")["text"]
             .as_str()
@@ -352,4 +352,34 @@ async fn rejected_id(w: World, code: u16) -> Result<()> {
 db_cases! { rejected_id;
     expired_music_file_falls_back_to_name_when_downloader_is_missing(400);
     ambiguous_music_response_does_not_evict_the_file(502);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn song_button_never_substitutes_a_listen_link_for_an_unavailable_mp3() -> Result<()> {
+    isolated(|w| async move {
+        seed(&w).await?;
+        w.sql("DELETE FROM mediahub_telegram_file_cache").await?;
+        w.sql(
+            "INSERT INTO mediahub_texts(text_key,text_value) VALUES
+            ('music_source_unavailable','YouTube. Pastdagi havola orqali oching.'),
+            ('music_found','<a href=\"https://youtu.be/fixture\">{title}</a>')",
+        )
+        .await?;
+        w.app.handle(request(USER)).await?;
+        assert!(w.calls("sendAudio").is_empty());
+        let reply = w.one("sendMessage");
+        assert!(reply.get("reply_markup").is_none());
+        let text = reply["text"].as_str().unwrap();
+        assert!(text.contains("Fixture") && text.contains("MP3"));
+        assert!(!text.contains("havola") && !text.to_ascii_lowercase().contains("youtube"));
+        assert!(!text.contains("http"));
+        assert_eq!(
+            w.count("SELECT count(*) FROM mediahub_texts WHERE text_value LIKE '%havola%'")
+                .await?,
+            1
+        );
+        Ok(())
+    })
+    .await
 }

@@ -104,6 +104,23 @@ fn valid_template(def: &Text, value: &str) -> bool {
     !rest.contains('}')
 }
 impl App {
+    // Older deployments may still have "open the link below" saved in
+    // PostgreSQL. Leave admin edits intact, but don't advertise a missing link.
+    pub(crate) async fn song_result_text(&self, key: &str) -> String {
+        let custom = self.text(key).await;
+        let lower = custom.to_ascii_lowercase();
+        if [
+            "youtube", "youtu.be", "http://", "https://", "havola", "<a ",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+            && let Some(text) = definition(key)
+        {
+            return text.default.clone();
+        }
+        custom
+    }
+
     pub async fn text(&self, k: &str) -> String {
         if let Some(v) = self.messages.get(k) {
             return v;

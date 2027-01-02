@@ -32,12 +32,12 @@ va keraksiz ma’lumot yig‘ishni to‘xtatish uchun kiritilgan.
   fayl identifikatori va media metama’lumotlari saqlanishi mumkin. Unda
   foydalanuvchining yuklash tarixi yoki kuzatuv ro‘yxati yo‘q. Kesh muddati
   konfiguratsiyaga bog‘liq; muddati o‘tgan yozuvlar tozalashda olib tashlanadi.
-- **Reel musiqasini avtomatik aniqlash** ruxsatli audio to‘plami ulanib,
-  musiqa sozlamalari yoqilganda ishlaydi. Shaxsiy chatdagi ochiq Reel uchun
-  Shazam qisqa audio parchasining raqamli izini oladi. Avvalgi mos natija
-  keshda bo‘lsa, aniqlash so‘rovi takrorlanmaydi. Telegram fayl
-  identifikatoridan foydalanishdan oldin bot to‘plamdagi faylni qaytadan
-  tekshiradi. Olib tashlangan faylning eski nusxasi shu yo‘l bilan yuborilmaydi.
+- **Qo‘shiqni aniqlash** faqat video ostidagi «🎵 Qo‘shiqni topish» tugmasi
+  bosilganda boshlanadi. Avvalgi natija keshda bo‘lmasa, bot Shazam’ga
+  qisqa audio parchasining raqamli izini yuboradi. Ruxsatli to‘plamdagi
+  MP3 uchun saqlangan Telegram fayl identifikatorini ishlatishdan oldin
+  bot faylni qayta tekshiradi. Olib tashlangan faylning eski nusxasi shu
+  yo‘l bilan yuborilmaydi.
 - **Hisob va limitlar:** Telegram ID, ko‘rinadigan ism/username, faollik,
   bloklanganlik va limit hisoblagichlari statistika, spamdan himoya va
   admin yuboradigan umumiy xabarlar uchun saqlanadi. Havola arxivi bilan

@@ -869,9 +869,6 @@ impl App {
                         .await?;
                 }
             }
-            if let Some(task) = self.reel_music_task(j, &src, &r) {
-                tokio::spawn(task);
-            }
             Ok::<_, anyhow::Error>(true)
         };
         let (res, status) = if j.status != 0 {

@@ -27,8 +27,6 @@ use music_timing::{Stage, Timing};
 #[path = "mp3.rs"]
 mod codec;
 use codec::mp3;
-#[path = "automatic_music.rs"]
-mod automatic_music;
 #[path = "video_buttons.rs"]
 mod video_buttons;
 
@@ -177,16 +175,6 @@ fn provider_blocked(err: &anyhow::Error) -> bool {
         err.downcast_ref::<Problem>(),
         Some(Problem::YoutubeSignIn | Problem::Limited)
     )
-}
-
-fn listen_link(id: Option<&str>, title: &str, artist: &str) -> String {
-    if let Some(id) = id.filter(|id| id.len() == 11 && identifier(id)) {
-        return format!("https://www.youtube.com/watch?v={id}");
-    }
-    let mut link = url::Url::parse("https://www.youtube.com/results").unwrap();
-    link.query_pairs_mut()
-        .append_pair("search_query", &format!("{artist} - {title}"));
-    link.into()
 }
 
 fn retry_offsets(duration: Option<f64>) -> Vec<u64> {
@@ -608,14 +596,13 @@ impl App {
         drop(_guard);
         let title = track["title"].as_str().context("title")?;
         let artist = track["artist"].as_str().context("artist")?;
-        let mut best_id = None;
         let failure = if self.cfg.full {
             let _ = ready.send(track.clone());
             let outcome = timeout(
                 Duration::from_secs(self.cfg.full_timeout),
                 // The recognized commercial track has its own key. Never cache
                 // the private source, its extracted audio, or its recognition.
-                self.song(user, &track, self.cfg.full_ttl, timing, &mut best_id),
+                self.song(user, &track, self.cfg.full_ttl, timing),
             )
             .await;
             // Cache storage may time out after Telegram has confirmed the
@@ -637,24 +624,16 @@ impl App {
         };
         timing.enter(Stage::Text);
         let mut found = self
-            .text("music_found")
+            .song_result_text("music_found")
             .await
             .replace("{title}", &escape(title))
             .replace("{artist}", &escape(artist));
         if let Some(why) = failure {
             found.push('\n');
-            found.push_str(&escape(&self.text(why).await));
+            found.push_str(&escape(&self.song_result_text(why).await));
         }
-        let mut msg = json!({"chat_id":user,"text":found,"parse_mode":"HTML"});
-        if failure.is_some() {
-            let label = if best_id.is_some() {
-                "▶️ YouTube’da tinglash"
-            } else {
-                "🔎 YouTube’da qidirish"
-            };
-            msg["reply_markup"] = json!({"inline_keyboard":[[{"text":label,
-                "url":listen_link(best_id.as_deref(),title,artist)}]]});
-        }
+        let msg = json!({"chat_id":user,"text":found,"parse_mode":"HTML",
+            "link_preview_options":{"is_disabled":true}});
         self.tg("sendMessage", msg).await?;
         timing.accepted("text");
         Ok(())
@@ -792,14 +771,7 @@ impl App {
         (fields, filename)
     }
 
-    async fn song(
-        &self,
-        chat: i64,
-        t: &Value,
-        ttl: u64,
-        timing: &mut Timing,
-        best_id: &mut Option<String>,
-    ) -> Result<()> {
+    async fn song(&self, chat: i64, t: &Value, ttl: u64, timing: &mut Timing) -> Result<()> {
         let title = t["title"].as_str().context("title")?;
         let artist = t["artist"].as_str().context("artist")?;
         let (fields, filename) = self.song_message(chat, title, artist);
@@ -837,9 +809,8 @@ impl App {
         }
         // Recheck the file cache and licensed library on every request,
         // including waiters for a song just denied by the upstream service.
-        if let Some((id, reason)) = self.denied_songs.get(&key) {
+        if let Some(reason) = self.denied_songs.get(&key) {
             timing.denial_hit = true;
-            *best_id = Some(id);
             bail!(reason);
         }
         timing.enter(Stage::YoutubeQueue);
@@ -881,7 +852,6 @@ impl App {
         timing.candidates = ids.len();
         let mut last_error = None;
         for id in ids {
-            *best_id = Some(id.clone());
             timing.enter(Stage::HeavyQueue);
             let heavy = self
                 .audio
@@ -910,20 +880,8 @@ impl App {
                         } else {
                             45
                         };
-                        self.denied_songs.put(key, (id, reason), seconds);
+                        self.denied_songs.put(key, reason, seconds);
                         return Err(e);
-                    }
-                    if matches!(
-                        e.downcast_ref::<Problem>(),
-                        Some(
-                            Problem::Missing
-                                | Problem::Login
-                                | Problem::Age
-                                | Problem::Private
-                                | Problem::Audience
-                        )
-                    ) {
-                        *best_id = None;
                     }
                     last_error = Some(e);
                 }

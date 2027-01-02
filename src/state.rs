@@ -101,7 +101,7 @@ pub struct Inner {
     pub pending: Cache<String>,
     pub tickets: Cache<Ticket>,
     pub link_buttons: Cache<crate::media::Source>,
-    pub denied_songs: Cache<(String, crate::media::Problem)>,
+    pub denied_songs: Cache<crate::media::Problem>,
     pub youtube_matches: Cache<Vec<String>>,
     pub public_worker: crate::public_worker::Pool,
     pub extractors: Semaphore,

@@ -76,12 +76,6 @@ fn youtube_refusal_does_not_erase_a_successful_match() {
     assert!(provider_blocked(&anyhow::Error::new(refusal)));
     assert!(provider_blocked(&anyhow::Error::new(Problem::Limited)));
     assert!(!provider_blocked(&anyhow::Error::new(Problem::Missing)));
-    let link = listen_link(Some("aBc_1234-fG"), "Ab & cd", "Foo?");
-    assert_eq!(link, "https://www.youtube.com/watch?v=aBc_1234-fG");
-    let query = listen_link(Some("invalid?token"), "Kel & Bil", "A+B");
-    let url = url::Url::parse(&query).unwrap();
-    assert_eq!(url.host_str(), Some("www.youtube.com"));
-    assert_eq!(url.query_pairs().next().unwrap().1, "A+B - Kel & Bil");
 }
 
 #[cfg(unix)]
@@ -127,14 +121,13 @@ exit 1
             app.youtube_matches
                 .put(key.clone(), vec!["bbbbbbbbbbb".into()], 60);
         }
-        let mut best = None;
         let mut t = Timing::new();
-        let e = app.song(42, &song, 0, &mut t, &mut best).await.unwrap_err();
+        let e = app.song(42, &song, 0, &mut t).await.unwrap_err();
         assert_eq!(e.downcast_ref(), Some(&Problem::YoutubeSignIn));
         assert_eq!(t.attempts, attempts);
         assert_eq!(t.denial_hit, turn == 1);
         assert_eq!(t.youtube_hit, turn >= 2);
-        assert_eq!(best.as_deref(), Some("bbbbbbbbbbb"));
+        assert_eq!(app.denied_songs.get(&key), Some(Problem::YoutubeSignIn));
         assert!(!t.delivered());
     }
     Ok(())

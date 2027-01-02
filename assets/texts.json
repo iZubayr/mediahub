@@ -273,25 +273,25 @@
   },
   {
     "key": "full_music_not_found",
-    "label": "YouTube’da to‘liq audio topilmadi",
-    "default": "Qo‘shiq aniqlandi, lekin YouTube’da mos audio topilmadi.",
-    "help": "Qo‘shiq tanilgan, ammo YouTube’da mos to‘liq audio topilmaganda. «Qo‘shiq aniqlanmadi» boshqa xabarni o‘zgartiradi.",
+    "label": "To‘liq MP3 topilmadi",
+    "default": "Bu qo‘shiqning to‘liq MP3 fayli topilmadi.",
+    "help": "Qo‘shiq aniqlangan, lekin mos to‘liq fayl topilmaganida ko‘rsatiladi.",
     "group": "music",
     "group_label": "🎵 Qo‘shiq"
   },
   {
     "key": "full_music_error",
     "label": "To‘liq qo‘shiq yuklash xatosi",
-    "default": "Qo‘shiqning to‘liq audiosini yubora olmadik. Birozdan keyin qayta urinib ko‘ring.",
+    "default": "To‘liq MP3 faylini yuborib bo‘lmadi. Birozdan keyin qayta urinib ko‘ring.",
     "help": "Moslashtirilmasa standart aniq sabab saqlanadi. {detail} bilan sababni qo‘shish mumkin.",
     "group": "music",
     "group_label": "🎵 Qo‘shiq"
   },
   {
     "key": "music_source_unavailable",
-    "label": "YouTube vaqtincha chekladi",
-    "default": "YouTube hozir botga faylni olishga ruxsat bermadi. Qo‘shiqni pastdagi havola orqali ochishingiz mumkin.",
-    "help": "YouTube umumiy cheklov qaytarganda.",
+    "label": "MP3 faylini olib bo‘lmadi",
+    "default": "To‘liq MP3 faylini hozir olib bo‘lmadi.",
+    "help": "Manba faylni bermaganda qo‘shiq nomi ostida ko‘rsatiladi.",
     "group": "music",
     "group_label": "🎵 Qo‘shiq"
   },

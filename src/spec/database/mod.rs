@@ -264,9 +264,9 @@ mod resilience;
 
 mod bot;
 
-mod automatic_music;
 mod delivery;
 mod music;
+mod song_button;
 
 mod verified_video;
 

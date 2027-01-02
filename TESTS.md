@@ -4,7 +4,9 @@
 
 2027-01-02 kuni Linux x64 uchun asosiy dasturda 1 518 ta, buyruq qatorida 30 ta va jurnal tahlilida 3 ta sinov bor. Jami **1 551 ta Rust sinovi**. Asosiy sinovlarning 366 tasi alohida PostgreSQL bazasini talab qiladi.
 
-[Avtomatik MP3 sinovi](src/spec/database/automatic_music.rs) faqat Reel havolasi bor xabarni navbat orqali qayta ishlaydi. Mahalliy Telegram API avval video, keyin 61 soniyalik sinov MP3 faylini oladi. Sinov avval aniqlangan qo‘shiq uchun butun faylni baytma-bayt tekshiradi. Takroriy yuborishda Telegram identifikatori ishlatiladi. Fayl almashtirilsa yangi nusxa yuboriladi. O‘chirilgan yoki buzilgan fayl va ramziy havola uchun eski identifikator ishlatilmaydi. Bu sinov tashqi musiqa xizmatlaridan qo‘shiq olmaydi.
+[Qo‘shiq tugmasi sinovi](src/spec/database/song_button.rs) Reel havolasini navbat orqali qayta ishlaydi. Mahalliy Telegram API avval tugmali videoni oladi. Sinov audio yuborilmaganini tekshiradi va aynan shu videoning «🎵 Qo‘shiqni topish» tugmasini bosadi. Avval aniqlangan trek uchun kelgan 61 soniyalik sun’iy MP3 fayl asl nusxa bilan baytma-bayt solishtiriladi. Takroriy so‘rovda Telegram identifikatori ishlatiladi. Fayl almashtirilsa yangi nusxa yuboriladi. O‘chirilgan yoki buzilgan fayl va ramziy havola uchun eski identifikator ishlatilmaydi.
+
+[Xatolik sinovlari](src/spec/database/music.rs) to‘liq MP3 olinmaganda javobda YouTube tugmasi yoki havolasi chiqmasligini tekshiradi. Bu qoida bazadagi eski matnlarga ham tegishli. Sinovlar tashqi musiqa xizmatlaridan qo‘shiq olmaydi.
 
 Reel sinovlari ulashish parametrlarini olib tashlash, login sahifasini haqiqiy `429` javobidan ajratish, kutish muddatini navbatga qo‘llash va shaxsiy chatdagi tugmalarni tekshiradi. Mahalliy Telegram API bilan tugma ikki marta bosilganda bitta ish ochilishi va bitta video yuborilishi tekshiriladi. `tests/worker_offline.py` haqiqiy yt-dlp bilan ishlaydi. Tarmoq javoblari sun’iy bo‘lib, alohida sinovda auditoriya cheklangan postdan keyin ochiq post tekshiriladi. Bu Python sinovi Rust hisobiga kirmaydi.
 
