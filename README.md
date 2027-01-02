@@ -6,6 +6,24 @@
 
 Rust ikkala audio tugmasi uchun MP3 faylni kodlaydi va tekshiradi. Linux’da audio uchun vaqtinchalik fayllar ko‘pi bilan 192 MiB RAM band qilishi mumkin. Joy yetmasa disk ishlatiladi. [O‘lchovlar va sozlash](MUSIC_SPEED.md) · [Jurnal tahlili](examples/music_stats.rs)
 
+## Ochiq Reel uchun avtomatik MP3
+
+Shaxsiy chatga ochiq Reel havolasi yuborilganda, bot avval videoni yetkazadi.
+Agar serverda tarqatishga ruxsatli MP3 to‘plami ulangan bo‘lsa, bot videodagi
+qo‘shiqni aniqlaydi va mos faylni shu chatga yuboradi. Tugma bosish shart emas.
+
+Serverdagi `MUSIC_LIBRARY_DIR` veb orqali ochiq bo‘lmagan papkani ko‘rsatadi.
+Har bir fayl Shazam’ning raqamli trek identifikatori bilan nomlanadi, masalan
+`123456789.mp3`. Papka bo‘sh sozlanganida avtomatik qidiruv o‘chiq qoladi.
+`MUSIC_ENABLED` va `MUSIC_FULL_ENABLED` ham yoqilgan bo‘lishi kerak.
+Odatiy chegaralar 60–600 soniya va 24 MiB. Faylning to‘liq ijro ekanini
+to‘plam egasi tekshiradi. `MUSIC_FULL_VERIFY_IDENTITY=true` qo‘shiqning
+ikki joyidan qo‘shimcha tekshiruv o‘tkazadi.
+
+Avtomatik rejim faqat ulangan to‘plamdan foydalanadi. Mos fayl yo‘q bo‘lsa
+video o‘z tugmalari bilan qoladi. Yopiq va sessiya talab qilgan postlarda,
+albomlarda va guruh chatlarida avtomatik qidiruv ishlamaydi.
+
 ## Avvalgi Python versiyasi
 
 [Python va Rust versiyalari, tezlikni o‘lchash va xavfsiz sinov](PERFORMANCE.md)

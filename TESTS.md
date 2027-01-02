@@ -2,7 +2,9 @@
 
 ## Hozirgi Rust to‘plami
 
-2027-01-01 kuni Linux x64 uchun asosiy dasturda 1 516 ta, buyruq qatorida 30 ta va jurnal tahlilida 3 ta sinov bor. Jami **1 549 ta Rust sinovi**. Asosiy sinovlarning 364 tasi alohida PostgreSQL bazasini talab qiladi.
+2027-01-02 kuni Linux x64 uchun asosiy dasturda 1 518 ta, buyruq qatorida 30 ta va jurnal tahlilida 3 ta sinov bor. Jami **1 551 ta Rust sinovi**. Asosiy sinovlarning 366 tasi alohida PostgreSQL bazasini talab qiladi.
+
+[Avtomatik MP3 sinovi](src/spec/database/automatic_music.rs) faqat Reel havolasi bor xabarni navbat orqali qayta ishlaydi. Mahalliy Telegram API avval video, keyin 61 soniyalik sinov MP3 faylini oladi. Sinov avval aniqlangan qo‘shiq uchun butun faylni baytma-bayt tekshiradi. Takroriy yuborishda Telegram identifikatori ishlatiladi. Fayl almashtirilsa yangi nusxa yuboriladi. O‘chirilgan yoki buzilgan fayl va ramziy havola uchun eski identifikator ishlatilmaydi. Bu sinov tashqi musiqa xizmatlaridan qo‘shiq olmaydi.
 
 Reel sinovlari ulashish parametrlarini olib tashlash, login sahifasini haqiqiy `429` javobidan ajratish, kutish muddatini navbatga qo‘llash va shaxsiy chatdagi tugmalarni tekshiradi. Mahalliy Telegram API bilan tugma ikki marta bosilganda bitta ish ochilishi va bitta video yuborilishi tekshiriladi. `tests/worker_offline.py` haqiqiy yt-dlp bilan ishlaydi. Tarmoq javoblari sun’iy bo‘lib, alohida sinovda auditoriya cheklangan postdan keyin ochiq post tekshiriladi. Bu Python sinovi Rust hisobiga kirmaydi.
 

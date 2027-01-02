@@ -69,15 +69,20 @@ async fn full_library_files_must_decode_and_fit_the_duration_limit() -> Result<(
     let stop = CancellationToken::new();
     let encoded = encode(input.path(), output(65536)?, &stop, false)?;
     let file = encoded.validate(&stop)?;
-    assert!(library_duration(file.path(), 600).await.is_none());
+    assert!(library_audio(file.path(), 600, u64::MAX).await.is_none());
     let mut full = NamedTempFile::new()?;
     let bytes = std::fs::read(file.path())?;
     for _ in 0..61 {
         full.write_all(&bytes)?;
     }
     full.flush()?;
-    assert!(library_duration(full.path(), 600).await.is_some());
-    assert!(library_duration(full.path(), 60).await.is_none());
+    let entry = library_audio(full.path(), 600, u64::MAX).await.unwrap();
+    assert_eq!(
+        entry.digest,
+        crate::state::hash(std::fs::read(full.path())?)
+    );
+    assert!(library_audio(full.path(), 600, 100).await.is_none());
+    assert!(library_audio(full.path(), 60, u64::MAX).await.is_none());
     Ok(())
 }
 

@@ -4,6 +4,7 @@ use super::music_timing::{Stage, Timing};
 use crate::media::Problem;
 use anyhow::{Context, Result, ensure};
 use rusty_mp3::{Error, Mp3Decoder, Mp3Encoder, Mp3EncoderConfig};
+use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{BufWriter, Read, Seek, Write},
@@ -184,19 +185,40 @@ impl Encoded {
             stop,
             Some((self.rate, self.channels, self.packets)),
             f64::INFINITY,
+            None,
         )?;
         Ok(self.file)
     }
 }
 
-pub(super) async fn library_duration(path: &Path, limit: u64) -> Option<f64> {
+pub(super) struct LibraryAudio {
+    pub file: File,
+    pub seconds: f64,
+    pub digest: String,
+}
+
+pub(super) async fn library_audio(path: &Path, limit: u64, max: u64) -> Option<LibraryAudio> {
     let path = path.to_owned();
     let stop = CancellationToken::new();
     let _guard = stop.clone().drop_guard();
     spawn_blocking(move || {
-        let mut file = File::open(path).ok()?;
-        let seconds = validate_mp3(&mut file, &stop, None, limit as f64 + 0.1).ok()?;
-        (seconds >= 60.).then_some(seconds)
+        let mut file = File::open(&path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || !(1..=max).contains(&meta.len()) {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        let seconds =
+            validate_mp3(&mut file, &stop, None, limit as f64 + 0.1, Some(&mut hash)).ok()?;
+        if seconds < 60. || file.stream_position().ok()? != meta.len() {
+            return None;
+        }
+        file.rewind().ok()?;
+        Some(LibraryAudio {
+            file,
+            seconds,
+            digest: hex::encode(hash.finalize()),
+        })
     })
     .await
     .ok()
@@ -208,6 +230,7 @@ fn validate_mp3(
     stop: &CancellationToken,
     expected: Option<(u32, u16, usize)>,
     limit: f64,
+    mut digest: Option<&mut Sha256>,
 ) -> Result<f64> {
     let mut decoder = Mp3Decoder::new();
     let mut bytes = [0; 16384];
@@ -220,6 +243,9 @@ fn validate_mp3(
         if n == 0 {
             decoder.flush();
         } else {
+            if let Some(h) = digest.as_mut() {
+                h.update(&bytes[..n]);
+            }
             decoder.push(&bytes[..n]);
         }
         loop {

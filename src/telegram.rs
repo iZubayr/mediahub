@@ -370,6 +370,15 @@ impl App {
     }
     pub async fn send_audio(&self, path: &Path, fields: &Value, filename: &str) -> Result<String> {
         let file = File::open(path).await?;
+        self.send_audio_file(file, fields, filename).await
+    }
+
+    pub(crate) async fn send_audio_file(
+        &self,
+        file: File,
+        fields: &Value,
+        filename: &str,
+    ) -> Result<String> {
         let size = file.metadata().await?.len();
         if size == 0 || size > self.cfg.size {
             return Err(Problem::Size.into());
@@ -859,6 +868,9 @@ impl App {
                     Self::with_progress(self.upload(j, &delivery, i, primed.take()), progress)
                         .await?;
                 }
+            }
+            if let Some(task) = self.reel_music_task(j, &src, &r) {
+                tokio::spawn(task);
             }
             Ok::<_, anyhow::Error>(true)
         };
