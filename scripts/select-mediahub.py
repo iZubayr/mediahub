@@ -99,6 +99,30 @@ def check_capacities():
     raise SystemExit("The service has not confirmed all three music limits.")
 
 
+def music_status():
+    # Never print file names, environment values, media or account details.
+    settings = dotenv_values(root / ".env")
+    configured = (settings.get("MUSIC_LIBRARY_DIR") or "").strip()
+    overridden = bool(re.search(r"\bMUSIC_LIBRARY_DIR\s*=", candidate.read_text()))
+    if overridden:
+        status = "launcher-override"
+    elif not configured:
+        status = "not-configured"
+    else:
+        status = "empty-or-unavailable"
+        try:
+            with os.scandir(configured) as entries:
+                for item in entries:
+                    if (re.fullmatch(r"[0-9]{1,24}\.mp3", item.name)
+                            and item.is_file(follow_symlinks=False)
+                            and item.stat(follow_symlinks=False).st_size > 0):
+                        status = "candidate-present"
+                        break
+        except OSError:
+            pass
+    print("MediaHub full track collection", status)
+
+
 def status():
     # Expose only release labels and startup times, never requests or raw log lines.
     import re
@@ -142,6 +166,7 @@ def status():
 
 if operation == "status":
     status()
+    music_status()
     sys.exit(0)
 
 
